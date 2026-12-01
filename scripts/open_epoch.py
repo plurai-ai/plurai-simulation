@@ -207,7 +207,8 @@ def _handoffs(workdir: Path) -> int | None:
 
 def carry_criticals(workdir: Path) -> str:
     """Rewrite ``artifacts/carried_criticals.json`` from the confirmed build findings this arm is about to prune: each
-    critical one no regression folder replays (``regressions.carried_criticals``), for the next final draw to pin. The file
+    critical one, and each coverage gap of the scored run, no regression folder replays (``regressions.carried_criticals``),
+    for the next final draw to pin. The file
     is stamped with the hand-off count it was carried at (`carried_at_handoff`): an arm with no such row to prune leaves an
     earlier arm's file standing only while no build has handed off since (a scan arm, then the suite's), and deletes it
     otherwise, so a carry lasts one build. Returns the sentence the decision line adds; never raises — a failure is said, loudly."""
@@ -241,8 +242,10 @@ def carry_criticals(workdir: Path) -> str:
         return ' The critical findings no regression replays could NOT be carried.'
     if warning:
         print(f'WARNING(open_epoch): {warning}.', file=sys.stderr)
-    return (f' Carried {len(carried)} critical finding(s) no regression replays into this build (to pin in its final draw).'
-            if carried else '')
+    gaps = sum(1 for entry in carried if entry.get('gap'))
+    criticals = len(carried) - gaps
+    said = ' and '.join(([f'{criticals} critical finding(s)'] if criticals else []) + ([f'{gaps} coverage gap(s)'] if gaps else []))
+    return f' Carried {said} no regression replays into this build (to pin in its final draw).' if carried else ''
 
 
 #: The handed-off build's confirmed findings, saved by the first pruning arm after its hand-off: the next scan's
@@ -376,6 +379,9 @@ def open_epoch(command: str, workdir: Path | None, flowdir: Path | None = None) 
 
     save_previous_findings(workdir)
     carried = carry_criticals(workdir)
+    # A gap receipt reads the build that wrote it: a new build's plans never rank its folders by an earlier one's.
+    for name in ('gap_receipt.json', 'gap_receipt_final.json'):
+        (workdir / 'artifacts' / name).unlink(missing_ok=True)
     findings = workdir / 'artifacts' / 'agent_findings.md'
     try:
         before = findings.read_text(encoding='utf-8')

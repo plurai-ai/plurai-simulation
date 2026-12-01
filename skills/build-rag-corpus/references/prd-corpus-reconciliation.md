@@ -37,7 +37,7 @@ Run this:
    `plurai_sim/rag_corpus/chunks.json` (a JSON array of chunk payloads —
    search case-insensitively, and try the claim's key nouns AND their synonyms
    / UI names before concluding absence). No local copy (fresh clone)? Read
-   the backend's: `get_artifact_meta(corpus_id)` →
+   the backend's: `get_artifact_meta(id=<corpus_id>)` →
    `fetch_artifact(corpus_id, paths=[...])`.
    **No corpus at all (a local-file-knowledge agent — guides/docs the agent
    reads directly, nothing ingested)?** The same reconciliation applies with

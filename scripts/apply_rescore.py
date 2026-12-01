@@ -453,7 +453,7 @@ def _main(argv: list[str] | None) -> int:
     parser.add_argument('--pin', default=None, help='the workdir (or pin file) holding .eval_lane_pin.json — REFUSES (exit 5) when the '
                                                     'pinned frame moved in a way that voids the behaviour record, warns otherwise')
     parser.add_argument('--set-corpus-ids', default=None, help="comma-joined corpus ids the SCENARIO SET stands on "
-                        '(get_artifact_meta(<set>).detail.corpus_ids) — the same argument `lane_pin.py check` takes')
+                        '(get_artifact_meta(id=<set>).detail.corpus_ids) — the same argument `lane_pin.py check` takes')
     parser.add_argument('--art', default=None, help="the workdir's artifacts/ directory ($ART), whose .gate_overrules.jsonl records the "
                                                     "result's applied overrules; defaults to <--pin workdir>/artifacts")
     _confine.add_flag(parser)

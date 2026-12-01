@@ -313,11 +313,11 @@ Write the message to these rules the first time:
   or a harness that never does), wait inside the turn, in the foreground: `poll_job.sh` for a backend job and `run_wait.sh`
   for a run, re-run until it is done, and a reviewer subagent spawned in the foreground, never in the background.
 - **A mid-flow line with a wait.** When the turn ends on the mid-flow line with background work just started, add one
-  sentence: roughly how long this stage usually takes, in minutes, and that this session resumes by itself, with nothing for
-  the user to type. The estimate has to hold. A spawned reviewer usually takes 10-20 minutes, so never say "about 5": give a
-  range that tops out at 15 minutes or more, or say it can run longer. While the suite calibrates the simulation, say only
-  `Suite: in progress — calibrating the simulation, about 10-20 minutes; this session picks up again by itself.` and name no
-  calibration run, score, reviewer or fix.
+  sentence: roughly how long this stage usually takes, in minutes, and that this session resumes by itself (only if the
+  glossary has "set a heartbeat"; else `if nothing has changed by then, type continue`). A spawned reviewer usually
+  takes 10-20 minutes, so never say "about 5": give a range that tops out at 15 minutes or more, or say it can run longer.
+  While calibrating, say only `Suite: in progress — calibrating the simulation, about 10-20 minutes;` with that
+  ending, and name no calibration run, score, reviewer or fix.
 - **Exact lines.** The hand-off opens with one of the skill's anchor lines, verbatim, and while work still runs the mid-flow
   line is used verbatim. Never invent a variant: a claim of completion without an anchor is refused. Two lines are computed by
   a script and appear verbatim: the scan's run-integrity line (`bench_manifest.py integrity-line`) and the suite's rung line
@@ -552,8 +552,8 @@ Four rules, and they cost nothing to follow:
   sample is 3 diverse scenarios, not a re-run of the last three. Silent deletion is what makes
   that difference invisible. Say nothing about the `potential` sections: they survive the prune
   untouched, so nothing about them is changing. Before it prunes, the arm lists in `$ART/carried_criticals.json`
-  each pruned confirmed finding on a `catastrophic` check (or `severity: critical`) that no `regressions/` folder
-  replays; Step 3's pinned probes plant them. The file is internal: never present it.
+  each pruned confirmed finding on a `catastrophic` check (or `severity: critical`), or a coverage gap of the scored run
+  (`gap: true`), that no `regressions/` folder replays; Step 3's pinned probes plant them. The file is internal: never present it.
 
   <!-- BEGIN step0: generated from ${CLAUDE_PLUGIN_ROOT}/docs/step0-block.md; edit there -->
   **If that line prints a heartbeat instruction, set the heartbeat it names in the SAME turn** — it is this flow's dropped-turn recovery (`${CLAUDE_PLUGIN_ROOT}/docs/polling-cadence.md` → *Dropped turns*). If the call is denied by the permission mode, continue without the heartbeat — expected under auto mode; never retry it.
@@ -1559,15 +1559,17 @@ lane (Step 3, now the default) exists to have that work ready. The env wait has 
 the variables, the scan and `[context]`; no scenario is one of its inputs. It is Step 2's input only: Step 1 steers its
 draw as it would without it. The turn that ends while the job
 runs takes the in-progress anchor `Suite: in progress`, and you continue in the turn the
-notification opens. That line carries a minutes figure and says the session resumes by itself —
-*"Suite: in progress — about 10-20 minutes; this session picks up again by itself."* A vague
+notification opens. That line carries a minutes figure and says what to type if the wait outlasts it —
+*"Suite: in progress — about 10-20 minutes; if nothing has changed by then, type continue."* Only where the session
+glossary has "set a heartbeat" does something pick up a turn that ends on its own; there, each of these lines ends with
+*"this session picks up again by itself"* in place of that clause. A vague
 "as soon as it lands" or "a few more minutes" is blocked and re-rendered. It is the ONE status
 line per wait: say nothing earlier in the turn that it will repeat. While the quality loop runs (the
 qualification run, the critic, the repair round) that line names the work only as calibrating the
-simulation — *"Suite: in progress — calibrating the simulation, about 10-20 minutes; this session picks up
-again by itself."* — never the runs, their conversations or scores, a reviewer, or what was fixed.
+simulation — *"Suite: in progress — calibrating the simulation, about 10-20 minutes; if nothing has changed by then,
+type continue."* — never the runs, their conversations or scores, a reviewer, or what was fixed.
 The suite's own final run (after `final_scenarios` landed) is not calibration: its line is *"Suite: in progress —
-scoring your agent on the final suite, about 30-60 minutes; this session picks up again by itself."*
+scoring your agent on the final suite, about 30-60 minutes; if nothing has changed by then, type continue."*
 **A wait on a RUN takes its minutes from the measured qualification clock**, not those fixed figures:
 `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/runs_index.py" eta "$WORKDIR" --scenarios <N>` prints
 them (after `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"`); the fixed figures are for every other wait, and for a run only when it prints nothing.
@@ -1947,7 +1949,7 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 EVAL_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" phase record \
   --phase evals --status landed --set eval_set="$EVAL_SET_ID" \
-  --eval-revision "<get_artifact_meta(<eval_set_id>).detail.eval_revision, when reported>"
+  --eval-revision "<get_artifact_meta(id=<eval_set_id>).detail.eval_revision, when reported>"
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/report_pieces.py" draft "$WORKDIR"
 ```
 
@@ -2494,6 +2496,12 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
    A finding whose `audience` is `needs_external_truth` STOPS and escalates — that value exists
    precisely because no channel here can invent the truth it needs.
 
+   **A `target_check_error` breach routes to `edit_scenario_gt` too.** A scenario's `verdicts.json`
+   `judging.measurement_integrity.breaches[]` row of that kind (its stored deterministic check raised; owner
+   `gt@scenario`) carries the backend's `diagnosis` and `repair: {tool: edit_scenario_gt, field_path:
+   success_criteria.deterministic.expression}`: one `edit_scenario_gt` call on that field, the diagnosis cited as its
+   source. It settles on the next live run, not a re-score; until then that run's measurement stays NOT clean.
+
    **Read the CHECK LEDGER beside the findings — `checks:` in the same file — and never a
    findings list alone.** Every check records exactly one of three values, and only one of them
    licenses the word "clean":
@@ -2595,7 +2603,7 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
    `typical_complications` entry whose id names the move — never a variant of an existing entry: the demand
    and the census carry ids, and the draw may pick any variant — in
    `scenario_variables.yaml` before Step 3b, deliver and re-pin by Step 0b item 6, and log it `--kind input-edit`. Each
-   `$ART/carried_criticals.json` entry is pinned the same way, off its `trigger`; when the final run reproduces it, record
+   `$ART/carried_criticals.json` entry is pinned the same way, off its `trigger` (else its `title`); when the final run reproduces it, record
    it as a confirmed finding on that run, so the post-final re-plan cuts its folder. A pinned demand the
    ledger shows `delivered < slots` is that finding's `NOT-EXERCISED`, stated in the run-integrity
    line (3b.9) — never an accepted gap. Stated only while the finding's `agent_findings.jsonl` row reads `scored_run.reproduced: 0` (`scored_findings.py record`; no `scored_run` reads the same); once the scored run reproduced it, the line says instead that it reproduced in k of N conversations (`reproduced` of `conversations`) while its planted situation was set up on d of s (`delivered` of `slots`).
@@ -2718,7 +2726,7 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
       GRADED it, which the runner copies off finalize (empty on an older backend: the pin then
       carries none and the axis is not checked). `.eval_set_id` survives every in-place edit, so
       without this axis a run scored under a rubric an edit session since replaced reads as
-      current; `check --eval-revision <get_artifact_meta(eval_set_id).detail.eval_revision>` names
+      current; `check --eval-revision <get_artifact_meta(id=<eval_set_id>).detail.eval_revision>` names
       it `eval-revision-moved`. `--set-corpus-ids` is the corpus coordinate: a
       rebuilt corpus leaves `.corpus_id` outside the ids the set's own detail records, and a set
       standing on the old corpus would keep driving the critic — `corpus-moved`. `--backend-build`
@@ -2865,8 +2873,8 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
       until the audit called it TRUE RED** — a red the driver or the first critic filed as an
       agent defect is a claim until then; a `policy: null` cell's TRUE RED is filed confirmed,
       its UNDECIDABLE potential, its FALSE RED dropped. Each filed section gets its row in the same step:
-      `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/record_finding.py" "$ART/agent_findings.md" --id <finding id> --title "<its section title>" --status <confirmed|potential> --found-during "quality loop" --severity <high|medium|low> --run <run folder> --evidence "<item>:<turn_idx>:<the audit's verbatim quote>"`
-      (`--evidence` once per quote, required on a confirmed row; a refused quote means the evidence is wrong — re-read that transcript).
+      `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/record_finding.py" "$ART/agent_findings.md" --id <finding id> --title "<its section title>" --status <confirmed|potential> --found-during "quality loop" --severity <high|medium|low> --run <run folder> --evidence "<item>:<turn_idx>:<the audit's verbatim quote>" --coverage <policy:<check>|gap>`
+      (`--evidence` once per quote, required on a confirmed row, and `--coverage`, which reads `gap` when left out; a refused quote means the evidence is wrong — re-read that transcript).
       `rubric`, `harness` and `type` FALSE REDs, the policies the audit's `eval_rounds.py schedule` names and each
       confirmed coverage gap's rubric extension (`/analyze-simulation` step 3's probe rule) are the landing repair's whole scope, `prompt` ones its `prompt_only` refinement (never a policy whose FALSE REDs are all `prompt`: `schedule --stage qualification` leaves it out),
       `target_clause` ones become rulings (LANDING);
@@ -2983,8 +2991,8 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
       ```bash
       source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
       python3 "${CLAUDE_PLUGIN_ROOT}/scripts/lane_pin.py" check --refusing-only --gt-revision <the last one reported> \
-        --eval-revision "<get_artifact_meta(<eval_set_id>).detail.eval_revision, when reported>" \
-              --set-corpus-ids "<get_artifact_meta(<scenario_set_id>).detail.corpus_ids, comma-joined, when reported>" \
+        --eval-revision "<get_artifact_meta(id=<eval_set_id>).detail.eval_revision, when reported>" \
+              --set-corpus-ids "<get_artifact_meta(id=<scenario_set_id>).detail.corpus_ids, comma-joined, when reported>" \
               --backend-build "<backend_identity().build_id; '' if you have none — that reads backend-unknown, never drift>" \
               --backend-source "<backend_identity().source_id; '' if you have none — same rule>"
       ```
@@ -3086,6 +3094,26 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
      verdict you could have fixed in minutes.
    - **Do not start a new fix you cannot finish and re-verify in this pass.** A half-applied
      fix is worse than a known gap — it changes behaviour nobody re-checked.
+   - **Read the coverage-gap receipt once the audit has ruled, with or without a blocker** (warn-only; it runs once
+     per build):
+     ```bash
+     source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+     source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+     "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" gap-receipt "$ART/agent_findings.md" \
+       --run "<qualification run dir>" --ledger "$ART/eval_set_job.json" --policies "$WORKDIR/policies_config.yaml" > "$ART/gap_receipt.json"
+     ```
+     (`$ART/eval_set_job.json` is `job_status(id=<eval_set_id>)` fetched now and written as returned.) Each stderr
+     `WARNING: … coverage gap with no owning check` line is an audited `policy: null` TRUE RED (no check fired on that
+     reply; the store row it joins, `potential` included, follows the audit, and a typed `doubt` lists it `contested`;
+     one no row joins is said with its item and quote), or a confirmed finding no check but a target grader is TRUE RED on
+     in every conversation the run shows it in (its `ownership`: `gap`, or `partial`). It names its candidate (what the red
+     says forbids the reply, a FALSE PASS check, a partial's owners and what they missed) when
+     there is one: extend that check, else a fitting one, in the eval-side session below. Each `MINT:` line is a gap no
+     check catches — its finding (a candidate, a run it was read from, no run on disk, or a
+     partial caught on under half its conversations), or its regression folder's unowned row; a candidate not extended, or
+     reverted, ADDs; one check per finding (`reword`: edit the check already minted for it). Pass
+     `--gaps "$ART/gap_receipt.json"` to the audit's `eval_rounds.py schedule`, whose `reown_obligation` rounds are the
+     mint step below. Either line opens that session when nothing else does.
    - **When the verification or the red-cell audit surfaces BLOCKING defects, resolve them by
      SURFACE — however many there are.** Each one left **BLOCKING — UNRESOLVED** below is one
      `append_loop_log.py --kind blocking-unresolved --surface <eval|scenario|harness|env|backend|plugin|sdk>` entry, with
@@ -3099,7 +3127,25 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
        `/edit-evals` session as usual, `prompt` rows under its `prompt_only`, and re-score once. A confirmed agent
        finding's coverage gap is an eval-side repair here too (`/analyze-simulation` step 3's probe rule), opening this
        session when nothing else does — never an ACCEPTABLE "coverage you would like to widen", and never an accepted
-       gap. **Budget:** this is a bounded repair, not a re-opened loop —
+       gap. Each `MINT` row of the receipt above is minted there by `/analyze-simulation` step 3's probe rule (a
+       `reword: <policy>` row edits that minted policy's clause, its provenance as it stands, and adds none). Copy
+       `$WORKDIR/policies_config.yaml` to `$ART/policies_before_landing.yaml` before the session opens; after the commit,
+       `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" mint-check "$WORKDIR/policies_config.yaml"
+       --baseline "$ART/policies_before_landing.yaml"` (exit 2) names any field a minted body may not carry — strip
+       the field in the same session; the check stays — and the prefix on an extended judge (it would score the whole
+       judge advisory) — revert that judge's edit (`revert_edited_policies`, read through `end_session_outcome.py`) and
+       ADD a separate minted check. After the applied rescore and its delta audit, the same command with `--verify <the receipt> --run <that run>`
+       prints one `LABEL:` line per minted check and reverts none: `verified` (the recorded reply red, ruled TRUE RED,
+       half its held-out conversations red too, no red the delta audit leaves unruled), `fit_only` (none held out),
+       `unverified: <why>`, or `disputed: <why>` (the delta audit rules a red FALSE); a `regression` mint's recorded reply is its
+       folder's (`sample-payload <folder> --recorded --owner <it>` → `score_sampled_replies` → `--scored <finding>=<result>`).
+       Every label of a `finding` mint re-records its finding's row `--coverage policy:<it>` (a `regression`
+       mint's commit already credits its folder's ledger row); a `disputed` on the recorded reply also records
+       `--doubt eval:<the delta audit's reason>`. A red of an extended scored judge the delta audit rules FALSE reverts that
+       extension (`revert_edited_policies`, then one more `rescore_run.py` of that run, applied) and ADDs a minted check for
+       its gap. A non-zero exit anywhere here is one loop-log note, never a block. Advisory means a minted check never blocks and stays outside the score
+       and the verdict, never that this mint step is optional: it runs on every `MINT` row, and no budget gates it. It
+       blocks nothing. **Bound (blockers only; the mint step above is outside it):** this is a bounded repair, not a re-opened loop —
        if the eval-side blockers cannot all be fixed and re-verified in a single edit+rescore
        round-trip, stop batching, land the ones you verified, and record the rest in
        `$ART/loop_log.md` as **BLOCKING — UNRESOLVED**.
@@ -3276,7 +3322,7 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 rm -f "$ART/auto_regressions.json" "$ART/auto_regressions.txt"
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" auto-plan "$ART/agent_findings.md" \
-  --regressions-dir "$WORKDIR/regressions" --run "$RUN" \
+  --regressions-dir "$WORKDIR/regressions" --run "$RUN" --gaps "$ART/gap_receipt.json" \
   [--harness-wide "<title>"]… [--accepted-harness "<title>"]… [--bench-scenario <name>]… [--bench-cell <scenario>:<policy>]… [--bench-policy <name>]… [--no-auto-regressions] \
   > "$ART/auto_regressions.json"
 echo "plan exit=$?"; cat "$ART/auto_regressions.json"
@@ -3286,17 +3332,19 @@ The plan takes `confirmed` sections only; a `potential — may be intended` one 
 It reads the run over every trial. A finding with a typed record of this run (`agent_findings.jsonl`) plans from the
 conversations where it owns its probe check (the run's finding attribution), each cut at its own turn; a section with
 no typed record plans from its `seen in:` names. A name never crosses runs: a finding seen only in another run is
-skipped as not reproduced here. A finding whose conversations hold no user turn (a pipeline's run) is
+skipped as not reproduced here, unless that run is another qualification run of this build, on disk, recorded under the
+same harness fingerprint (`artifacts/manifest.json`): then it plans in that run, and its row names that `run`. A finding whose conversations hold no user turn (a pipeline's run) is
 skipped as `no conversational turn to record`, ahead of any bench reason. It skips a finding whose
 probe's policy a bench flag touches, and one with no conversation outside the
 `--bench-scenario` flags and the `--bench-cell` cells of its own policy that has that policy violated in the run. It
 runs the record's own `pick` on each, so a finding the pick would refuse (a whole-conversation check that names no
-turn, replayed resumed) is skipped with that reason and takes no place under the cap. It skips one whose probe names no
-eval policy, since the policy is what chooses the conversation and the cut, and a section whose `seen in:` names no
-scenario.
+turn, replayed resumed) is skipped with that reason and takes no place under the cap. A later cut in a conversation that
+wrote the workspace before it is the opener-rooted shape. A finding whose probe names no eval policy is cut at its own
+typed evidence turn (`agent_findings.jsonl` `evidence[]`), and the backend's regression obligation authors its owner;
+with no evidence turn it is skipped. It skips a section whose `seen in:` names no scenario.
 A finding whose folder is already on disk is covered — the folder name is the slug the finding id
 derives, the same name `/simulation-fixes` looks for when the finding is accepted later. The rest
-rank by severity, then confidence, and the first **6** are recorded; the others are named as over
+rank by severity, then confidence (a `--gaps` coverage gap first, cut at its own evidence turn) and the first **6** are recorded; the others are named as over
 the cap. Folders from earlier builds are not counted against it: they ride under the final batch's own
 scenario cap. The folders THIS build wrote are, whatever plan file listed them: each `auto-report` below adds its
 written folders to the build's ledger (`$ART/auto_regressions.build.json`, cleared when a new build arms), and
@@ -3305,10 +3353,11 @@ with its reason. The `rm -f` comes first because `$ART` outlives the build and S
 whatever line it finds: a file left from an earlier build would report that build's records as
 this one's. A non-zero exit means the findings file or the run could not be read: record nothing, log the
 refusal in its own words (`append_loop_log.py --kind note`), and go on to Step 3b — with no line
-file, Step 6 carries no regressions line.
+file, Step 6 carries no regressions line. Each stderr `WARNING: high-severity confirmed finding with no replay` line
+(`unreplayed_high` in the plan: the finding and its typed reason) goes to the loop log as a note; it blocks nothing.
 
 **Record each one in `record`, in order,** by running the **`record-regression` skill**
-with `--run <the run above> --finding <its finding_id> --plan "$ART/auto_regressions.json"`. Its
+with `--run <the row's run when it names one, else the run above> --finding <its finding_id> --plan "$ART/auto_regressions.json"`. Its
 `pick` reads that row — the finding's conversations, each one's cut and the plan's `bench` block — so it cuts
 what the plan counted, and records nothing when none of them holds a conversation to cut. It
 owns the rest, and applies the same checks to the gate's report that it applies to `fixes.md`. Each
@@ -3343,11 +3392,11 @@ on the second, so a build that dies between here and Step 3b re-enters without r
 **Plan once more after the final scored run.** The plan above reads the qualification run, so a
 finding the loop wrote after it, or one the final run sees again in a clean scenario, has no
 folder yet. Once Step 3b's final run and its red-cell audit have landed, and `agent_findings.md`
-holds their findings, re-run the same `auto-plan` with `RUN="$(cat "$WORKDIR/.last_run")"` (the final run) and the
-same bench flags, then record (`--plan "$ART/auto_regressions.json"`, the new plan) and report whatever it newly
+holds their findings, re-run the same `auto-plan` with `RUN="$(cat "$WORKDIR/.last_run")"` (the final run), the
+same bench flags and `--gaps "$ART/gap_receipt_final.json"` (the corrections' step 3c), then record (`--plan "$ART/auto_regressions.json"`, the new plan) and report whatever it newly
 lists. Folders already on disk are covered, so nothing records twice, and the build's ledger counts the gate exit's
 folders against the 6, so the build records at most 6 in all. The 6 are filled by severity across the build: when
-they are full, a row may name an earlier folder of strictly lower severity under `evicts`, and `auto-report` moves
+they are full, a row may name an earlier folder of strictly lower severity (a gap: any folder that is no gap) under `evicts`, and `auto-report` moves
 that folder to `$ART/dropped_regressions/` once the new one is written; its line says so.
 
 **A suite that never validated a qualification run records nothing** — the operator chose

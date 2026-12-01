@@ -15,9 +15,12 @@ search and therefore cannot miss. A search for ``$WORKDIR`` that gave up on a di
 Only an explicit invocation at the start of the prompt arms, in the spelling the harness uses:
 ``/name`` and ``/plurai-simulation:name`` (Claude Code, Copilot CLI) or ``$name`` (Codex CLI). A prose
 mention of a command name must not open a window, and neither must a block reason the harness hands
-back as a prompt (kind ``reinjected``).
+back as a prompt (kind ``reinjected``). That prompt gets the full reason behind the block's note as context, where the
+harness showed a note in place of the reason (``_harness/stop_reason.py``); a prompt the user typed drops a reason that
+still waits.
 
-Fail-open and silent: the decision is always "none".
+Fail-open and silent. The decision is "none" with two exceptions, both context: what a message that lifted a halt
+tells the model, and the reason behind a re-injected note.
 """
 
 from __future__ import annotations
@@ -294,14 +297,69 @@ def _marker_dirs(event: Event) -> list[Path]:
 def handle(event: Event) -> Decision:
     """Arm the window for a typed flow command. Never a decision, never an error."""
     # Imported here so the tables above stay importable without the codec package beside them.
-    from _harness import model
+    from _harness import model, reinject
 
+    if event.kind == "reinjected":
+        return _block_detail(event)
     lifted = None
+    notice = model.none()
     try:
+        # The user's own turn supersedes a correction of the turn before it: a reason still waiting behind a note is
+        # dropped, so a note that comes back later hands the model nothing about a message it has left behind.
+        reinject.drop_detail(event.session_id)
+        # Read BEFORE the arm: a typed command stamps this session's own window, which a stopped flow is told apart from.
+        notice = _stopped_flow_notice(event)
         lifted = _arm(event)
     except Exception:  # noqa: BLE001 - arming is best-effort; it must never affect the prompt
         pass
-    return model.context(lifted) if lifted else model.none()
+    clock = ""
+    try:
+        from _open_flow import elapsed_context  # noqa: PLC0415 - hooks/ is on sys.path at call time
+
+        clock = elapsed_context(event)
+    except Exception:  # noqa: BLE001 - the figure is a courtesy
+        pass
+    texts = [text for text in (notice.text if notice.kind == "context" else "", lifted or "", clock) if text]
+    answer = model.context("\n\n".join(texts)) if texts else model.none()
+    # The notice's own follow-up (record the new owner, mark a foreign window told) rides on whatever is answered.
+    return answer.after(notice.after_delivery) if notice.after_delivery else answer
+
+
+def record_owner(target: Path, cwd: str) -> None:
+    """Record who armed the window in ``target`` (``_open_flow.OWNER``), so a later prompt tells a flow that died from one
+    still running. Shared with ``flow_autoarm``. Never raises: the record is a courtesy, arming is the hook's job."""
+    try:
+        from _open_flow import record_owner as record  # noqa: PLC0415 - hooks/ is on sys.path at call time
+
+        record(target, cwd)
+    except Exception:  # noqa: BLE001 - no record: every reader stays silent about this window
+        pass
+
+
+def _stopped_flow_notice(event: Event) -> Decision:
+    from _harness import model  # noqa: PLC0415
+
+    try:
+        from _open_flow import prompt_notice  # noqa: PLC0415 - hooks/ is on sys.path at call time
+
+        return prompt_notice(event)
+    except Exception:  # noqa: BLE001 - the line is a courtesy; arming is this hook's job
+        return model.none()
+
+
+def _block_detail(event: Event) -> Decision:
+    """The full reason behind the note a Stop block showed in place of it (``_harness/stop_reason.py``), as context on
+    the prompt that brought the note back. The only text the model gets from that block; none when nothing waits. The
+    record is removed only once the answer is out, so a hook that dies before it answers leaves the reason waiting."""
+    from _harness import model, reinject, stop_reason
+
+    try:
+        detail = reinject.waiting_detail(event.session_id)
+    except Exception:  # noqa: BLE001 - a record that cannot be read leaves the prompt as it is
+        detail = ""
+    if not detail:
+        return model.none()
+    return model.context(stop_reason.as_context(detail)).after(lambda: reinject.drop_detail(event.session_id))
 
 
 def command_dir(payload: dict) -> Path | None:
@@ -327,8 +385,6 @@ def _scope(command: str, payload: dict) -> None:
 
 def _arm(event: Event) -> str | None:
     """Arm the window for a typed command; returns what a message that lifted a halt tells the model (``lift_context``)."""
-    if event.kind == "reinjected":
-        return None  # the plugin's own block reason coming back as a prompt, not something the user typed
     prompt = typed_text(str(event.raw.get("prompt") or ""))
     clear_simulate_plan({"session_id": event.session_id}, prompt)
     bases = _marker_dirs(event)
@@ -397,5 +453,6 @@ def _arm(event: Event) -> str | None:
         import _run_driver  # noqa: PLC0415 - hooks/ is on sys.path at call time
 
         _run_driver.stamp(target, _run_driver.resolve(payload))
+        record_owner(target, event.cwd)
     except OSError:
         pass  # unarmable layout degrades to the skill-side fallback, never an error

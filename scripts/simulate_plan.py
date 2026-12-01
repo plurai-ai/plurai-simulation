@@ -118,7 +118,7 @@ ANONYMIZE_PROMPT = ('Remove personal data from your agent\'s documents (its know
                      ('true', 'Yes, remove it first', 'Personal data is removed locally first; this needs an extra local package.')))
 #: Where the agent's settings are read from, said once, in the first start call of a project never scanned. `{file}`
 #: and `{logins}` are this machine's: the env file the harness would load, the providers' default credential files.
-ENV_PROMPT = ("Your agent's settings and keys are read from the environment Claude Code passes to the commands it runs{file}{logins}. "
+ENV_PROMPT = ("Your agent's settings and keys are read from this session's environment{file}{logins}. "
               'Only what is missing there is asked about. Read settings from a different file instead?',
               (('default', 'Use these (Recommended)', 'Settings already set there are used as they are.'),
                ('other', 'A different file', 'Name its path; the simulation reads it instead of the default env file.')))

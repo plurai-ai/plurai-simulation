@@ -367,16 +367,16 @@ def _stale_verdict(disk: Disk) -> list[str]:
     return [f'{RUNS}/{run}/{release_verdict.VERDICT_FILE}'] if release_verdict.stale(disk.wd / RUNS / run) else []
 
 
-def _uncorrected_scores(disk: Disk) -> list[str]:
-    """A scored run whose audit rules a `FALSE RED` / `FALSE PASS` its current verdicts still count owes that correction
-    in the item's `verdicts.json` history (C8: `verdict_corrections.py build`), whatever edit path the run took since."""
+def _uncorrected_units(disk: Disk) -> list[tuple[str, dict[str, Any], bool]]:
+    """`(the item's verdicts.json relpath, the unit, whether only running build is owed)` for every audited correction the
+    scored run's current verdicts still count (`verdict_corrections.uncorrected`). No scored run or no audit: none."""
     run = disk.scored_run()
     if not run:
         return []
     here = Path(__file__).resolve().parent
     if str(here) not in sys.path:
         sys.path.insert(0, str(here))
-    import red_cell_audit  # noqa: PLC0415 - sibling scripts, needed only by this row
+    import red_cell_audit  # noqa: PLC0415 - sibling scripts, needed only by these rows
     import red_cells  # noqa: PLC0415
     import verdict_corrections  # noqa: PLC0415
 
@@ -386,8 +386,32 @@ def _uncorrected_scores(disk: Disk) -> list[str]:
     except red_cell_audit.AuditMissing:
         return []
     run_items = red_cells.Run(out)
-    owed = {str(run_items.dirs[u['item']].relative_to(out)) for u in verdict_corrections.uncorrected(run_items, rows) if u['item'] in run_items.dirs}
-    return [f'{RUNS}/{run}/{rel}/{verdicts_file.FILENAME}' for rel in sorted(owed)]
+    return [(f'{RUNS}/{run}/{run_items.dirs[u["item"]].relative_to(out)}/{verdicts_file.FILENAME}', u, u['why'] == verdict_corrections.NOT_BUILT)
+            for u in verdict_corrections.uncorrected(run_items, rows) if u['item'] in run_items.dirs]
+
+
+def _uncorrected_scores(disk: Disk) -> list[str]:
+    """A scored run whose audit rules a `FALSE RED` / `FALSE PASS` its current verdicts still count owes that correction
+    in the item's `verdicts.json` history (C8: `verdict_corrections.py build`), whatever edit path the run took since —
+    only while running `build` is all it lacks. A unit `build` rejected is warned (:func:`_uncorrected_advice`) and named
+    in the verdict (`uncorrected_correction`), never owed: no local step can clear it, so owing it strands the stage."""
+    return sorted({rel for rel, _u, owed in _uncorrected_units(disk) if owed})
+
+
+def _uncorrected_advice(disk: Disk) -> list[tuple[str, str]]:
+    """A WARN per audited correction `build` rejected that the scored run still counts — the run's named risk. Never a block."""
+    try:
+        units = _uncorrected_units(disk)
+    except Exception as exc:  # noqa: BLE001 - advice that cannot be read gives none, and says so
+        print(f'deliverables: the scored run\'s corrections could not be read ({type(exc).__name__}: {exc})', file=sys.stderr)
+        return []
+    out: list[tuple[str, str]] = []
+    for rel, u, owed in units:
+        if not owed:
+            at = '' if u['turn_idx'] is None else f' T{u["turn_idx"]}'
+            why = (str(u['why']).splitlines() or [''])[0]
+            out.append((rel, f'final-run corrections step 3: still counted, named risk uncorrected_correction: {u["verdict"]} {u["policy"]}{at}: {why}'))
+    return out
 
 
 def _fixes(disk: Disk) -> list[str]:
@@ -549,6 +573,8 @@ NOT_GATED: dict[str, str] = {
     'eval_intent.yaml': 'generate-evals deletes it when its verification exits 2, so a complete suite can lack it',
     'artifacts/knowledge_summary.json': 'grounding_pull.py knowledge writes it only when a knowledge base is recorded and the backend '
                                         'answers, and the page falls back without it: a missing summary must never block a run',
+    'artifacts/knowledge/*/*/knowledge_graph.json': 'the same pull copies each corpus graph beside the summary, under the same rule: '
+                                                    'the page reads each base\'s chunks from it and falls back to rag_corpus/ without it',
     'artifacts/flow_progress.json': 'running state, not a deliverable: the fill rewrites it every step and removes it when it would '
                                     'hold nothing',
     # Read by simulation-report 0.56; every one is optional on the page (its section is left out when the file is absent).
@@ -667,6 +693,8 @@ def advice(wd: str | Path, stage: str) -> list[tuple[str, str]]:
                 out.extend((rel, f'{row.writer_step}: {warning}') for warning in row.warnings(disk, rel))
     if stage in ATTRIBUTED_STAGES:
         out.extend(_attribution_advice(disk))
+    if stage == 'run':
+        out.extend(_uncorrected_advice(disk))
     return out
 
 

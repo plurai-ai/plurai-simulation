@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import registry
-from _harness import answers, reinject, wire
+
+from _harness import answers, stop_reason, wire
 from _harness.model import Decision, Event
 
 
@@ -49,15 +50,16 @@ class Shape:
     #: shows that as feedback, not as an error, and the model acts on it. Copilot and Codex have no measured channel
     #: of that kind at Stop, so their corrections stay blocks.
     stop_feedback_as_context: bool = False
-    #: Called with ``(session_id, reason)`` when a stop block is encoded. Copilot returns a block's reason
-    #: as the prompt of a new turn, so its decoder must recognise that prompt later.
-    on_block_stop: Callable[[str, str], None] | None = None
+    #: The text a stop block carries, from ``(session_id, reason)``, on a harness that returns the block's reason as the
+    #: prompt of a new turn and shows that prompt as the user's message (Copilot): ``stop_reason.render_for`` shows a
+    #: note there and keeps the reason for the prompt that comes back. None: the block carries the reason as it is.
+    block_stop_text: Callable[[str, str], str] | None = None
 
 
 SHAPES: dict[str, Shape] = {
     # A lambda, so the reader is looked up in ``answers`` when an event is read, not when this table loads.
     "claude": Shape(answer_reader=lambda result: answers.claude(result), stop_feedback_as_context=True),
-    "copilot": Shape(nests_context=False, on_block_stop=reinject.remember),
+    "copilot": Shape(nests_context=False, block_stop_text=stop_reason.render_for),
     "codex": Shape(
         reads_stop_hook_active=True,
         blocking_ask_tool="request_user_input",
@@ -72,6 +74,11 @@ def _shape(harness: str) -> Shape:
     if harness not in SHAPES or harness not in registry.CAPABILITIES:
         raise ValueError(f"no codec for harness {harness!r}: add a row for it to codec.SHAPES and to registry.CAPABILITIES")
     return SHAPES[harness]
+
+
+def notices_are_context(harness: str) -> bool:
+    """Whether ``harness`` hands a ``notice`` to the model as context rather than showing it to the user."""
+    return _shape(harness).notice_is_context
 
 
 def decode(harness: str, raw: bytes) -> Event:
@@ -127,9 +134,7 @@ def encode(harness: str, decision: Decision, event: Event) -> str:
         out["hookSpecificOutput"] = {"hookEventName": "Stop", "additionalContext": decision.text}
     elif decision.kind == "block_stop":
         out["decision"] = "block"
-        out["reason"] = decision.text
-        if shape.on_block_stop:
-            shape.on_block_stop(event.session_id, decision.text)
+        out["reason"] = shape.block_stop_text(event.session_id, decision.text) if shape.block_stop_text else decision.text
     elif decision.kind == "context":
         notice = decision.notice if shape.notice_is_context else ""
         out.update(_context(shape, event, f"{decision.text}\n\n{notice}" if notice else decision.text))

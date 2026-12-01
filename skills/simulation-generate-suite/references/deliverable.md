@@ -218,7 +218,7 @@ are not optional:
    the `interest`/`adapt` text you pass to this batch, naming the flow, and log it
    (`append_loop_log.py --kind re-steer --finding "exclude flow <X>: exceeds the 40-min scenario time budget"`).
    This lowers the odds; it does not settle them.
-2. **Then INSPECT the delivered set.** From `get_artifact_meta(<the final scenario_set_id>)`'s
+2. **Then INSPECT the delivered set.** From `get_artifact_meta(id=<the final scenario_set_id>)`'s
    `detail.scenarios[]`, read each row's `walk_trace` / flow ids and `current_elements`. If ANY
    scenario still sits on the excluded flow, delete it and **top up / re-draw** to the target count
    (the same top-up path Step 3b already uses for a short batch — it needs its own
@@ -380,7 +380,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/bin/plurai-in-workdir" python3 "${CLAUDE_PLU
 **When the job lands, read what actually SHIPPED — before anything else in the tail.** A folder the
 backend cannot author against the current environment **does not fail the walk**: the set completes
 `done`, the coverage cards render full, and the folder's scenario is simply not in it. From
-`get_artifact_meta(<the final scenario_set_id>)`:
+`get_artifact_meta(id=<the final scenario_set_id>)`:
 
 - `detail.dataset_metadata.bundle_folders` — what shipped.
 - `detail.dataset_metadata.bundle_folders_attempted` — **asked for and missing.** Written only when
@@ -435,8 +435,8 @@ ran on the wrong population is indistinguishable from a gate that ran.
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/lane_pin.py" check --refusing-only --gt-revision <the last one reported> \
-        --eval-revision "<get_artifact_meta(<eval_set_id>).detail.eval_revision, when reported>" \
-        --set-corpus-ids "<get_artifact_meta(<scenario_set_id>).detail.corpus_ids, comma-joined, when reported>" \
+        --eval-revision "<get_artifact_meta(id=<eval_set_id>).detail.eval_revision, when reported>" \
+        --set-corpus-ids "<get_artifact_meta(id=<scenario_set_id>).detail.corpus_ids, comma-joined, when reported>" \
         --backend-build "<backend_identity().build_id; '' if you have none — that reads backend-unknown, never drift>" \
         --backend-source "<backend_identity().source_id; '' if you have none — same rule. The axis build_id cannot answer: a per-file source patch moves this and leaves build_id naming the image it patched>"
 ```
@@ -518,7 +518,7 @@ within the same ONE amend round (no second full critic):
 2. **Progress fill** `suite-final-check` (the SKILL's "Progress fills") first. Then
    `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/lane_pin.py" relink --run-upload <that upload> --eval-revision "<its run_summary.json eval_revision>"`; then start step 3's job and, before polling it, list step 4's red cells (`red_cells.py list`, the corrections reference's step 1) and spawn its auditors in that same turn — the audit never waits on step 3's poll; step 3's envelope is read while they run, and step 4's repairs read it;
 3. `suite_diagnostics_start(run_upload_id=<the FINAL run's upload>, eval_set_id=<the CURRENT .eval_set_id>, scenario_set_id=<the FINAL scenario set>, run_stage='final', current_harness_fingerprint=<HARNESS_FP>)` (its first call through the SKILL's Step 0 job lines, `--phase final_evals`; the overrules re-call and step 4's call-again start fresh jobs, each recorded), its finished `job_status` envelope saved to `$ART/suite_diagnostics_final.json` (`mcp_call.py job_status … >`), which Step 6's `lane_pin.py anchor` reads. A holding finding on its `detail.gate_authority.findings` is yours to decide per `${CLAUDE_PLUGIN_ROOT}/docs/gate-findings.md`: repair it, or — with evidence it is wrong for this agent — call again with the same arguments plus `overrules=[{gate_id, fingerprint, reason}]` and save THAT job's envelope instead; never in the hand-off or a report. An `attribution.*` finding on a policy this build already proved the agent's is overruled by script, not by judgement: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/red_cells.py" attribution --report "$ART/suite_diagnostics_final.json" --findings "$ART/agent_findings.md"` plus `--run-dir <this final run>` once step 4 has its audit, and when its `new` is non-zero, call again with its `overrules` added to any you decided. A `status: block` whose `remedy` is `fix_env_rerun_scenarios` is not the suite's last word either: before the suite ends **not yet qualified** on it, apply it once as `/simulation-run` Step 4c's bounded repair does — `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/bounded_repair.py" claim --out <the final run dir> --report "$ART/suite_diagnostics_final.json"`, then one `/edit-env` fed with the lost scenarios' recorded errors and one re-run of only the scenarios it names into the same run — and call this step again on that upload; exit 3 (already claimed) means the gate stands as it is.
-4. run the red-cell audit (`/analyze-simulation` step 6, its per-item tool-answer question included) ONCE over this final run's red cells and sampled greens — every trial's, as the corrections reference's step 1 lists them — and land its rows within the same amend round. That audit is the one step 2 spawned: wait for its auditors here and never spawn a second set for this run. Its rows land as follows: the `ENV` rows → one `/edit-env` + a re-run of only the items they name (a `mockless` bench: step 6's no-env-lane route instead), then ONE delta audit over that re-run's fresh cells only: run step 6's same `red_cells.py list ... --split-dir "$ART/red_cells" --greens 24 --workdir "$WORKDIR"` line, and the auditor's ONLY input is the per-scenario files it writes there for the re-run scenarios (their red units and sampled greens) — never the whole list, never another scenario's file; its rows are saved to this run's audit with `--stage final` and uploaded as the corrections reference's step 1 says, with the re-run's `run_upload_id` (it runs only when this repair re-ran an item); each `gt@scenario` finding of step 3's report and each `target_clause` `FALSE RED` → `edit_scenario_gt` (the latter on that scenario's `scenario_target`) + `score_run`. Then call step 3 again on the upload that carries them (only when one of those repairs ran). Then apply the final-run corrections to this run, in the order `${CLAUDE_PLUGIN_ROOT}/skills/simulation-generate-suite/references/final-run-corrections.md` sets — the same procedure `/simulation-run` Step 4d runs on an official run: the `prompt` labels with `--stage final` BEFORE any correction; then, when the ENV rows' repair above re-ran no item, read whether the run's evidence is voided — `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/eval_rounds.py" voided --audit "<the final run>"`. Exit 3 (at least half its conversations carry a `forced` ENV row: the agent never reached what those scenarios are about): log it (`append_loop_log.py --kind note --lane eval --finding "final run voided: <forced> of <conversations> conversations — <its missing>"`) and the hand-off says, in product terms, that the final run needs a re-run once what the world could not answer is fixed. It records nothing else and blocks nothing. **No eval edit follows this audit** — no `/edit-evals`, no rescore, no delta audit of an eval edit: each `FALSE RED` and `FALSE PASS` is corrected in place below, and fixing the eval is left to the eval optimizer and the next build. Only when `[ "${PLURAI_POSTFINAL_EVAL_ROUND:-}" = 1 ]` and `voided` did not exit 3 (edits learned on voided replies would be learned on voided evidence), ONE bounded eval round runs here, so the official run does not re-discover what this audit found: one `/edit-evals` session over the `rubric`, `harness` and `type` `FALSE RED` and `FALSE PASS` rows and every policy `eval_rounds.py schedule` names for this audit (`/analyze-simulation` step 6 — it runs when every cause is `prompt` too) (`prompt` `FALSE RED`s under `prompt_only`), its own rescore of this run, and one delta audit over the units that rescore turned red plus the sampled greens, listed by step 6's same `red_cells.py list ... --greens 24 --workdir "$WORKDIR"` line (never `--greens 0`) — the LANDING's eval-side budget (what one edit + one rescore cannot fix and re-verify stays a correction) under `/edit-evals`' retry rule; then the rulings still standing become the official run's known patterns, written BEFORE the correction clears those rulings:
+4. run the red-cell audit (`/analyze-simulation` step 6, its per-item tool-answer question included) ONCE over this final run's red cells and sampled greens — every trial's, as the corrections reference's step 1 lists them — and land its rows within the same amend round. That audit is the one step 2 spawned: wait for its auditors here and never spawn a second set for this run. Its rows land as follows: the `ENV` rows → one `/edit-env` + a re-run of only the items they name (a `mockless` bench: step 6's no-env-lane route instead), then ONE delta audit over that re-run's fresh cells only: run step 6's same `red_cells.py list ... --split-dir "$ART/red_cells" --greens 24 --workdir "$WORKDIR"` line, and the auditor's ONLY input is the per-scenario files it writes there for the re-run scenarios (their red units and sampled greens) — never the whole list, never another scenario's file; its rows are saved to this run's audit with `--stage final` and uploaded as the corrections reference's step 1 says, with the re-run's `run_upload_id` (it runs only when this repair re-ran an item); each `gt@scenario` finding of step 3's report and each `target_clause` `FALSE RED` → `edit_scenario_gt` (the latter on that scenario's `scenario_target`) + `score_run`. Then call step 3 again on the upload that carries them (only when one of those repairs ran). Then apply the final-run corrections to this run, in the order `${CLAUDE_PLUGIN_ROOT}/skills/simulation-generate-suite/references/final-run-corrections.md` sets — the same procedure `/simulation-run` Step 4d runs on an official run: the `prompt` labels with `--stage final` BEFORE any correction; then, when the ENV rows' repair above re-ran no item, read whether the run's evidence is voided — `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/eval_rounds.py" voided --audit "<the final run>"`. Exit 3 (at least half its conversations carry a `forced` ENV row: the agent never reached what those scenarios are about): log it (`append_loop_log.py --kind note --lane eval --finding "final run voided: <forced> of <conversations> conversations — <its missing>"`) and the hand-off says, in product terms, that the final run needs a re-run once what the world could not answer is fixed. It records nothing else and blocks nothing. **No eval edit follows this audit** — no `/edit-evals`, no rescore, no delta audit of an eval edit: each `FALSE RED` and `FALSE PASS` is corrected in place below, and fixing the eval is left to the eval optimizer and the next build. The mint step below is not such an edit, so this never skips it: under its own session, rescore and delta audit it re-owns its gap, by a minted check or an extended judge whose axis fits. Only when `[ "${PLURAI_POSTFINAL_EVAL_ROUND:-}" = 1 ]` and `voided` did not exit 3 (edits learned on voided replies would be learned on voided evidence), ONE bounded eval round runs here, so the official run does not re-discover what this audit found: one `/edit-evals` session over the `rubric`, `harness` and `type` `FALSE RED` and `FALSE PASS` rows and every policy `eval_rounds.py schedule` names for this audit (`/analyze-simulation` step 6 — it runs when every cause is `prompt` too) (`prompt` `FALSE RED`s under `prompt_only`), its own rescore of this run, and one delta audit over the units that rescore turned red plus the sampled greens, listed by step 6's same `red_cells.py list ... --greens 24 --workdir "$WORKDIR"` line (never `--greens 0`) — one edit + one rescore (what that cannot fix and re-verify stays a correction) under `/edit-evals`' retry rule; then the rulings still standing become the official run's known patterns, written BEFORE the correction clears those rulings:
 
    ```bash
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
@@ -526,13 +526,13 @@ within the same ONE amend round (no second full critic):
    ```
 
    then, before the re-render, each `policy_never_scored` finding of step 3's report is named untested — `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/eval_rounds.py" never-scored --report "$ART/suite_diagnostics_final.json" --loop-log "$ART/loop_log.md" --run-dir "<the final run>" --name-untested` (exit 3: a loop-log entry ACCEPTED one — it never is);
-   then `verdict_corrections.py build` LAST, after any re-run above, then, after its `check`, name the evals its corrections found at fault — `SCENARIO_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/eval_rounds.py" flagged --run-dir "<the final run>" --scenario-set-id "$SCENARIO_SET_ID" --out "$ART/flagged_evals.json"` (each eval the audit ruled `FALSE RED` / `FALSE PASS` with a `prompt`, `rubric`, `type` or `target_clause` cause, by its display name, with each `rubric` / `type` ruling, which the next build's eval generation reads; Step 5's `evals.md` and Step 6's hand-off read it) — then the re-render, the re-attach, `correct-scores` and the records, and last the revision the bounded round left when it ran, which `artifact_deps` reads as current (unrecorded, every verdict rescored at it reads `eval-revision-moved`):
+   then `verdict_corrections.py build` LAST, after any re-run above, then, after its `check`, name the evals its corrections found at fault — `SCENARIO_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/eval_rounds.py" flagged --run-dir "<the final run>" --scenario-set-id "$SCENARIO_SET_ID" --out "$ART/flagged_evals.json"` (each eval the audit ruled `FALSE RED` / `FALSE PASS` with a `prompt`, `rubric`, `type` or `target_clause` cause, by its display name, with each `rubric` / `type` ruling, which the next build's eval generation reads; Step 5's `evals.md` and Step 6's hand-off read it) — then, at the corrections' step 3c, the mint step: each `reown_obligation` round the audit's `eval_rounds.py schedule` names with `--stage final --gaps "$ART/gap_receipt_final.json"` (one per `MINT` row of that receipt) is minted in this build by SKILL.md's LANDING mint (its session, its applied rescore of this run, its delta audit, `mint-check --verify`) — then the re-render, the re-attach, `correct-scores` and the records, and last the revision the bounded round or the mint left when it ran, which `artifact_deps` reads as current (unrecorded, every verdict rescored at it reads `eval-revision-moved`):
 
    ```bash
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
    "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" phase record --phase final_evals --status landed \
-     --eval-revision "<the bounded round's end_edit_session(...).eval_revision, when reported>"
+     --eval-revision "<the last end_edit_session(...).eval_revision of the bounded round or the mint, when reported>"
    ```
 
    These steps are pre-authorized by the invocation — never ask consent for them.
@@ -897,7 +897,7 @@ that ends between them is a turn nothing resumes.
      step exists to keep out of the deliverable (`/generate-evals` documents the by-hand case it
      still serves).
 
-     Then read `get_artifact_meta(<scenario_set_id>)`'s per-scenario `current_elements` +
+     Then read `get_artifact_meta(id=<scenario_set_id>)`'s per-scenario `current_elements` +
      `scenario_target` (`detail.scenarios[]`) against the eval mirror for what the audit cannot
      see — a complication type or element dimension no policy grades. **That reading is
      STRUCTURAL, and its silence is not coverage:** it matches dimensions against policy
@@ -919,7 +919,7 @@ that ends between them is a turn nothing resumes.
      the eval signal covers was authored against the QUALIFICATION set and is now describing a
      population that does not ship. The ledger is LLM-authored — nothing re-rows it
      deterministically — so re-author those passages from the FINAL set's
-     `get_artifact_meta(<final scenario_set_id>)` + the audit you just ran. Copy that still
+     `get_artifact_meta(id=<final scenario_set_id>)` + the audit you just ran. Copy that still
      names the qual set's scenario count or flow ids is a wrong claim about the deliverable, not
      a stale draft.
   7. **LAND `final_evals`, on whichever branch you took.** The eval side of Step 3b is done here,
@@ -952,7 +952,7 @@ that ends between them is a turn nothing resumes.
 post-audit flow credits and enacted-complication sets the coverage report uses. Re-deriving that
 by eye is how two operators produce two answers about one number.
 
-1. **The typed ledger.** `get_artifact_meta(<the final scenario_set_id>)` →
+1. **The typed ledger.** `get_artifact_meta(id=<the final scenario_set_id>)` →
    `detail.dataset_metadata.steering_demands`, one row per demand:
    `{kind, subject, slots, delivered, measured_off}`. Any row with `delivered < slots` is an
    under-delivered demand, already measured. A row pinning a confirmed finding's (or a carried critical's) `**trigger:**` with
@@ -1123,7 +1123,7 @@ render, never by regenerating scenarios.
   - **`card`** — only when the publish's customer-text check (`customer_text_guard.py`, an `INTERNAL` line on
     `suite.json`) flags a string that came from a scenario card: rewrite that one string, `{"<scenario id>": {"card": {"<field>": "…"}}}`. The rewritable fields are `title`,
     `what_we_test`, `gotcha`, `why_not_trivial`, `coverage_adds`, `persona_line1`, `persona_line2`,
-    `details` (text) and `behaviors` (a list of short labels). The builder ignores any other key, says so on
+    `details`, `why_it_matters` (text) and `behaviors` (a list of short labels). The builder ignores any other key, says so on
     stderr, and builds on.
 - **`requested_count`** — the `count` passed to the final `generate_scenarios_start` (Step 3b). The
   render opens `scenarios.md` with `> **N of M requested scenarios shipped**` when fewer walk scenarios
@@ -1142,7 +1142,9 @@ verified/declared split and the auditor-only counts (`null` stays `null`), `core
 over the flows outside `complication_flows` (left out when the meta has none). Both flow-share cards are left out
 whenever a tool is typed `in_no_flow`, because the flow graph then omits part of the agent; `likelihood`,
 `complexity` (bits) and `stars` are the walk's recorded numbers (a row with no recorded walk keeps its
-`complexity_level`, unit-less); `persona` = `persona.yaml` parsed and copied as it came (string or dict), never reshaped or shortened;
+`complexity_level`, unit-less), kept as data and not shown; `rules` resolves the card's rule keys against the
+eval set (`{policy, rule, provenance: {source, quote}}`, the quote from the PRD, the agent prompt or a tool
+descriptor); `persona` = `persona.yaml` parsed and copied as it came (string or dict), never reshaped or shortened;
 `ground_truth` is the graded `scenario_target`, byte-for-byte; `goal_check` is the scenario's
 `success_criteria.deterministic` (label, expression, rationale) as it came, which `evals.md` lists; `world_state_note` counts
 `initial_world_state.yaml`'s entities; each eval's type, scope and score come off its policy.
@@ -1192,8 +1194,14 @@ for f in suite_missing suite_declined suite_ungraded; do [ -f "$ART/$f.json" ] &
   && python3 "${CLAUDE_PLUGIN_ROOT}/skills/simulation-generate-suite/scripts/render_suite.py" \
   "$ART/suite.json" --artifacts-dir "$ART" \
   && mkdir -p "$ART/.pieces" && cp "$ART/suite_overlay.json" "$ART/.pieces/suite_overlay.json" \
-  && "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_deps.py" record "$WORKDIR" --suite
+  && "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_deps.py" record "$WORKDIR" --suite; rc=$?
+{ [ -f "$WORKDIR/.knowledge_bases" ] || [ -f "$WORKDIR/.corpus_id" ]; } \
+  && "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/grounding_pull.py" knowledge "$WORKDIR" > /dev/null
+(exit $rc)
 ```
+
+The last line refreshes the knowledge summary now that the suite exists (which topics the suite tests); its
+outcome changes nothing and is never reported. The script records it in `$ART/.knowledge_pulls.jsonl`.
 
 Exit 3 names the scenarios that have no `title` or `summary` from either the overlay or a scenario card:
 author them in the overlay and run it again.
@@ -1223,7 +1231,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/client_pin.py" release --by simulation-ge
 ```
 
 Stdlib-only. Writes `$ART/scenarios.md`, `$ART/evals.md`,
-`$ART/charts/{scenarios_coverage,scenarios_complexity,environment}.svg`,
+`$ART/charts/{scenarios_coverage,environment}.svg`,
 `$ART/scenarios/<id>.md`, and `$ART/render_notes.txt` when it has anything to say. Any
 section whose data is absent is omitted cleanly.
 
@@ -1246,8 +1254,8 @@ per-scenario pages of the superseded set and any chart this spec no longer produ
 report can't link scenarios that aren't in the suite (nothing outside those renderer-owned
 names is touched). The corollary: **a hand-edited line does not survive a re-render** — if a
 line in the report is wrong, fix its source or the overlay, never `suite.json` or the output file.
-The complexity explainer follows `complexity_unit`, so the fallback above renders as the
-generator's 1–5 level and never claims bits.
+The walk's `likelihood`, `complexity` and `stars` stay in `suite.json` (the page's standings read them) and are
+never shown: a requested level and a probability over weighted flows describe the generator, not the agent.
 
 **Then land the phase, once the renderer is silent and the reader files are staged.** `render` is
 a declared phase, so `resume` names it after `final_evals` and a session that dies between the
@@ -1414,7 +1422,10 @@ rung above.
 possible (&lt;what stopped it&gt;)"); when the loop landed with `blocking-unresolved` entries that still affect the
 final results (the why names what still blocks, in the words of `suite_anchor.json`'s `blocking_live`: "`<eval>` still
 has 2 results our check found wrong and could not correct"); and whenever
-the verb could not establish the state it needed. Say in the hand-off what could not be established.
+the verb could not establish the state it needed. Say in the hand-off what could not be established. A blocker that
+nothing in this build can clear, such as a limit of the product or of the coding agent this session runs in, lands here
+too: the why names that limit in product terms ("No run was possible (&lt;the limit&gt;)"). The ladder has no other rung
+for it: a line of your own such as `Suite: blocked` is rejected as a bent anchor.
 When the final release verdict BLOCKS, the line `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/release_verdict.py" render --report "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["audit"])' "$ART/suite_anchor.json")"` prints replaces the `<why>` — the report is the one the anchor read (`suite_anchor.json`'s `audit`).
 
 `K of M` is `suite.json` `coverage.reached` (`tools` of `of`): the simulated tools on the map that the scored run

@@ -1,23 +1,23 @@
 {
-  "version": "0.56.12",
+  "version": "0.57.0",
   "plugin": "0.55",
-  "tag": "simulation-report@0.56.12",
-  "fetched_at": "2026-11-18T13:29:06Z",
+  "tag": "simulation-report@0.57.0",
+  "fetched_at": "2026-11-30T14:16:12Z",
   "sha256": {
-    "index.html": "e7a34d7ea0511259095bdf95f09a14dae49651fb2e8e31da1d490ae09853cc2b",
-    "schema.json": "e4f3460689aa632688219139dd48e6be4a558081a427bb1774953ba29310fabc",
-    "fill_report.py": "5b2d7cc39727f675a7bdcdeec55a783ccd7b51c1cd4ea2bb1daeb7ee18ab52ad",
-    "manifest.json": "d6da822f59c845571e56edb129b8ec4aea1d8d52aae8c0aca3524a5a9a826bb7"
+    "index.html": "676d5093921405044c2f0091850402fbbe9d32045af5dcb822932157bf1fb014",
+    "schema.json": "2c965f082d6d42fcecd4d2b06d2aa30a93350e2dd99c265bc9301a2056c53265",
+    "fill_report.py": "039e3ebbcbef7d08ebf04685b0389dd3a4ea1e659c292321c050a8beabb17d95",
+    "manifest.json": "adc0645409a2f019152e6809559f38201ec2a82be309a90e650b833e90c077b1"
   },
   "manifest": {
-    "version": "0.56.12",
+    "version": "0.57.0",
     "plugin": "0.55",
     "sha256": {
-      "index.html": "e7a34d7ea0511259095bdf95f09a14dae49651fb2e8e31da1d490ae09853cc2b",
-      "fill_report.py": "5b2d7cc39727f675a7bdcdeec55a783ccd7b51c1cd4ea2bb1daeb7ee18ab52ad",
-      "schema.json": "e4f3460689aa632688219139dd48e6be4a558081a427bb1774953ba29310fabc"
+      "index.html": "676d5093921405044c2f0091850402fbbe9d32045af5dcb822932157bf1fb014",
+      "fill_report.py": "039e3ebbcbef7d08ebf04685b0389dd3a4ea1e659c292321c050a8beabb17d95",
+      "schema.json": "2c965f082d6d42fcecd4d2b06d2aa30a93350e2dd99c265bc9301a2056c53265"
     },
-    "schema_hash": "e4f3460689aa632688219139dd48e6be4a558081a427bb1774953ba29310fabc",
+    "schema_hash": "2c965f082d6d42fcecd4d2b06d2aa30a93350e2dd99c265bc9301a2056c53265",
     "anchors": [
       "scan",
       "traces",

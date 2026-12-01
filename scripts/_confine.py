@@ -134,7 +134,7 @@ def refusal(path: str | Path, *, allow_outside: bool) -> str | None:
     if not roots:
         return (
             f'{path} was not written: this command has no session pin, so it does not know which directories the session works in. '
-            f'Run it from a Claude Code session with the plugin enabled, or add {FLAG} if writing there is what you mean.'
+            f'Run it from a session with the plugin enabled, or add {FLAG} if writing there is what you mean.'
         )
     return (
         f'{path} is outside the session\'s project directory, its plurai workdir and the temp directory, so it was not written. '

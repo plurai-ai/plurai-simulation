@@ -530,7 +530,8 @@ def eval_brief(run_dir: Path, stage: Optional[str] = None) -> Dict[str, Any]:
     each unit: ``repair`` lists each such ruling with EVERY clause it rests on and its product-code facts, ``keep_red``
     the policy's ``TRUE RED`` rulings the draft must keep; a ruling of a cell whose policy was edited since is marked
     ``policy_since_edited``. ``prompt_only`` names the policies whose rulings are all
-    ``prompt`` FALSE REDs — the session's ``prompt_only`` argument. A brief that dropped a clause is how a two-clause red
+    ``prompt`` FALSE REDs — the session's ``prompt_only`` argument; any other policy's ``prompt`` FALSE REDs ride under
+    ``prompt_rows`` (labels), never in its ``repair``. A brief that dropped a clause is how a two-clause red
     was repaired on one clause and stayed red. Before the final run (``stage='qualification'``, unless
     ``eval_rounds.PREFINAL_PROMPT_ROUNDS_ENV`` is ``1``) a ``prompt_only`` policy is left out of the brief and named
     under ``labels_only``: its rows upload as labels and it gets no edit."""
@@ -557,7 +558,12 @@ def eval_brief(run_dir: Path, stage: Optional[str] = None) -> Dict[str, Any]:
                 labels_only.append(policy)
                 continue
             prompt_only.append(policy)
-        policies.append({'policy': policy, 'repair': [_brief_row(r, run) for r in repair], 'keep_red': [_brief_row(r, run) for r in ruled if verdict_of(r) == 'TRUE RED']})
+        # A `prompt` FALSE RED (the judge misapplied a right rule) never becomes rubric text, even beside a structural row
+        # of the same policy: it rides as a label (`prompt_rows`), and only the other rows are the repair's scope.
+        prompt_rows = [r for r in repair if policy not in prompt_only and verdict_of(r) == 'FALSE RED' and str(r.get('defect_surface')).strip().lower() == 'prompt']
+        repair = [r for r in repair if r not in prompt_rows]
+        policies.append({'policy': policy, 'repair': [_brief_row(r, run) for r in repair], 'keep_red': [_brief_row(r, run) for r in ruled if verdict_of(r) == 'TRUE RED'],
+                         **({'prompt_rows': [_brief_row(r, run) for r in prompt_rows]} if prompt_rows else {})})
     out: Dict[str, Any] = {'run': Path(run_dir).resolve().name, 'prompt_only': prompt_only, 'policies': policies}
     return {**out, 'labels_only': labels_only} if labels_only else out
 

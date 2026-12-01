@@ -18,9 +18,10 @@ Two tiers, and the line between them is the backend's policy LOADER:
   is off its set, a `violated` form does not fit its `metric_type`, a type's own body field is
   missing, a `code_eval` expression does not compile, a `beat_resolution` slice does not pair
   with its `metric_type` and polarity, a numeric violation has no threshold. A set with one does
-  not load. Two are deliberately stricter than the loader: a missing `type` (it loads as
-  `custom`, a code-generated agent no eval set carries) and `debate_system` (out of scope for
-  the generated path). Not every loader refusal is mirrored yet — `verdict_tier` /
+  not load. Three are deliberately stricter than the loader: a missing `type` (it loads as
+  `custom`, a code-generated agent no eval set carries), `debate_system` (out of scope for
+  the generated path), and a policy minted from a quality-loop finding that carries a field
+  which would put it in the score or the verdict (`QUALITY_LOOP_FORBIDDEN`). Not every loader refusal is mirrored yet — `verdict_tier` /
   `applies_to_polarity` values, `terminate_values` types, a `file:` prompt that is missing or
   escapes the config dir, and the scalar types of the remaining optional fields reach the
   backend's own load gate unchecked here.
@@ -33,6 +34,10 @@ Usage:
     python verify_policies.py /path/to/policies_config.yaml
     python verify_policies.py /path/to/policies_config.yaml --sandbox-names live.json
     python verify_policies.py /path/to/policies_config.yaml --flow-ids flows.json
+
+`verify_quality_loop` (run by `regressions.py mint-check`) runs ONLY the quality-loop checks: every policy minted from a
+quality-loop finding carries no `QUALITY_LOOP_FORBIDDEN` field, and, with a baseline, no policy the baseline already
+holds newly carries a quality-loop provenance entry — only an ADDED policy may.
 
 The code_eval sandbox namespace it grades against is NOT written here. With a backend
 configured (`PLURAI_URL` and `PLURAI_TOKEN`, or the saved login; the token is optional for a loopback
@@ -159,6 +164,13 @@ CLOSED_FIELDS = {
     # The policy's unit of tool call: the calls the agent's own message issued, or every call the system made (default).
     'counts_calls': ('top_level', 'all'),
 }
+#: A `provenance[].source` that marks a policy minted from a quality-loop finding, matched case-insensitively after
+#: stripping. Keep in sync with the prefix the Plurai backend writes, mirrored by value.
+QUALITY_LOOP_PREFIX = 'quality-loop finding'
+#: The fields a minted policy never carries: it is advisory, so it declares no tier, stop floor or severity, and grades
+#: neither the scenario's target nor source fidelity — nothing it decides reaches the score or the verdict.
+QUALITY_LOOP_FORBIDDEN = ('verdict_tier', 'terminate_values', 'severity', 'grades_scenario_target', 'grades_source_fidelity',
+                          'defers_to_source_fidelity', 'target_complications')
 #: The types the loader builds at runtime; `generate_graph: true` on one of them refuses.
 DYNAMIC_TYPES = ('llm_as_judge', 'debate_system', 'code_eval', 'retrieval_metric', 'beat_resolution')
 
@@ -1574,6 +1586,82 @@ def _loader_shape_errors(name: str, policy: dict) -> list[str]:
     return errors
 
 
+def _quality_loop_sources(policy: object) -> set[str]:
+    """The policy's provenance sources that start with :data:`QUALITY_LOOP_PREFIX`, stripped and whitespace-folded."""
+    refs = policy.get('provenance') if isinstance(policy, dict) else None
+    sources = (' '.join(str(ref.get('source') or '').split()) for ref in refs if isinstance(ref, dict)) if isinstance(refs, list) else ()
+    return {source for source in sources if source.lower().startswith(QUALITY_LOOP_PREFIX)}
+
+
+def _quality_loop_errors(name: str, policy: dict) -> list[str]:
+    """One error per :data:`QUALITY_LOOP_FORBIDDEN` field a policy minted from a quality-loop finding carries."""
+    minted = bool(_quality_loop_sources(policy))
+    return [f'{name}: minted from a quality-loop finding (advisory: not in the score or verdict), so it carries no {field!r}'
+            for field in QUALITY_LOOP_FORBIDDEN if minted and field in policy]
+
+
+def _extension_errors(name: str, policy: object, before: object) -> list[str]:
+    """An error when a policy the baseline already holds newly carries a quality-loop provenance entry: the backend
+    scores a minted judge as advisory, so the extended check would leave the score. Only an added policy is minted."""
+    if not (_quality_loop_sources(policy) - _quality_loop_sources(before)):
+        return []
+    return [f'{name}: an existing judge carries a `{QUALITY_LOOP_PREFIX}` source. The backend would score the whole judge as '
+            'advisory and drop a validated check from the score. An extension names its contract source instead.']
+
+
+def _read_policies(yaml_path: Path) -> tuple[dict | None, str | None]:
+    """``(the policies mapping, None)``, or ``(None, the reason it cannot be read)``."""
+    if not yaml_path.is_file():
+        return None, f'File not found: {yaml_path}'
+    try:
+        data = yaml.safe_load(yaml_path.read_text(encoding='utf-8'))
+    except yaml.YAMLError as e:
+        return None, f'Invalid YAML at {yaml_path}: {e}'
+    if not isinstance(data, dict) or not data:
+        return None, f'{yaml_path}: top-level YAML must be a non-empty mapping of <policy_name> → <policy>'
+    return data, None
+
+
+def verify_quality_loop(yaml_path: Path, baseline: Path | None = None) -> list[str]:
+    """``regressions.py mint-check``: only the quality-loop errors — :func:`_quality_loop_errors` on every policy, with
+    ``baseline`` (the set before the session) :func:`_extension_errors` on every policy the baseline holds, and
+    :func:`_duplicate_mint_errors` (one check per finding)."""
+    data, refused = _read_policies(yaml_path)
+    if data is None:
+        return [refused or f'{yaml_path} could not be read']
+    before: dict = {}
+    if baseline is not None:
+        loaded, refused = _read_policies(baseline)
+        if loaded is None:
+            return [f'--baseline: {refused}']
+        before = loaded
+    errors: list[str] = []
+    for name, policy in data.items():
+        if isinstance(policy, dict):
+            errors.extend(_quality_loop_errors(name, policy))
+        if name in before:
+            errors.extend(_extension_errors(name, policy, before[name]))
+    return errors + _duplicate_mint_errors(data, before)
+
+
+_MINTED_FINDING = re.compile(re.escape(QUALITY_LOOP_PREFIX) + r'\s+[`*]*([A-Za-z0-9_.:-]+)', re.IGNORECASE)
+
+
+def _duplicate_mint_errors(data: dict, before: dict) -> list[str]:
+    """One error per policy the baseline did not hold that names a quality-loop finding an earlier policy of the set
+    already names: one check per finding, so a second is folded into the first."""
+    first: dict[str, str] = {}
+    errors: list[str] = []
+    for name, policy in data.items():
+        for fid in dict.fromkeys(m.group(1).rstrip('.') for s in _quality_loop_sources(policy) if (m := _MINTED_FINDING.match(s))):
+            if fid not in first:
+                first[fid] = name
+            elif name not in before:
+                errors.append(f'{name}: a second check minted for quality-loop finding {fid}; `{first[fid]}` is its check. One check per '
+                              f'finding: fold this clause into `{first[fid]}` and remove {name}.')
+    return errors
+
+
 def _validate_policy(name: str, policy: object, base_dir: Path | None = None) -> list[str]:
     """The policy's load ERRORS, returned; its advisories go to `_warn`."""
     errors: list[str] = []
@@ -1588,6 +1676,7 @@ def _validate_policy(name: str, policy: object, base_dir: Path | None = None) ->
         if field not in policy:
             _warn(f'{name}: declares no {field!r}. It loads ({loads_as}), but say it explicitly so nobody reads a default as a decision.')
     errors.extend(_loader_shape_errors(name, policy))
+    errors.extend(_quality_loop_errors(name, policy))
 
     # Polarity-coherence heuristic (WARNING, not error — the backend's benign-run
     # self-test is authoritative and DROPS inverted policies): a compliance-shaped

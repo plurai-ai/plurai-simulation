@@ -83,7 +83,10 @@ A session that is already set up shows neither line. When any `NOT READY` line e
 print, because setup cannot help until the session restarts.
 
 - `hooks`: the SessionStart hook ran in this session. Without it no guard runs.
-  - `Copilot:` the fix is to check that the plugin is installed, then restart the session.
+  - `Copilot:` in a `copilot -p` run on Copilot CLI 1.0.115 or newer the hooks load only in a trusted folder: add
+    `--trust-folder`, or trust the folder once in an interactive session
+    ([Headless runs](install-copilot-cli.md#headless-runs)). In any other session the fix is to check that the
+    plugin is installed, then restart the session.
   - `Codex:` every hook the plugin registers must also be trusted in `config.toml` and not switched off. The
     fix is "Trust all and continue" in Codex's startup dialog. A newer Codex also pins the plugin's files: after a
     plugin update the same hooks need approving again in `/hooks`, and Step 0 says "plugin files changed" until then.

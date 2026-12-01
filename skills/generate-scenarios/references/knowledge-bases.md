@@ -83,7 +83,7 @@ so their scenarios plant corpus questions. Drop only the bookkeeping `kb_id`.
 **DERIVE each `label` from the corpus's own metadata — never free-write it, and never forward
 the manifest's copy unchecked.** The planner reads the label as the description of what it is
 walking, so a label describing more than the corpus holds steers the walk off the material that
-exists. Call `get_artifact_meta(<corpus_id>)` per base (or `job_status(id=<corpus_id>)` — same
+exists. Call `get_artifact_meta(id=<corpus_id>)` per base (or `job_status(id=<corpus_id>)` — same
 `detail`) and build the label from what it stores: the corpus's own domain / `task_description`
 plus its scope and counts — `"mattress product slice — 20 knowledge-graph nodes"`. Read it
 defensively (`.get()`); with neither a description nor counts there, fall back to the manifest's

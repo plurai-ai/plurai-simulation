@@ -28,6 +28,10 @@ what a folder is:
 ``finding``            read one confirmed finding out of the suite build's ``agent_findings.md``.
 ``finding-slug``       derive the issue slug from a finding's stable id.
 ``auto-plan``          choose which confirmed findings the suite build records at gate exit.
+``gap-receipt``        list the confirmed findings no check owns in the run (:func:`finding_ownership`), and which of
+                       them mint a check (:func:`reown_gaps`: a declined ledger row, the finding, a regression folder).
+``mint-check``         after a mint session's commit: the quality-loop checks, and with ``--verify`` label each minted
+                       check (never revert it) on its recorded reply, its held-out conversations and the delta audit.
 ``auto-report``        render the suite report's one line about what those findings became (it keeps its
                        ``--refused`` / ``--rare`` in the plan, so a re-render needs only ``--findings``), and add the
                        folders written to the build's ledger.
@@ -535,7 +539,9 @@ def _violating(
     pairs: Collection[tuple[str, Path]], policy: str | None, benched: Callable[[str], bool],
 ) -> tuple[list[tuple[str, Path]], dict[str, str]]:
     """``(item, directory)`` of each conversation whose current verdict has ``policy`` violated, and apart, each one
-    whose verdicts could not be read, with its refusal. A benched one stays a candidate, so the caller names it."""
+    whose verdicts could not be read, with its refusal. A benched one stays a candidate, so the caller names it. With no
+    ``policy`` every readable conversation is a candidate: the caller's pool is then a finding's own typed evidence, each
+    cut at its evidence turn (:func:`_evidence_cut_pool`), and no verdict chooses among them."""
     candidates: list[tuple[str, Path]] = []
     unreadable: dict[str, str] = {}
     for name, d in pairs:
@@ -548,7 +554,7 @@ def _violating(
             else:
                 unreadable[name] = str(exc)
             continue
-        if violates(transcript, policy or ''):
+        if policy is None or violates(transcript, policy):
             candidates.append((name, d))
     return candidates, unreadable
 
@@ -655,12 +661,26 @@ class HistoryDocument(Refused):
     carry (:data:`HISTORY_DOCUMENT`)."""
 
 
+def _workspace_rooted(cut: int, transcript: dict[str, Any], seed: dict[str, Any] | None, *, writers: Collection[str]) -> list[str]:
+    """The workspace writes before ``cut`` (:func:`workspace_writes_before`) that make a cut of a scenario the run started at
+    its opener replay whole from that opener: a resumed pin starts in a fresh workspace without those files, while the
+    opener-rooted replay writes them again itself. Empty for a scenario that was itself resumed (no opener to replay; its
+    refusal stands), for a cut with no write before it, and for a cut on or after a turn that handed over a document
+    (:func:`handed_documents_before`): the opener-rooted replay hands over none of them again, so such a cut keeps the
+    resumed shape's rules (the document refusal first)."""
+    if _seed_messages(seed) or not _carries_history(cut, seed) or handed_documents_before(transcript, cut):
+        return []
+    return workspace_writes_before(transcript, cut, writers=writers)
+
+
 def _replays_whole(cut: int, transcript: dict[str, Any], seed: dict[str, Any] | None, resume_gap: str | None, *,
                    writers: Collection[str]) -> bool:
     """Whether the folder cut here replays from its opener (opener-only, or opener-rooted), never resumed at the cut. A
-    scenario that was itself resumed has no opener to replay, so a world change before its cut never makes it whole."""
+    scenario that was itself resumed has no opener to replay, so a world change or a workspace write before its cut never
+    makes it whole."""
     return (not _carries_history(cut, seed) or resume_gap is not None
-            or world_cut(transcript, seed, cut, writers=writers)[0] == WORLD_ROOTED)
+            or world_cut(transcript, seed, cut, writers=writers)[0] == WORLD_ROOTED
+            or bool(_workspace_rooted(cut, transcript, seed, writers=writers)))
 
 
 def choose(
@@ -749,7 +769,7 @@ def choose(
     """
     if not run_dir.is_dir():
         raise Refused(f'{run_dir} is not a directory — name the run output directory.')
-    if policy is None and scenario is None:
+    if policy is None and scenario is None and not (pool is not None and cuts):
         raise Refused('name the failed policy (--policy) or the scenario (--scenario); one of them chooses the conversation.')
     if pool is not None and (scenario is not None or within is not None):
         raise Refused('a planned pick is the whole choice: --scenario and --seen-in do not apply to it.')
@@ -959,8 +979,10 @@ def choose(
             remedy += ' Refused before ranking:\n' + _refused_lines(refused).rstrip('\n')
         raise _state_only_refusal(name, remedy)
     seed_messages = len(_seed_messages(seed))
-    # Under either gap a later cut is replayed from the opener, live: nothing is seeded and no pinned history rides along.
-    rooted = (resume_gap is not None or world == WORLD_ROOTED) and _carries_history(cut, seed)
+    # Under any gap a later cut is replayed from the opener, live: nothing is seeded and no pinned history rides along. A
+    # workspace the history wrote before the cut is one such gap (a resumed pin starts in a fresh workspace).
+    workspace_gap = _workspace_rooted(cut, transcript, seed, writers=writers)
+    rooted = (resume_gap is not None or world == WORLD_ROOTED or bool(workspace_gap)) and _carries_history(cut, seed)
     # The node the harness entered when this scenario resumed. A cut at the seed replays that very
     # moment, so the pin names the node again; a later cut starts the leg somewhere that node is not.
     resume_point = seed.get('resume_point') if seed else None
@@ -980,6 +1002,7 @@ def choose(
         'shape': SHAPE_OPENER_ROOTED if rooted else SHAPE_RESUMED if _carries_history(cut, seed) else SHAPE_OPENER_ONLY,
         **({'start_node': start_node} if cut == 0 and isinstance(start_node, str) and start_node.strip() else {}),
         **({WORLD_WRITTEN_BEFORE_CUT: world_gap} if rooted and world_gap else {}),
+        **({REFUSED_WORKSPACE_WRITTEN: workspace_gap[:3]} if rooted and workspace_gap else {}),
         **({'cut_basis': 'opener'} if opener_cut else {}),
         # Whether the trail's writes before the cut were read against a store writer: a later reader cannot tell otherwise.
         **({'world_check': world_check(workdir)} if _trail_read(transcript, cut) else {}),
@@ -1806,8 +1829,9 @@ def write_folder(
 
     An opener with a later ``cut_turn`` is the opener-rooted shape, written only when the bench manifest
     declares the harness cannot resume (:func:`resume_unsupported` of the workdir, ``regressions_dir``'s
-    parent) or the history before the cut changed a world no pin restores (:func:`world_written_before_cut`,
-    which also refuses the resumed shape at that cut); anywhere else it is refused, as the resumed shape records that cut. Its replay plays the whole
+    parent), the history before the cut changed a world no pin restores (:func:`world_written_before_cut`,
+    which also refuses the resumed shape at that cut), or the history wrote the workspace before the cut
+    (:func:`_workspace_rooted`; a resumed pin starts in a fresh workspace); anywhere else it is refused, as the resumed shape records that cut. Its replay plays the whole
     conversation from the opener, so the paragraph must state the user move that exposed the issue on a
     ``**Trigger.**`` line — ``trigger`` writes it — or the scenario built from it has no reason to reach the issue.
     """
@@ -1834,7 +1858,9 @@ def write_folder(
     world_caveat: dict[str, Any] | None = None
     rooted = first_talk_from is not None and cut_turn is not None and cut_turn != 0
     if rooted and resume_unsupported(regressions_dir.parent) is None \
-            and not world_written_before_cut(_read_json(first_talk_from), cut_turn, writers=world_writers(regressions_dir.parent)):
+            and not world_written_before_cut(_read_json(first_talk_from), cut_turn, writers=world_writers(regressions_dir.parent)) \
+            and not _workspace_rooted(cut_turn, _read_json(first_talk_from), resume_seed(_read_json(first_talk_from), where=str(first_talk_from)),
+                                      writers=world_writers(regressions_dir.parent)):
         raise Refused(f'the opener-only shape is an issue on turn 0, and --cut-turn is {cut_turn}. Record it as the resumed shape instead.')
     if first_talk_from is None and issue_from is not None and cut_turn is not None:
         source_world = _read_json(issue_from)
@@ -2247,7 +2273,7 @@ def _metadata_block(envelope: Any) -> dict[str, Any]:
         return envelope
     raise Refused(
         f'no {METADATA_KEY!r} in this envelope and no {SHIPPED_KEY!r} at its top level, so nothing here says what the '
-        f'set carries. Pass the answer of get_artifact_meta(<the final scenario_set_id>), its {"detail"!r} block, or '
+        f'set carries. Pass the answer of get_artifact_meta(id=<the final scenario_set_id>), its {"detail"!r} block, or '
         f'the {METADATA_KEY} block itself. A shape this cannot read is never reported as "every regression shipped".'
     )
 
@@ -2766,9 +2792,13 @@ def catastrophic_checks(policies_config: Path) -> set[str] | None:
 
 def carried_criticals(workdir: Path) -> tuple[list[dict[str, Any]], str | None]:
     """``(entries, warning)``: each confirmed build finding (not the scan's) that is CRITICAL — ``severity: critical``, or a
-    probe or ``policy:`` subject whose ``verdict_tier`` is ``catastrophic`` — and that no regression folder covers (a folder the
-    scored run marks ``measures_nothing`` covers nothing)."""
+    probe or ``policy:`` subject whose ``verdict_tier`` is ``catastrophic`` — or a coverage GAP (its entry carries
+    ``gap: true``): of the scored final run (no check of the eval set owns it, :func:`finding_ownership`), or one the
+    build's last plan marked ``carried`` (:func:`plan_carried`) — and that no regression folder covers (a folder the scored run marks
+    ``measures_nothing`` covers nothing). The next build's eval set is regenerated, so a gap no folder replays is carried
+    here or lost."""
     import record_finding  # noqa: PLC0415
+    import scored_findings  # noqa: PLC0415
 
     art = workdir / 'artifacts'
     rows = record_finding.read_rows(art / 'agent_findings.jsonl')
@@ -2783,6 +2813,9 @@ def carried_criticals(workdir: Path) -> tuple[list[dict[str, Any]], str | None]:
         catastrophic, warning = set(), f'{config} names no readable verdict_tier, so only a `severity: critical` finding could be carried'
     regressions_dir = workdir / REGRESSIONS_DIRNAME
     nothing = hollow_folders(workdir)
+    scored = scored_findings.scored_run_dir(workdir)
+    graders = record_finding.target_graders_beside(art / 'agent_findings.md')
+    marked = plan_carried(art)
     carried: list[dict[str, Any]] = []
     for fid, row in rows.items():
         if row.get('status') != STATUS_CONFIRMED or str(row.get('found_during') or '').split(' ')[0] == 'scan':
@@ -2790,7 +2823,13 @@ def carried_criticals(workdir: Path) -> tuple[list[dict[str, Any]], str | None]:
         section = sections.get(fid)
         policies = {s[len('policy:'):] for s in record_finding.subjects_of(row) if s.startswith('policy:')}
         policies |= {section.policy} if section and section.policy else set()
-        if _rank(row.get('severity'), SEVERITY_ORDER) != 0 and not policies & catastrophic:
+        critical = _rank(row.get('severity'), SEVERITY_ORDER) == 0 or bool(policies & catastrophic)
+        try:
+            gap = not critical and (fid in marked or scored is not None
+                                    and finding_ownership(fid, row, section, run_dir=scored, target_graders=graders)['status'] == GAP)
+        except Exception as exc:  # noqa: BLE001 - the criticals still carry; the unread gap is said
+            gap, warning = False, f'the scored run could not be read for coverage gaps ({type(exc).__name__}: {exc}), so none is carried'
+        if not critical and not gap:
             continue
         try:
             slug = finding_slug(fid, regressions_dir)
@@ -2800,8 +2839,19 @@ def carried_criticals(workdir: Path) -> tuple[list[dict[str, Any]], str | None]:
             continue
         source = row.get('source') if isinstance(row.get('source'), dict) else {}
         carried.append({'id': fid, 'title': row.get('title'), 'trigger': section.trigger if section else None,
-                        'policies': sorted(policies & catastrophic) or sorted(policies), 'from_run': source.get('run')})
+                        'policies': sorted(policies & catastrophic) or sorted(policies), 'from_run': source.get('run'), **({'gap': True} if gap else {})})
     return carried, warning
+
+
+def plan_carried(art: Path) -> set[str]:
+    """The coverage gaps the build's last plan (``auto_regressions.json``) left with no folder and marked ``carried``
+    (:func:`plan_auto_regressions`); an unreadable plan marks none."""
+    try:
+        plan = json.loads((art / AUTO_PLAN_FILENAME).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return set()
+    return {str(r['finding_id']) for r in (plan.get('skipped') if isinstance(plan, dict) else None) or ()
+            if isinstance(r, dict) and r.get('carried') and r.get('finding_id')}
 
 
 def _rank(value: str | None, order: tuple[str, ...]) -> int:
@@ -2887,12 +2937,12 @@ BUILD_CAP_LINE = f'waits — this build keeps at most {AUTO_CAP} replays, highes
 #: on every surface that names it (fixes.md, the chat, the page's over-cap rows).
 ON_ACCEPTANCE_LINE = 'recorded on acceptance'
 #: A build plan row whose covering folder gives its place to a more severe issue's (``evicted``).
-EVICTED_LINE = (f'waits — its replay was removed to make room for a more severe issue (this build keeps at most {AUTO_CAP}); '
+EVICTED_LINE = (f'waits — its replay was removed to make room for a more severe issue, or one no check catches (this build keeps at most {AUTO_CAP}); '
                 '`/simulation-fixes` can record it again when you accept its fix')
 #: The customer's sentence for a finding whose earlier folder was dropped (``removed``: :data:`DROPPED_FILENAME`'s kind).
 REMOVED_NOTES = {
     'hollow': 'its earlier replay was removed because it could not reach the moment the issue happened',
-    'evicted': 'its earlier replay was removed to make room for a more severe issue',
+    'evicted': 'its earlier replay was removed to make room for a more severe issue, or one no check catches',
 }
 
 #: Where every ``auto-report`` of one suite build adds the folders its record step wrote, beside the findings file.
@@ -3264,6 +3314,88 @@ def finding_pool(reading: RunReading, finding: Finding, row: Mapping[str, Any] |
     return _evidence_pool(reading, row, policy, finding.seen_in)
 
 
+#: The ``stage`` a run's ``run.json`` declares for a qualification run of the suite build (``plurai-run/1``).
+STAGE_QUALIFICATION = 'qualification'
+#: The ``stage`` of the suite build's final, scored run.
+STAGE_FINAL = 'final'
+
+
+def run_stage(run_dir: Path) -> str | None:
+    """The ``stage`` the run's ``run.json`` declares (``qualification`` / ``final``), or None when unreadable."""
+    try:
+        doc = json.loads((run_dir / 'run.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return str(doc.get('stage')) if isinstance(doc, dict) and doc.get('stage') else None
+
+
+def run_harness_fingerprint(workdir: Path, run: str) -> str | None:
+    """The harness fingerprint the workdir's artifact manifest recorded for ``runs/<run>`` (``artifact_deps``:
+    ``artifacts["artifacts/runs/<run>"].inputs.harness``, the fingerprint of the harness that produced its transcripts),
+    or None when none is recorded."""
+    try:
+        doc = json.loads((workdir / 'artifacts' / 'manifest.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    record = ((doc.get('artifacts') if isinstance(doc, dict) else None) or {}).get(f'artifacts/runs/{run}')
+    inputs = record.get('inputs') if isinstance(record, dict) else None
+    harness = inputs.get('harness') if isinstance(inputs, dict) else None
+    return harness if isinstance(harness, str) and harness.strip() else None
+
+
+def _run_pool(reading: RunReading, finding: Finding, row: Mapping[str, Any] | None) -> Pool:
+    """The pool the plan cuts ``finding`` from in ``reading``'s run: :func:`finding_pool`. For a probe that names no policy
+    that pool stands only when the run's attribution ties the finding to a check (a typed pool with
+    :meth:`RunReading.candidates`: the plan then records it on that check); otherwise it is the finding's own typed
+    evidence turns (:func:`_evidence_cut_pool`)."""
+    pool = finding_pool(reading, finding, row)
+    if finding.policy or (pool.typed and reading.candidates(finding)):
+        return pool
+    return _evidence_cut_pool(reading, row)
+
+
+def _evidence_cut_pool(reading: RunReading, row: Mapping[str, Any] | None) -> Pool:
+    """The pool of a finding whose probe names no policy: the conversations its typed evidence quotes in this run
+    (``evidence[].item`` / ``turn_idx``, :func:`evidence_turns`), each cut at its first evidence turn there. No verdict
+    chooses among them, so the cut is the finding's own turn, never a check's red; the replay's owner is the backend's
+    regression obligation, which cannot be declined. :data:`SKIP_ELSEWHERE` when it quotes none of this run's items."""
+    evidence = evidence_turns(row, reading.name)
+    items = {item: reading.items[item] for item in sorted(evidence, key=item_order) if item in reading.items}
+    if not items:
+        return Pool({}, {}, (), typed=False, kind=SKIP_ELSEWHERE,
+                    reason=f'its probe names no eval policy and its evidence quotes no conversation of runs/{reading.name}')
+    return Pool(items, {item: evidence[item][0] for item in items}, (), typed=False)
+
+
+def _finding_source(reading: RunReading, run_dir: Path, finding: Finding, row: Mapping[str, Any] | None,
+                    workdir: Path, *, acceptance: bool = False) -> tuple[RunReading, Path, Pool, str | None]:
+    """``(reading, run dir, pool, origin run or None)``: where the plan cuts the finding from. The plan's own run
+    (:func:`_run_pool`), unless that pool is :data:`SKIP_ELSEWHERE` because the finding's origin is ANOTHER
+    qualification run of this build: then that run, when its directory is on disk beside the plan's run, its ``run.json``
+    declares ``stage: qualification``, AND the harness fingerprint the artifact manifest recorded for it equals the plan
+    run's (:func:`run_harness_fingerprint`). A finding read under a since-changed harness is not replayed from that run:
+    its conversations may show what the repaired harness no longer does, and no later step re-measures an opener-rooted
+    cut or a cut on a turn that called a tool under the current harness. It stays :data:`SKIP_ELSEWHERE`, saying why.
+
+    A fix plan (``acceptance``) never redirects: ``/simulation-fixes`` picks every row from the run it planned from."""
+    pool = _run_pool(reading, finding, row)
+    if pool.kind != SKIP_ELSEWHERE or acceptance:
+        return reading, run_dir, pool, None
+    row = row if isinstance(row, Mapping) else {}
+    source = row.get('source') if isinstance(row.get('source'), Mapping) else {}
+    evidence_runs = [str(e['run']) for e in row.get('evidence') or [] if isinstance(e, Mapping) and e.get('run')]
+    origin = str(source.get('run') or '') or _run_named(finding.run) or next(iter(evidence_runs), '')
+    origin_dir = run_dir.parent / origin if origin else None
+    if origin_dir is None or origin == run_dir.name or not origin_dir.is_dir() or run_stage(origin_dir) != STAGE_QUALIFICATION:
+        return reading, run_dir, pool, None
+    origin_fp, plan_fp = run_harness_fingerprint(workdir, origin), run_harness_fingerprint(workdir, run_dir.name)
+    if origin_fp is None or origin_fp != plan_fp:
+        said = 'no harness fingerprint is recorded for it' if origin_fp is None or plan_fp is None else 'its harness fingerprint differs'
+        return reading, run_dir, pool._replace(reason=f'{pool.reason}, and runs/{origin} is not replayed from: {said}'), None
+    origin_reading = RunReading(origin_dir)
+    return origin_reading, origin_dir, _run_pool(origin_reading, finding, row), origin
+
+
 def _without_a_turn(dirs: Collection[Path]) -> bool:
     """Whether the finding's conversations are in the run and none of them holds a user turn.
 
@@ -3318,8 +3450,14 @@ def plan_auto_regressions(
     rows: Mapping[str, Mapping[str, Any]] | None = None,
     acceptance: bool = False,
     incumbents: Collection[str] = (),
+    gaps: Collection[str],
 ) -> dict[str, Any]:
     """Which confirmed findings the suite build records at gate exit, and why each other one is not.
+
+    ``gaps`` are the findings the build's gap receipt reads as coverage gaps (``ownership: gap``, :func:`gap_ids`): no
+    check of the eval set catches them, and the eval set is regenerated next build, so their folder is what carries them.
+    They rank FIRST, before severity, and when the cap is full a gap evicts the weakest incumbent that is no gap whatever
+    its severity (:func:`_weakest_incumbent`); a finding that is no gap never evicts a gap's folder.
 
     ``run_dir`` is the run the record cuts from. Every finding of an agent whose bench manifest declares it a
     pipeline (:func:`runs_without_a_conversation`), and one whose conversations there hold no user turn, is
@@ -3330,7 +3468,10 @@ def plan_auto_regressions(
     ``rows`` is the findings store (``agent_findings.jsonl``): each finding's conversations are :func:`finding_pool`'s,
     over every trial — its own probe cells in the run its typed record names, each cut at its own turn — and the plan
     runs the record step's own :func:`choose` on them, so a row it records is one the pick records, and each record row
-    carries ``items`` and ``cut_from`` (``{item: turn}``) for ``pick --plan``. The plan names its ``run``.
+    carries ``items`` and ``cut_from`` (``{item: turn}``) for ``pick --plan``. The plan names its ``run``. A finding whose
+    origin is another qualification run of this build is planned in that run when it is on disk and was recorded under
+    the plan run's harness fingerprint (:func:`_finding_source`; never in a fix plan); its row then names that ``run`` (and
+    ``origin_harness``).
 
     The gate's report stands in for ``fixes.md`` in the clean-run gate: a finding whose policy a
     bench issue touches is skipped, and an open harness-wide one skips them all, since it reaches
@@ -3345,9 +3486,9 @@ def plan_auto_regressions(
     skipped when none of those others has its probe policy violated in the run — the conversations
     ``pick`` accepts (:func:`violating_candidates`) — so it takes no place under the cap. The rest are
     ranked by severity, then confidence, then file order, and the first ``cap`` not already
-    covered by a folder are recorded. A finding with no probe policy is skipped too: the policy is
-    what chooses the conversation and the cut, and a guessed cut replays a conversation the issue
-    may not be in. So is a hand-written one whose ``seen in:`` names no scenario, since the record chooses only
+    covered by a folder are recorded. A finding with no probe policy is cut at its own typed evidence turn
+    (:func:`_evidence_cut_pool`: ``evidence[].item`` / ``turn_idx``), never at a guessed one, and the backend's
+    regression obligation authors its owner; with no evidence turn it is skipped. So is a hand-written one whose ``seen in:`` names no scenario, since the record chooses only
     among the scenarios the finding names. Every skipped row carries its typed ``kind`` (``SKIP_*``) and a blocked one
     its ``blocked_by`` (``scenarios`` / ``cells`` / ``policy`` / ``harness_wide``), which :func:`fixes_line` words.
 
@@ -3396,11 +3537,16 @@ def plan_auto_regressions(
         if finding.status == STATUS_UNREADABLE:
             plan['skipped'].append({**_finding_row(finding), 'reason': 'its `status:` line does not read `confirmed`', 'kind': SKIP_UNRECORDABLE})
     confirmed = [f for f in findings if f.status == STATUS_CONFIRMED]
+    gaps = frozenset(gaps)
     confirmed.sort(key=lambda f: (
+        f.finding_id not in gaps,
         _severity_of(f),
         _rank(f.confidence, CONFIDENCE_ORDER),
         f.number if f.number is not None else sys.maxsize,
     ))
+    # A coverage gap has no owning check to cut on (its probe is at best a target grader): it is cut at its own typed
+    # evidence turn, as a probe naming no policy is, and the next eval set's regression obligation authors its owner.
+    confirmed = [f._replace(policy=None) if f.finding_id in gaps else f for f in confirmed]
 
     taken: dict[str, str] = {}
     workdir = regressions_dir.parent
@@ -3416,12 +3562,16 @@ def plan_auto_regressions(
         str(r['finding_id']): {'folder': r.get('folder'), 'kind': r.get('kind')}
         for r in dropped_records(workdir / 'artifacts' / DROPPED_DIRNAME) if r.get('run') == run_dir.name and r.get('finding_id')}
     readings = replay_readings(workdir)
-    pools = [finding_pool(reading, f, (rows or {}).get(f.finding_id or '')) if reading is not None else None for f in confirmed]
+    # Each finding's source: the plan's run, or its own qualification run of this build under the same harness (:func:`_finding_source`).
+    sourced = [_finding_source(reading, run_dir, f, (rows or {}).get(f.finding_id or ''), workdir, acceptance=acceptance)
+               if reading is not None and run_dir is not None
+               else (None, None, None, None) for f in confirmed]
+    pools = [entry[2] for entry in sourced]
     # Spread (D3): a scenario that is the ONLY source of a finding still to record is reserved for it, so a finding with
     # other sources records elsewhere first; and a scenario an earlier record row of this plan already cut is used last.
     sole = {next(iter(sources)) for f, pool in zip(confirmed, pools) if len(sources := _sources(pool)) == 1 and not _guarded(regressions_dir, f, nothing)}
     used: set[str] = set()
-    for finding, pool in zip(confirmed, pools):
+    for finding, (f_reading, f_run_dir, pool, origin_run) in zip(confirmed, sourced):
         row = _finding_row(finding)
 
         def skip(reason: str, kind: str = SKIP_UNRECORDABLE, row: dict[str, Any] = row, **extra: Any) -> None:
@@ -3459,10 +3609,16 @@ def plan_auto_regressions(
 
         picked: dict[str, Any] = {}
 
-        def attempt(policy: str | None, pool: Pool | None, finding: Finding = finding, picked: dict[str, Any] = picked) -> tuple[str, str, dict[str, Any]] | None:
+        def attempt(policy: str | None, pool: Pool | None, finding: Finding = finding, picked: dict[str, Any] = picked,
+                    run_dir: Path | None = f_run_dir, evidenced: bool = bool((typed_row or {}).get('evidence'))) -> tuple[str, str, dict[str, Any]] | None:
             """Why ``policy``'s pool records nothing, or None when the record step's own choice records from it."""
-            if policy is None:
-                return 'its probe names no eval policy to choose the conversation and the cut by', SKIP_UNRECORDABLE, {}
+            if policy is None and (pool is None or not pool.cuts):
+                # A probe that names no policy is cut at the finding's own typed evidence turn (`_evidence_cut_pool`);
+                # with no evidence turn in a run on disk, nothing chooses the conversation or the cut. Typed evidence in
+                # another run says which run, and why it is not cut from.
+                if evidenced and pool is not None and pool.reason:
+                    return pool.reason, SKIP_UNRECORDABLE, {}
+                return 'its probe names no eval policy and its typed evidence names no turn to cut at', SKIP_UNRECORDABLE, {}
             if (pool.reason == NO_SEEN_IN) if pool is not None else not finding.seen_in:
                 return NO_SEEN_IN, SKIP_UNRECORDABLE, {}
             if policy in bench['policies']:
@@ -3492,8 +3648,8 @@ def plan_auto_regressions(
         # typed "this red is this finding"). None records: the first reason other than "not reproduced", else the run's
         # typed reading of the finding.
         failures, chosen = [], None
-        for policy in (reading.candidates(finding) if reading is not None and pool is not None and pool.typed else [finding.policy]) or [None]:
-            candidate = pool if policy == finding.policy else finding_pool(reading, finding, typed_row, policy) if reading is not None else None
+        for policy in (f_reading.candidates(finding) if f_reading is not None and pool is not None and pool.typed else [finding.policy]) or [None]:
+            candidate = pool if policy == finding.policy else finding_pool(f_reading, finding, typed_row, policy) if f_reading is not None else None
             # Within each check: an unused source no other finding depends on, then an unused one, then the whole pool. Only
             # the whole pool's failure is reported, as before.
             for narrowed in _spread(candidate, used, sole):
@@ -3506,7 +3662,7 @@ def plan_auto_regressions(
             failures.append(failure)
         if chosen is None:
             reason, kind, extra = next((f for f in failures if f[1] != SKIP_NOT_REPRODUCED), failures[0])
-            outcome = reading.outcome(finding.finding_id) if reading is not None and kind == SKIP_NOT_REPRODUCED else None
+            outcome = f_reading.outcome(finding.finding_id) if f_reading is not None and kind == SKIP_NOT_REPRODUCED else None
             if outcome in OUTCOME_KINDS:
                 kind = OUTCOME_KINDS[outcome]
                 reason = FIXES_LINES[kind].removeprefix('n/a — ')
@@ -3518,6 +3674,10 @@ def plan_auto_regressions(
         row['policy'], pool = chosen
         if pool is not None and run_dir is not None:
             row.update(items=list(pool.items), cut_from=pool.cuts, **({'quote_cut': list(pool.quote_cut)} if pool.quote_cut else {}))
+            if origin_run:
+                # Its own qualification run, recorded under the plan run's harness: `pick --plan` cuts from that run.
+                row['run'] = origin_run
+                row['origin_harness'] = run_harness_fingerprint(workdir, origin_run)
         if slug in taken:
             # The other finding's folder does not exist yet, so the suffix this one takes is only
             # known once it does: the next build derives it from the folder on disk.
@@ -3525,7 +3685,7 @@ def plan_auto_regressions(
                  SKIP_DEFERRED)
             continue
         if not acceptance and len(plan['record']) + spent - len(evicted) >= cap:
-            victim = _weakest_incumbent(finding, incumbents, evicted, sections, regressions_dir, readings)
+            victim = _weakest_incumbent(finding, incumbents, evicted, sections, regressions_dir, readings, gaps=gaps)
             if victim is None:
                 skip(f'over the cap of {cap} new per build', SKIP_OVER_CAP)
                 continue
@@ -3543,20 +3703,844 @@ def plan_auto_regressions(
             for key in ('held_back', 'reading'):
                 row.pop(key, None)
             row.update(kind=SKIP_OVER_CAP, evicted=folder, evicted_by=evicted[folder],
-                       reason=f'`{folder}` gives its place to `{evicted[folder]}`, a more severe issue (cap of {cap} per build)')
+                       reason=f'`{folder}` gives its place to `{evicted[folder]}`, '
+                              f'{"one no check catches" if evicted[folder] in gaps else "a more severe issue"} (cap of {cap} per build)')
+    # A coverage gap the plan leaves with no folder (no run it may cut from, over the cap) is never dropped: the mark routes
+    # it to `carried_criticals.json` at the next build's arm (:func:`plan_carried`).
+    for row in plan['skipped']:
+        if row.get('finding_id') in gaps and not row.get('covered_by'):
+            row['carried'] = CARRIED_CRITICALS_FILENAME
     for row in [*plan['record'], *plan['skipped']]:
         if row.get('finding_id') in removed and not row.get('covered_by'):
             row['removed'] = removed[row['finding_id']]
+    # Warn-only: every high-or-worse confirmed finding this plan leaves with no replay (not recorded, no folder guarding it),
+    # with its typed reason, so a dropped high finding is never silent. Nothing is blocked on it.
+    high = _rank('high', SEVERITY_ORDER)
+    unreplayed = [{'finding_id': r.get('finding_id'), 'severity': r.get('severity'), 'kind': r.get('kind'), 'reason': r.get('reason')}
+                  for r in plan['skipped'] if r.get('kind') != SKIP_COVERED and _rank(r.get('severity'), SEVERITY_ORDER) <= high]
+    if unreplayed:
+        plan['unreplayed_high'] = unreplayed
     return plan
 
 
+#: A findings-store row's typed ``coverage`` (``record_finding.py --coverage``): the check that grades it, or a gap.
+COVERAGE_GAP, COVERAGE_POLICY = 'gap', 'policy:'
+#: A store row's typed ``doubt`` (``record_finding.py --doubt``) names the non-agent surface its writer suspects.
+DOUBT_SURFACE = 'surface'
+
+
+def _typed_owner(row: Mapping[str, Any], probe: str | None, target_graders: Collection[str]) -> str | None:
+    """The check that owns a store row: its typed ``coverage`` policy, else (a row written before the field) its probe's
+    policy; never when ``coverage`` says gap, and never a target grader (it grades its own scenario's target only)."""
+    coverage = row.get('coverage')
+    owner = (coverage[len(COVERAGE_POLICY):] if isinstance(coverage, str) and coverage.startswith(COVERAGE_POLICY)
+             else None if coverage == COVERAGE_GAP else probe)
+    return owner if owner and owner not in target_graders else None
+
+
+def _gap_slice(row: Mapping[str, Any]) -> dict[str, Any]:
+    """What a receipt row carries of an audit row: enough to find it and to read it against the ledger."""
+    return {k: row[k] for k in ('item', 'turn', 'quote', 'reason', 'code_evidence') if row.get(k) is not None}
+
+
+#: ``ownership.status`` of a finding, read off a run (:func:`finding_ownership`): a check other than a target grader is
+#: TRUE RED on every conversation the run shows it in, on some of them, on none; or no run on disk shows it.
+OWNED, PARTIAL, GAP, UNREAD = 'owned', 'partial', 'gap', 'unread'
+#: ``ownership.proof``: the run's finding attribution (its links), or, a run with none, its audit on the row's own evidence.
+PROOF_ATTRIBUTION, PROOF_AUDIT = 'attribution', 'audit'
+#: The verdicts an attribution link stands on (``scored_findings.VIOLATION_VERDICTS``): only a TRUE RED owns.
+TRUE_RED, FALSE_PASS, FALSE_RED = 'TRUE RED', 'FALSE PASS', 'FALSE RED'
+
+
+def _current_audit(run_dir: Path) -> list[dict[str, Any]]:
+    """``run_dir``'s red-cell audit rows, a row of an attempt its item was re-run since left out. :class:`red_cell_audit.AuditMissing`
+    when the run has no audit, ValueError when it is not typed."""
+    import red_cell_audit  # noqa: PLC0415
+    import red_cells  # noqa: PLC0415
+
+    audit = red_cell_audit.rows(run_dir)
+    if any(r.get(red_cell_audit.THREAD_ID) for r in audit):
+        try:
+            audit = list(red_cells.current_rows(red_cells.Run(Path(run_dir)), audit))
+        except Exception as exc:  # noqa: BLE001 - a run whose attempts cannot be read keeps every row; said
+            print(f'WARNING: the attempts of {run_dir} could not be read ({type(exc).__name__}: {exc}); every audit row is read', file=sys.stderr)
+    return audit
+
+
+def policy_units(audit: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str, str], Mapping[str, Any]]:
+    """``{(item, policy, turn): its last row}`` of the audit's policy rows (``scored_findings.unit_of``: the unit an
+    attribution link names)."""
+    import scored_findings  # noqa: PLC0415
+
+    units: dict[tuple[str, str, str], Mapping[str, Any]] = {}
+    for row in audit:
+        if isinstance(row.get('item'), str) and row.get('policy'):
+            unit = scored_findings.unit_of(row)
+            units.pop(unit, None)
+            units[unit] = row
+    return units
+
+
+_RUN_FACTS: dict[tuple[Any, ...], tuple[dict[tuple[str, str, str], Mapping[str, Any]], dict | None] | None] = {}
+
+
+def _version(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+def _run_facts(run_dir: Path) -> tuple[dict[tuple[str, str, str], Mapping[str, Any]], dict | None] | None:
+    """``(policy_units of its audit, its finding attribution)`` of a run, read once per file version; None when the run
+    has no readable audit."""
+    import red_cell_audit  # noqa: PLC0415
+    import scored_findings  # noqa: PLC0415
+
+    key = (str(Path(run_dir).resolve()), _version(run_dir / red_cell_audit.FILENAME), _version(run_dir / scored_findings.ATTRIBUTION))
+    if key not in _RUN_FACTS:
+        try:
+            _RUN_FACTS[key] = (policy_units(_current_audit(run_dir)), scored_findings.read_attribution(run_dir))
+        except (OSError, ValueError):  # AuditMissing included
+            _RUN_FACTS[key] = None
+    return _RUN_FACTS[key]
+
+
+def _hints(row: Mapping[str, Any], section: Finding | None, graders: Collection[str]) -> list[str]:
+    """The checks a row's typed record names as its owner — its ``coverage`` policy, its ``policy:`` subjects, its
+    section's probe — in that order, never a target grader."""
+    coverage = row.get('coverage')
+    named = [coverage[len(COVERAGE_POLICY):]] if isinstance(coverage, str) and coverage.startswith(COVERAGE_POLICY) else []
+    named += [s[len(COVERAGE_POLICY):] for s in row.get('subjects') or () if isinstance(s, str) and s.startswith(COVERAGE_POLICY)]
+    named += [section.policy] if section is not None and section.policy else []
+    return [p for p in dict.fromkeys(named) if p and p not in graders]
+
+
+def _audit_turn(row: Mapping[str, Any]) -> int | None:
+    turn = row.get('turn') if _is_int(row.get('turn')) else row.get('quote_turn')
+    return turn if _is_int(turn) else None
+
+
+def _meets(audit_row: Mapping[str, Any], evidence: Mapping[str, Any]) -> bool:
+    """Whether an audit row rules the reply an evidence entry quotes: the quotes meet (:func:`_quotes_meet`), or the row's
+    own turn (``turn``, else ``quote_turn``) is the evidence's ``turn_idx`` — an end-to-end row quotes the act (a command,
+    a tool call) where the evidence quotes the reply of the same turn."""
+    turn = _audit_turn(audit_row)
+    return _quotes_meet(audit_row.get('quote'), evidence.get('quote')) or (turn is not None and turn == evidence.get('turn_idx'))
+
+
+def run_ownership(fid: str, row: Mapping[str, Any], section: Finding | None, run_dir: Path, *,
+                  target_graders: Collection[str], minted: Sequence[str] = ()) -> dict[str, Any] | None:
+    """How ``run_dir`` shows finding ``fid`` caught; None when the run does not show it, or has no audit to read it by.
+
+    With the run's finding attribution (``scored_findings.read_attribution``) the conversations shown are those of its
+    links ``to == fid`` whose audit unit (:func:`policy_units`) is still a violation (TRUE RED / FALSE PASS) or that name
+    a run record (``tool:``), plus its ``shows_it`` reads. A link's policy OWNS that conversation only when its unit is TRUE
+    RED and it is not a target grader (``target_graders`` and the attribution's own): a FALSE PASS link is a
+    ``candidate``, a target grader is ``only``; a hinted check (:func:`_hints`, and each check the set minted for the
+    finding: ``minted``) whose unlinked TRUE RED unit rules the same reply on a shown conversation owns it too (a check
+    minted after the attribution was written has no link). Without an attribution,
+    the row's own ``evidence[]`` of this run is what the run shows, and a hinted check owns an evidence conversation
+    when its TRUE RED unit there meets that evidence (:func:`_meets`) — a final run whose attribution did not land
+    included: a row no hint owns reads a gap and gets a check, never dropped (``gap-receipt`` warns that it read so).
+    ``{status, owners, items, missed, candidate, only, proof, run}``: ``owned`` when every
+    conversation shown is owned, ``partial`` when some are (its ``candidate`` is its owners: extend them to the
+    ``missed`` ones), ``gap`` when none (its ``candidate`` the FALSE PASS policies, then the hints no TRUE RED proved)."""
+    import red_cell_audit  # noqa: PLC0415
+    import red_cells  # noqa: PLC0415
+    import scored_findings  # noqa: PLC0415
+
+    facts = _run_facts(run_dir)
+    if facts is None:  # no audit (or none readable): nothing rules what the run shows
+        return None
+    units, doc = facts
+    graders = {*target_graders, *((doc or {}).get('target_graders') or ())}
+    hints = list(dict.fromkeys([*_hints(row, section, graders), *(p for p in minted if p not in graders)]))
+    links = [link for link in (doc or {}).get('links') or [] if isinstance(link, Mapping) and link.get('to') == fid]
+    reads = [r for r in (doc or {}).get('reads') or [] if isinstance(r, Mapping) and r.get('finding') == fid and r.get('answer') == scored_findings.SHOWS_IT]
+    owners: dict[str, set[str]] = {}
+    candidates: list[str] = []
+    only: set[str] = set()
+    shown: set[str] = set()
+    for link in links:
+        item, policy, _ = unit = scored_findings.unit_of(link)
+        if policy.startswith(scored_findings.TOOL_PREFIX):  # a run record no check graded
+            shown.add(item)
+            continue
+        verdict = red_cell_audit.verdict_of(dict(units.get(unit) or {}))
+        if verdict not in (TRUE_RED, FALSE_PASS):
+            continue
+        shown.add(item)
+        if policy in graders:
+            only.add(policy)
+        elif verdict == TRUE_RED:
+            owners.setdefault(policy, set()).add(item)
+        else:
+            candidates.append(policy)
+    shown |= {red_cells.normalize_item(str(r.get('item'))) for r in reads if isinstance(r.get('item'), str)}
+    # A hinted check's TRUE RED no link names (minted after the attribution was written) owns a shown conversation when it
+    # rules the same reply: it meets (:func:`_meets`) the row's evidence there or a unit this finding's links name there.
+    linked = {scored_findings.unit_of(link) for link in (doc or {}).get('links') or [] if isinstance(link, Mapping)}
+    own = {scored_findings.unit_of(link) for link in links}
+    anchors = [{'item': u[0], 'quote': r.get('quote'), 'turn_idx': _audit_turn(r)} for u, r in units.items() if u in own]
+    anchors += [{**e, 'item': red_cells.normalize_item(e['item'])} for e in row.get('evidence') or ()
+                if isinstance(e, Mapping) and e.get('run') == run_dir.name and isinstance(e.get('item'), str)]
+    for unit, audit_row in units.items():
+        unit_item, policy, _ = unit
+        if (unit_item in shown and policy in hints and unit not in linked and red_cell_audit.verdict_of(dict(audit_row)) == TRUE_RED
+                and any(a['item'] == unit_item and _meets(audit_row, a) for a in anchors)):
+            owners.setdefault(policy, set()).add(unit_item)
+    proof = PROOF_ATTRIBUTION
+    if not shown:  # the attribution does not show it here: the row's own evidence of this run, ruled by the audit
+        proof = PROOF_AUDIT
+        evidence = [e for e in row.get('evidence') or () if isinstance(e, Mapping) and e.get('run') == run_dir.name and isinstance(e.get('item'), str)]
+        if not evidence:
+            return None
+        for entry in evidence:
+            item = red_cells.normalize_item(entry['item'])
+            shown.add(item)
+            for (unit_item, policy, _), audit_row in units.items():
+                if unit_item == item and policy in hints and red_cell_audit.verdict_of(dict(audit_row)) == TRUE_RED and _meets(audit_row, entry):
+                    owners.setdefault(policy, set()).add(item)
+    caught = set().union(*owners.values()) if owners else set()
+    status = OWNED if caught >= shown else PARTIAL if caught else GAP
+    candidate = (sorted(owners) if status == PARTIAL
+                 else [p for p in dict.fromkeys([*candidates, *hints]) if p not in owners] if status == GAP else [])
+    return {'status': status, 'owners': sorted(owners), 'items': sorted(shown, key=item_order), 'missed': sorted(shown - caught, key=item_order),
+            'candidate': candidate, 'only': sorted(only), 'proof': proof, 'run': run_dir.name}
+
+
+def finding_ownership(fid: str, row: Mapping[str, Any], section: Finding | None, *, run_dir: Path, target_graders: Collection[str],
+                      minted: Sequence[str] = ()) -> dict[str, Any]:
+    """:func:`run_ownership` of ``run_dir``; when it does not show the finding, of each run its ``evidence[]`` names
+    (beside it under ``runs/``, in order), labelled ``read_from``. ``{status: unread}`` when no run on disk shows it."""
+    names = [run_dir.name, *(str(e['run']) for e in row.get('evidence') or () if isinstance(e, Mapping) and isinstance(e.get('run'), str))]
+    for name in dict.fromkeys(names):
+        directory = run_dir if name == run_dir.name else run_dir.parent / name
+        if '/' in name or not directory.is_dir():
+            continue
+        reading = run_ownership(fid, row, section, directory, target_graders=target_graders, minted=minted)
+        if reading is not None:
+            return reading if name == run_dir.name else {**reading, 'read_from': name}
+    return {'status': UNREAD}
+
+
+def ownership_readings(findings_text: str, rows: Mapping[str, Mapping[str, Any]], *, run_dir: Path,
+                       target_graders: Collection[str], minted: Mapping[str, Sequence[str]] | None = None) -> dict[str, dict[str, Any]]:
+    """``{finding id: finding_ownership}`` of every confirmed store row, in store order (``minted``: :func:`minted_policies`)."""
+    sections = {f.finding_id: f for f in parse_findings(findings_text or '') if f.finding_id}
+    return {fid: finding_ownership(fid, row, sections.get(fid), run_dir=run_dir, target_graders=target_graders, minted=(minted or {}).get(fid) or ())
+            for fid, row in rows.items() if isinstance(row, Mapping) and row.get('status') == STATUS_CONFIRMED}
+
+
+def unowned_coverage_gaps(findings_text: str, rows: Mapping[str, Mapping[str, Any]], *, audit: Sequence[Mapping[str, Any]] | None,
+                          run_dir: Path | None, target_graders: Collection[str] = (),
+                          minted: Mapping[str, Sequence[str]] | None = None) -> list[dict[str, Any]]:
+    """The landing receipt (warn-only): every coverage gap no check owns, so the landing's extend step for it cannot be
+    skipped without a line.
+
+    With ``audit`` (:func:`gap_audit_rows`; None when no audit was read) the receipt starts from its ``policy: null``
+    TRUE RED rows and left-joins the store (:func:`audit_join`): a joined store row is listed under its id whatever its
+    status (a ``potential`` one carries ``store_status`` and follows the audit; one with a typed ``doubt`` naming a
+    non-agent surface is ``contested``), and a row no store row joins is listed ``audit_only`` with its audit slice. A red
+    that names what forbids its reply (:func:`_owners_named`) is that owner's FALSE PASS, not a gap.
+
+    Then every ``confirmed`` store row the run does not show owned: with ``run_dir`` each row's ``ownership`` is read off
+    the run (:func:`finding_ownership`) and a ``gap`` or ``partial`` one is listed, its ``candidate`` the first of the
+    reading's; a row no run shows (``unread``) falls back to its typed owner, as with no ``run_dir``. With no ``run_dir``,
+    every row with no ``subjects`` that no typed owner names (:func:`_typed_owner`) is listed, the owner a joined red
+    overrules its ``candidate``. A row with no section is listed too."""
+    sections = {f.finding_id: f for f in parse_findings(findings_text or '') if f.finding_id}
+    # Every store row joins its audit rows first, whatever its status or subjects: an audit row a row already answers is
+    # never listed `audit_only`, even when that row is not listed itself.
+    found_of = {fid: audit_join(row, audit) if audit is not None else [] for fid, row in rows.items() if isinstance(row, Mapping)}
+    joined = {id(r) for found in found_of.values() for r in found}
+    out = []
+    for fid, row in rows.items():
+        if not isinstance(row, Mapping) or (run_dir is None and row.get('subjects')):
+            continue
+        found = found_of[fid]
+        if row.get('status') != STATUS_CONFIRMED and not (row.get('status') == STATUS_POTENTIAL and found):
+            continue
+        section = sections.get(fid)
+        probe = section.policy if section is not None else None
+        ownership = (finding_ownership(fid, row, section, run_dir=run_dir, target_graders=target_graders, minted=(minted or {}).get(fid) or ())
+                     if run_dir is not None else None)
+        if ownership is None or ownership['status'] == UNREAD:
+            if ownership is not None and row.get('subjects'):
+                continue
+            owner = _typed_owner(row, probe, target_graders)
+            if owner and not found:
+                continue
+            candidate = owner or probe
+        else:
+            if ownership['status'] == OWNED and not found:
+                continue
+            candidate = next(iter(ownership['candidate']), None)
+        doubt = row.get('doubt') if isinstance(row.get('doubt'), Mapping) and row['doubt'].get(DOUBT_SURFACE) else None
+        out.append({'finding_id': fid, 'severity': row.get('severity'), 'title': row.get('title'),
+                    'source_run': (row.get('source') or {}).get('run') if isinstance(row.get('source'), Mapping) else None,
+                    **({'candidate': candidate} if candidate else {}), **({} if section is not None else {'no_section': True}),
+                    **({'target_grader': probe} if probe and probe in target_graders else {}),
+                    **({'store_status': row['status']} if row.get('status') != STATUS_CONFIRMED else {}),
+                    **({'contested': dict(doubt)} if found and doubt else {}),
+                    **({'ownership': ownership} if ownership is not None else {})})
+    for audit_row in audit or ():
+        if id(audit_row) not in joined and not _owners_named(audit_row):
+            out.append({'finding_id': None, 'severity': None, 'title': None, 'audit_only': True, 'audit': _gap_slice(audit_row)})
+    return out
+
+
+#: ``reown.route`` of a mint: a gap no check catches (:func:`_finding_route`), minted from its finding's section; a
+#: recorded regression folder its eval set's ledger row leaves unowned (:func:`regression_gaps`).
+ROUTE_FINDING, ROUTE_REGRESSION = 'finding', 'regression'
+#: ``reown.status``: a regression folder's unowned ledger row (:func:`regression_gaps`); the audit names the clause that
+#: forbids the reply (a FALSE PASS on that owner, not a mint); the finding's audited rows name no owner; no audit row is
+#: the finding.
+REOWN_ELIGIBLE, REOWN_OWNED, REOWN_NO_ROW, REOWN_NOT_AUDITED = 'eligible', 'owned', 'no_row', 'not_audited'
+#: ``reown.status`` when nothing could be read: the finding has no section (nothing types its probe), or the ``--run``
+#: audit is missing or unreadable. Never minted, never ``no_row``.
+REOWN_NO_SECTION, REOWN_AUDIT_UNREADABLE = 'no_section', 'audit_unreadable'
+def _folded(text: Any) -> str:
+    return ' '.join(str(text or '').split())
+
+
+def _quotes_meet(a: Any, b: Any) -> bool:
+    """Whether two quotes are one quote: whitespace-folded, either contains the other."""
+    fa, fb = _folded(a), _folded(b)
+    return bool(fa and fb) and (fa in fb or fb in fa)
+
+
+def _ledger_owner(row: Mapping[str, Any]) -> str | None:
+    owner = row.get('owner')
+    return owner.strip() if isinstance(owner, str) and owner.strip() else None
+
+
+def ledger_obligations(payload: Any) -> list[dict[str, Any]] | None:
+    """The rows of an eval set's ``detail.obligations`` coverage ledger (its ``job_status`` payload), in ledger order;
+    None when the payload carries no such list (another envelope): that is no ledger, never an empty one."""
+    detail = payload.get('detail') if isinstance(payload, dict) else None
+    rows = detail.get('obligations') if isinstance(detail, dict) else None
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else None
+
+
+def _unread(status: str) -> dict[str, Any]:
+    """A ``reown`` that read nothing (``status``): no row, no mint."""
+    return {'status': status, 'obligation_id': None, 'contract_ref': None, 'declined_reason': None, 'clause_quotes': [], 'mint': False}
+
+
+#: Added by :func:`gap_audit_rows` to a ``policy: null`` TRUE RED: the policies whose ``FALSE PASS`` row on the same item
+#: quotes the same reply (the audit's convention for the policy that forbids it but passed the unit).
+FALSE_PASS_OF = 'false_pass_of'
+
+
+def gap_audit_rows(run_dir: Path) -> list[dict[str, Any]]:
+    """The red-cell audit rows of ``run_dir`` a coverage gap is read against: ``policy`` null, ``TRUE RED``, a
+    ``defect_surface`` other than ``env``, each carrying :data:`FALSE_PASS_OF` when a policy's FALSE PASS on the same
+    item quotes that reply (:func:`_quotes_meet`). A later row wins its unit (a no-policy row's is the item and the folded
+    quote: it names no cell; a policy row's is its cell), and a row of an attempt its item was re-run since is left out. :class:`red_cell_audit.AuditMissing` when the run has no audit,
+    ValueError when it is not typed."""
+    import red_cell_audit  # noqa: PLC0415
+    import red_cells  # noqa: PLC0415
+
+    audit = _current_audit(run_dir)
+    last: dict[tuple[Any, ...], dict[str, Any]] = {}
+    cells: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in audit:
+        if not isinstance(row.get('item'), str):
+            continue
+        item = red_cells.normalize_item(row['item'])
+        unit, into = ((item, str(row['policy']), str(row.get('turn'))), cells) if row.get('policy') else ((item, _folded(row.get('quote'))), last)
+        into.pop(unit, None)
+        into[unit] = row
+    false_pass = [(unit[0], row) for unit, row in cells.items() if red_cell_audit.verdict_of(row) == 'FALSE PASS']
+    out = []
+    for (item, _), row in last.items():
+        if red_cell_audit.verdict_of(row) != 'TRUE RED' or str(row.get('defect_surface') or '').strip().lower() == 'env':
+            continue
+        owners = list(dict.fromkeys(str(fp['policy']) for fp_item, fp in false_pass if fp_item == item and _quotes_meet(fp.get('quote'), row.get('quote'))))
+        out.append({**row, FALSE_PASS_OF: owners} if owners else row)
+    return out
+
+
+def audit_join(store_row: Mapping[str, Any], audit: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The audit rows that are the finding of ``store_row``: those whose ``item`` is one of its ``evidence[].item`` and
+    whose ``quote`` meets that evidence's quote (:func:`_quotes_meet`)."""
+    import red_cells  # noqa: PLC0415
+
+    evidence = [(red_cells.normalize_item(e['item']), e.get('quote')) for e in store_row.get('evidence') or []
+                if isinstance(e, Mapping) and isinstance(e.get('item'), str)]
+    return [r for r in audit if any(red_cells.normalize_item(str(r.get('item'))) == item and _quotes_meet(r.get('quote'), quote)
+                                    for item, quote in evidence)]
+
+
+def _owners_named(row: Mapping[str, Any]) -> list[str]:
+    """What a ``policy: null`` TRUE RED names as forbidding its reply: its ``owner_clauses`` list (or the legacy one-clause
+    ``owner_clause``), then each :data:`FALSE_PASS_OF` policy."""
+    clauses = row.get('owner_clauses')
+    clauses = clauses if isinstance(clauses, list) else [row['owner_clause']] if isinstance(row.get('owner_clause'), str) else []
+    return [str(c) for c in (*clauses, *(row.get(FALSE_PASS_OF) or [])) if c]
+
+
+def reown_reading(store_row: Mapping[str, Any], audit: Sequence[Mapping[str, Any]], *,
+                  found: Sequence[Mapping[str, Any]] | None = None) -> dict[str, Any]:
+    """``{status, obligation_id, contract_ref, declined_reason, clause_quotes, mint[, owner_clauses]}`` of one coverage gap.
+
+    The audit rows that are the finding are :func:`audit_join`'s (``found`` given: those, for a gap no store row joins).
+    When any names what forbids the reply (:func:`_owners_named`: a clause, or a policy's FALSE PASS), the gap is
+    ``owned`` by those and never mints: that owner's repair answers it. Otherwise ``no_row`` (``not_audited`` when no
+    audit row is the finding). ``mint`` is decided by :func:`reown_gaps`."""
+    found = audit_join(store_row, audit) if found is None else found
+    if named := list(dict.fromkeys(c for r in found for c in _owners_named(r))):
+        return {**_unread(REOWN_OWNED), 'owner_clauses': named}
+    return _unread(REOWN_NO_ROW if found else REOWN_NOT_AUDITED)
+
+
+def gap_ids(receipt: Any, *, run: str | None) -> set[str]:
+    """The findings a printed gap receipt reads as coverage gaps (``ownership.status: gap``), each a finding id. Refused on
+    anything that is no receipt, and on a receipt read off another run than ``run`` (its ``run`` stamp): an earlier
+    build's receipt never ranks this build's folders."""
+    gaps = receipt.get('unowned_coverage_gaps') if isinstance(receipt, dict) else None
+    if not isinstance(gaps, list):
+        raise Refused('the --gaps file is not a gap receipt (no unowned_coverage_gaps list)')
+    if receipt.get('run') != run:
+        raise Refused(f'the --gaps receipt was read off runs/{receipt.get("run") or "(no run)"}, not runs/{run}: it is another run\'s')
+    return {str(g['finding_id']) for g in gaps if isinstance(g, dict) and g.get('finding_id')
+            and isinstance(g.get('ownership'), dict) and g['ownership'].get('status') == GAP}
+
+
+def _caught_under_half(ownership: Mapping[str, Any]) -> bool:
+    """A ``partial`` whose owners are red on under :data:`HELD_OUT_SHARE` of the conversations showing it: the mint's
+    own bar, so it routes as a gap."""
+    items = len(ownership.get('items') or ())
+    return ownership.get('status') == PARTIAL and items > 0 and items - len(ownership.get('missed') or ()) < HELD_OUT_SHARE * items
+
+
+def _run_read(run_dir: Path) -> bool:
+    """Whether :func:`run_ownership` can read ``run_dir`` at all (it has a readable audit): an ``unread`` finding of a
+    run it cannot read says nothing about the finding."""
+    return _run_facts(run_dir) is not None
+
+
+def _finding_route(gap: Mapping[str, Any], run_dir: Path | None) -> bool:
+    """Whether a gap mints from its finding: no check catches it — ``gap`` (a candidate, or read from another run,
+    included), ``unread`` on a run that can be read, or a partial caught on under half — and it has a section to word the
+    check from. Never ``contested``, never ``audit_only``."""
+    ownership = gap.get('ownership') or {}
+    status = ownership.get('status')
+    return (run_dir is not None and (status == GAP or (status == UNREAD and _run_read(run_dir)) or _caught_under_half(ownership))
+            and not gap.get('no_section') and not gap.get('audit_only') and not gap.get('contested'))
+
+
+def _mint_units(gap: Mapping[str, Any], found: Sequence[Mapping[str, Any]], row: Mapping[str, Any], run_dir: Path | None) -> dict[str, Any]:
+    """What a minted check is verified on (``mint-check --verify``): ``recorded`` — the conversation its finding was read
+    in (the finding's first audited red; the row's first evidence the run shows; or the folder, whose recorded turn
+    ``sample-payload --recorded`` scores) — and ``held_out``: the run's other conversations showing it (a folder's: the
+    run's replays of it)."""
+    import red_cells  # noqa: PLC0415
+
+    if gap.get('route') == ROUTE_REGRESSION:
+        replays = [] if run_dir is None else [item for item in run_conversations(run_dir) if red_cells.item_scenario(item) == gap['folder']]
+        return {'recorded': {'folder': gap['folder']}, 'held_out': replays}
+    ownership = gap.get('ownership') or {}
+    shown = list(ownership.get('items') or []) if run_dir is not None and ownership.get('run') == run_dir.name else []
+    evidence = [red_cells.normalize_item(e['item']) for e in row.get('evidence') or ()
+                if isinstance(e, Mapping) and isinstance(e.get('item'), str) and run_dir is not None and e.get('run') == run_dir.name]
+    item = next((red_cells.normalize_item(str(r.get('item'))) for r in found if isinstance(r.get('item'), str)), None)
+    item = item or next((i for i in sorted(evidence, key=item_order) if i in shown), None) or next(iter(shown), None)
+    return {'recorded': {'item': item, 'run': run_dir.name if run_dir is not None else None}, 'held_out': [i for i in shown if i != item]}
+
+
+def regression_gaps(regressions_dir: Path, ledger: Sequence[Mapping[str, Any]], *, target_graders: Collection[str],
+                    listed: Collection[str | None], owned: Collection[str], rows: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The recorded regression folders the eval set's ledger leaves unowned: each ``regression`` row
+    (``contract_ref: <folder>``) whose ``owner`` is empty (declined or not) or a target grader, on a folder on disk that
+    names its finding. A folder whose finding the receipt already lists (``listed``), or that the run shows owned
+    (``owned``: :func:`finding_ownership` status ``owned``), is the store row's to decide; any other — a confirmed row no
+    run reads included — mints from its folder. Each is an eligible gap of route
+    :data:`ROUTE_REGRESSION`; its severity and title are the store row's, else the handed-off build's
+    (``artifacts/previous_findings.json``, the arm's own save), else the folder's issue line."""
+    previous: dict[str, Mapping[str, Any]] = {}
+    try:
+        doc = json.loads((regressions_dir.parent / 'artifacts' / 'previous_findings.json').read_text(encoding='utf-8'))
+        previous = {str(r['id']): r for r in doc.get('rows') or () if isinstance(r, dict) and r.get('id')} if isinstance(doc, dict) else {}
+    except (OSError, ValueError):
+        pass
+    out: list[dict[str, Any]] = []
+    for row in _regression_rows({'detail': {'obligations': list(ledger)}}):
+        name, owner = str(row.get('contract_ref') or '').strip('*` '), _ledger_owner(row)
+        folder = regressions_dir / name
+        if not name.startswith(FOLDER_PREFIX) or '/' in name or not (folder / ROLES_FILENAME).is_file() or (owner and owner not in target_graders):
+            continue
+        fid = recorded_finding(folder)
+        store = rows.get(fid or '') or {}
+        if fid is None or fid in listed or fid in owned or any(g['folder'] == name for g in out):
+            continue
+        known = store or previous.get(fid) or {}
+        issue = next((line[len(ISSUE_HEADING):].strip() for line in (folder / ROLES_FILENAME).read_text(encoding='utf-8').splitlines()
+                      if line.startswith(ISSUE_HEADING)), None)
+        out.append({'finding_id': fid, 'severity': known.get('severity'), 'title': known.get('title') or issue, 'source_run': None,
+                    'folder': name, 'route': ROUTE_REGRESSION,
+                    'reown': {**_unread(REOWN_ELIGIBLE), 'route': ROUTE_REGRESSION, 'obligation_id': row.get('obligation_id'), 'contract_ref': name,
+                              'declined_reason': _folded(row.get('declined_reason')) or None, **({'owner': owner} if owner else {})}})
+    return out
+
+
+def reown_gaps(gaps: list[dict[str, Any]], rows: Mapping[str, Mapping[str, Any]], findings_text: str,
+               audit: Sequence[Mapping[str, Any]] | None, ledger: Sequence[Mapping[str, Any]], *, run_dir: Path | None,
+               minted: Mapping[str, Sequence[str]] | None = None) -> list[dict[str, Any]]:
+    """Give each :func:`unowned_coverage_gaps` row its ``reown`` (:func:`reown_reading`), in place, and return the
+    minting ones in mint order: severity (the store row's, else the gap's), then confidence (the store row's, else its
+    section's), case-insensitive, then id — one ranking over every route. A gap with no section is ``no_section`` and
+    every gap is ``audit_unreadable`` when ``audit`` is None: neither mints. A gap read ``no_row`` or ``not_audited``
+    that :func:`_finding_route` admits mints as ``route: finding`` — on a final run an ``owned`` one too: its named
+    owner (a clause, a FALSE PASS check) is not edited after the final audit, so the gap ADDs; a :func:`regression_gaps` row mints as
+    ``route: regression``. Each carries ``mint: true`` and :func:`_mint_units`, with no cap. One check per finding: a gap
+    whose finding already has a minted policy in the set (``minted``, :func:`minted_policies`) carries
+    ``reword: <that policy>`` — the session edits it and adds none. An ``audit_only`` gap (no finding to name the minted
+    policy after) and a ``contested`` one are read but never mint."""
+    sections = {f.finding_id: f for f in parse_findings(findings_text or '') if f.finding_id}
+    admitted = (REOWN_NO_ROW, REOWN_NOT_AUDITED, *((REOWN_OWNED,) if run_dir is not None and run_stage(run_dir) == STAGE_FINAL else ()))
+    found_of: dict[int, list[Mapping[str, Any]]] = {}
+    for gap in gaps:
+        if gap.get('route') == ROUTE_REGRESSION:
+            continue
+        found_of[id(gap)] = audit_join(rows.get(gap['finding_id']) or {}, audit) if audit is not None and not gap.get('audit_only') else []
+        gap['reown'] = (_unread(REOWN_AUDIT_UNREADABLE) if audit is None
+                        else reown_reading({}, audit, found=[gap['audit']]) if gap.get('audit_only')
+                        else _unread(REOWN_NO_SECTION) if gap.get('no_section')
+                        else reown_reading(rows.get(gap['finding_id']) or {}, audit, found=found_of[id(gap)]))
+        if gap['reown']['status'] in admitted and _finding_route(gap, run_dir):
+            gap['reown']['route'] = ROUTE_FINDING
+
+    def order(gap: Mapping[str, Any]) -> tuple[int, int, str]:
+        row, section = rows.get(gap['finding_id']) or {}, sections.get(gap['finding_id'])
+        confidence = row.get('confidence') if isinstance(row.get('confidence'), str) else section.confidence if section is not None else None
+        severity = row.get('severity') if isinstance(row.get('severity'), str) else gap.get('severity') if isinstance(gap.get('severity'), str) else None
+        return (_rank(severity.lower() if severity else None, SEVERITY_ORDER), _rank(confidence.lower() if confidence else None, CONFIDENCE_ORDER),
+                str(gap['finding_id']))
+
+    minting = sorted((g for g in gaps if g['reown'].get('route')), key=order)
+    for gap in minting:
+        reown = gap['reown']
+        reown['mint'] = True
+        reown.update(_mint_units(gap, found_of.get(id(gap)) or [], rows.get(gap['finding_id']) or {}, run_dir))
+        if existing := list((minted or {}).get(str(gap['finding_id'])) or ()):
+            reown['reword'] = existing[-1]
+    return minting
+
+
+#: The local policy checker whose quality-loop checks `mint-check` runs (its `verify_quality_loop`).
+_VERIFY_POLICIES = Path(__file__).resolve().parent.parent / 'skills' / 'generate-evals' / 'scripts' / 'verify_policies.py'
+EXIT_MINT_CHECK = 2
+
+
+#: The share of a minted check's held-out conversations (other trials and reproductions of its finding) it must turn red.
+HELD_OUT_SHARE = 0.5
+#: ``mint-check --verify`` labels — a minted check is advisory, so it is labelled and kept, never reverted: caught on
+#: held-out recurrences; only fit to its recorded reply (none held out); short of that bar (its ``why``); a red the
+#: delta audit rules FALSE (its ``why``); no policy of the set carries the mint's provenance (nothing to label).
+MINT_VERIFIED, MINT_FIT_ONLY, MINT_UNVERIFIED, MINT_DISPUTED, MINT_NOT_FOUND = 'verified', 'fit_only', 'unverified', 'disputed', 'not_found'
+_MINTED_FROM = re.compile(r'quality-loop finding\s+[`*]*([A-Za-z0-9_.:-]+)', re.IGNORECASE)
+
+
+def minted_policies(policies: Any) -> dict[str, list[str]]:
+    """``{finding id: [policy, …]}`` of a policy set's checks minted from a finding, in set order: each
+    ``provenance[].source`` that reads ``quality-loop finding <id> …`` names its finding."""
+    out: dict[str, list[str]] = {}
+    for name, body in (policies or {}).items() if isinstance(policies, dict) else ():
+        for ref in body.get('provenance') or () if isinstance(body, dict) and isinstance(body.get('provenance'), list) else ():
+            match = _MINTED_FROM.match(str(ref.get('source') or '').strip()) if isinstance(ref, dict) else None
+            if match and str(name) not in out.setdefault(match.group(1).rstrip('.'), []):
+                out[match.group(1).rstrip('.')].append(str(name))
+    return out
+
+
+def session_mints(policies: Any, baseline: Any) -> dict[str, list[str]]:
+    """The checks this session minted per finding: those :func:`minted_policies` finds that the set before the session
+    (``baseline``) did not hold — an earlier build's mint for the same finding is not this session's to keep or revert.
+    With no readable baseline, the last one the set holds for each finding."""
+    before = set(baseline) if isinstance(baseline, dict) else None
+    return {fid: ([p for p in names if p not in before] if before is not None else names[-1:])
+            for fid, names in minted_policies(policies).items()}
+
+
+def verify_mint(gap: Mapping[str, Any], policy: str | None, *, run_dir: Path | None, scored: Mapping[str, Any] | None,
+                units: Mapping[tuple[str, str, str], Mapping[str, Any]]) -> dict[str, Any]:
+    """Label one minted check (``mint-check --verify``), read off the rescored run and its audit; it is kept whatever the
+    label (``keep`` is false only when no policy carries the mint).
+
+    :data:`MINT_VERIFIED` when it marks the recorded reply red (``scored``: the ``score_sampled_replies`` result of
+    ``sample-payload --recorded``, else its verdict on the receipt's ``recorded`` conversation, whose red the delta audit
+    rules TRUE RED), turns at least :data:`HELD_OUT_SHARE` of the measured ``held_out`` conversations red, and every red
+    it adds is audited (``units``, the delta audit) — :data:`MINT_FIT_ONLY` with no held-out conversation measured.
+    :data:`MINT_DISPUTED` when the delta audit rules one of its reds ``FALSE RED`` (``recorded_disputed``: on the recorded
+    reply); else short of the bar, :data:`MINT_UNVERIFIED`. Both carry ``why``."""
+    reown = gap.get('reown') or {}
+    out: dict[str, Any] = {'finding': gap.get('finding_id'), 'route': reown.get('route'), 'policy': policy}
+    if policy is None:
+        return {**out, 'keep': False, 'label': MINT_NOT_FOUND, 'why': 'no policy of the set carries its quality-loop provenance'}
+    convs = run_conversations(run_dir) if run_dir is not None and run_dir.is_dir() else {}
+    seen: dict[str, bool | None] = {}
+
+    def red(item: Any) -> bool | None:
+        directory = convs.get(item) if isinstance(item, str) else None
+        if directory is None:
+            return None
+        if item not in seen:
+            try:
+                seen[item] = violates(read_transcript(directory / TRANSCRIPT_FILENAME), policy)
+            except Refused:
+                seen[item] = None
+        return seen[item]
+
+    recorded = reown.get('recorded') or {}
+    if scored is not None:
+        caught, missed = _sampled_contract()['outcomes'][:2]
+        outcomes = {r.get('outcome') for r in scored.get('outcomes') or () if isinstance(r, dict)}
+        fit = True if caught in outcomes else False if missed in outcomes else None
+    else:
+        fit = red(recorded.get('item'))
+    held = {item: verdict for item in reown.get('held_out') or () if (verdict := red(item)) is not None}
+    caught_held = sorted((i for i, verdict in held.items() if verdict), key=item_order)
+    reds = [item for item in convs if red(item)]
+    import red_cell_audit  # noqa: PLC0415
+
+    ruled: dict[str, set[str]] = {}
+    for (item, unit_policy, _), row in units.items():
+        if unit_policy == policy:
+            ruled.setdefault(item, set()).add(red_cell_audit.verdict_of(dict(row)))
+    item = recorded.get('item')
+    # A FALSE RED the delta audit ruled counts whatever the cell reads now: `verdict_corrections.py build` flips it to pass.
+    false_red = sorted((i for i, verdicts in ruled.items() if FALSE_RED in verdicts), key=item_order)
+    unaudited = [i for i in reds if i not in ruled]
+    why = (f'the delta audit rules it FALSE RED on {", ".join(false_red)}' if false_red else
+           'its recorded reply was not measured' if fit is None else
+           'it does not mark the recorded reply red' if not fit else
+           f'it turns {len(caught_held)} of {len(held)} held-out conversations red' if held and len(caught_held) < HELD_OUT_SHARE * len(held) else
+           f'{len(unaudited)} red(s) it adds are not audited: {", ".join(unaudited)}' if unaudited else
+           'the delta audit does not rule its red on the recorded reply TRUE RED' if item is not None and scored is None and TRUE_RED not in ruled.get(item, ())
+           else None)
+    label = MINT_DISPUTED if false_red else MINT_UNVERIFIED if why else MINT_VERIFIED if held else MINT_FIT_ONLY
+    return {**out, 'keep': True, 'label': label, 'fit': fit, 'held_out': {'caught': len(caught_held), 'of': len(held)}, 'false_red': false_red,
+            'recorded_disputed': item in false_red, 'unaudited': unaudited, **({'why': why} if why else {})}
+
+
+def verify_mints(receipt: Any, policies: Any, *, baseline: Any, run_dir: Path | None, scored: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """:func:`verify_mint` of each check this session minted (:func:`session_mints`) for every ``mint: true`` row of a gap
+    receipt — a ``reword`` row's, the check it names and any second one the session added — and a row with none reads
+    ``not_found``. The run's audit is read
+    once (an unreadable one audits nothing, so every red it adds reads unruled)."""
+    gaps = receipt.get('unowned_coverage_gaps') if isinstance(receipt, dict) else None
+    minted = session_mints(policies, baseline)
+    try:
+        units = policy_units(_current_audit(run_dir)) if run_dir is not None else {}
+    except (OSError, ValueError):
+        units = {}
+    out = []
+    for g in gaps or ():
+        if not (isinstance(g, dict) and isinstance(g.get('reown'), dict) and g['reown'].get('mint') is True):
+            continue
+        fid, reword = str(g.get('finding_id')), g['reown'].get('reword')
+        # A reword row's check, plus any this session added for the same finding anyway (mint-check flags it).
+        names = ([*([reword] if isinstance(policies, dict) and reword in policies else []), *(p for p in minted.get(fid) or () if p != reword)]
+                 if reword else minted.get(fid))
+        for policy in names or [None]:
+            out.append(verify_mint(g, policy, run_dir=run_dir, scored=scored.get(fid), units=units))
+    return out
+
+
+def _verify_args(args: argparse.Namespace) -> tuple[Any, Any, Any, dict[str, Any]]:
+    """``(receipt, policies, baseline policies or None, {finding: scored})`` of ``mint-check --verify``; Refused on
+    anything unreadable but the baseline."""
+    import yaml  # noqa: PLC0415 - only this path reads the policy set
+
+    try:
+        policies = yaml.safe_load(args.policies.read_text(encoding='utf-8'))
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise Refused(f'{args.policies} could not be read ({type(exc).__name__}: {exc})') from exc
+    try:
+        baseline = yaml.safe_load(args.baseline.read_text(encoding='utf-8')) if args.baseline is not None else None
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        print(f'WARNING: --baseline {args.baseline} could not be read ({type(exc).__name__}); each finding\'s last minted check is verified',
+              file=sys.stderr)
+        baseline = None
+    scored: dict[str, Any] = {}
+    for entry in args.scored:
+        fid, sep, path = entry.partition('=')
+        if not sep or not fid.strip():
+            raise Refused(f'--scored {entry!r} is not <finding id>=<score_sampled_replies result>')
+        scored[fid.strip()] = _read_json(Path(path))
+    return _read_json(args.verify), policies, baseline, scored
+
+
+def cmd_mint_check(args: argparse.Namespace) -> int:
+    """``mint-check``: after the landing's commit, the quality-loop checks only — a minted body carries no scoring field,
+    and no judge the set held before the session (``--baseline``) newly carries a ``quality-loop finding`` source.
+    One ``✗`` line per error on stderr and :data:`EXIT_MINT_CHECK`; exit 0 on a clean set. Not the general verifier.
+
+    ``--verify <gap receipt>`` also labels each check the receipt minted (:func:`verify_mints`, on ``--run``, the run its
+    rescore applied to, and each ``--scored <finding>=<file>``): its verdicts print as JSON on stdout and one ``LABEL:``
+    line per check on stderr; none is reverted. Warn-only: anything it cannot read labels every minted check
+    ``unverified`` with one WARNING, exit 0."""
+    import importlib.util  # noqa: PLC0415 - only on this path
+
+    spec = importlib.util.spec_from_file_location('verify_policies', _VERIFY_POLICIES)
+    if spec is None or spec.loader is None:
+        print(f'ERROR: mint-check could not load {_VERIFY_POLICIES}', file=sys.stderr)
+        return EXIT_MINT_CHECK
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    errors = module.verify_quality_loop(args.policies, args.baseline)
+    for error in errors:
+        print(f'  ✗ {error}', file=sys.stderr)
+    if args.verify is not None:
+        try:
+            receipt, policies, baseline, scored = _verify_args(args)
+            verdicts = verify_mints(receipt, policies, baseline=baseline, run_dir=args.run, scored=scored)
+        except Exception as exc:  # noqa: BLE001 - warn-only: a mint that cannot be verified stays, labelled, never a failed step
+            print(f'WARNING: the minted checks could not be verified ({type(exc).__name__}: {exc}): each check this session minted stays, '
+                  f'labelled {MINT_UNVERIFIED}', file=sys.stderr)
+            verdicts = [{'keep': True, 'label': MINT_UNVERIFIED, 'why': f'not verifiable: {exc}'}]
+        for v in verdicts:
+            if v.get('policy'):
+                print(f'LABEL: `{v["policy"]}` (minted for {v["finding"]}): {v["label"]}' + (f': {v["why"]}' if v.get('why') else '')
+                      + f', {v["held_out"]["caught"]} of {v["held_out"]["of"]} held-out conversations red', file=sys.stderr)
+            elif v.get('finding'):
+                print(f'WARNING: {v["finding"]} was to mint a check, but {v["why"]}', file=sys.stderr)
+        print(json.dumps({'minted': verdicts}, ensure_ascii=False, indent=2))
+    if errors:
+        print(f'{len(errors)} quality-loop error(s): strip the scoring field from a named minted check (it stays); revert a named '
+              'existing judge\'s edit and ADD a separate minted check; fold a second check for one finding into its first', file=sys.stderr)
+        return EXIT_MINT_CHECK
+    print(f'✓ {args.policies} passes the quality-loop checks', file=sys.stderr if args.verify is not None else sys.stdout)
+    return 0
+
+
+def _set_mints(policies: Path | None) -> dict[str, list[str]]:
+    """:func:`minted_policies` of the ``--policies`` file; none (one WARNING) when it cannot be read."""
+    if policies is None:
+        return {}
+    try:
+        import yaml  # noqa: PLC0415 - only this path reads the policy set
+
+        return minted_policies(yaml.safe_load(policies.read_text(encoding='utf-8')))
+    except Exception as exc:  # noqa: BLE001 - warn-only: an unread set rewords nothing
+        print(f'WARNING: --policies {policies} could not be read ({type(exc).__name__}); every mint adds a check', file=sys.stderr)
+        return {}
+
+
+def cmd_gap_receipt(args: argparse.Namespace) -> int:
+    """``gap-receipt``: print :func:`unowned_coverage_gaps` as JSON, with one stderr line each — ``MINT:`` for a gap
+    :func:`reown_gaps` mints a policy for (with ``--run``; a regression folder's only with a readable ``--ledger``), a
+    WARNING for the rest. With ``--run`` the
+    JSON also carries ``ownership``: every confirmed row's :func:`finding_ownership`. Warn-only, exit 0."""
+    import record_finding  # noqa: PLC0415 - sibling: the findings store
+
+    ledger: list[dict[str, Any]] | None = None
+    if args.ledger is not None:
+        try:
+            ledger = ledger_obligations(_read_json(args.ledger))
+        except Refused as exc:
+            print(f'WARNING: {exc}', file=sys.stderr)
+        else:
+            if ledger is None:
+                print(f'WARNING: {args.ledger} carries no detail.obligations ledger; no coverage gap is read against it', file=sys.stderr)
+    if args.run is None and args.ledger is not None:
+        print('WARNING: --ledger needs --run: no gap is read against the eval set\'s ledger', file=sys.stderr)
+    elif args.run is not None and ledger is None:
+        print('WARNING: no eval-set ledger was read: no regression folder is read; each finding\'s gap is still read and minted', file=sys.stderr)
+    try:
+        rows = record_finding.read_rows(args.findings.parent / FINDINGS_STORE_FILENAME)
+        text = args.findings.read_text(encoding='utf-8') if args.findings.is_file() else ''
+    except (OSError, ValueError) as exc:  # warn-only: an unreadable store is said, never a failed landing
+        print(f'WARNING: the coverage-gap receipt could not read the findings beside {args.findings} ({exc})', file=sys.stderr)
+        print(json.dumps({'unowned_coverage_gaps': None}, indent=2))
+        return 0
+    audit: list[dict[str, Any]] | None = None
+    if args.run is not None:
+        try:
+            audit = gap_audit_rows(args.run)
+        except (OSError, ValueError) as exc:  # AuditMissing included: every gap reads `audit_unreadable`
+            print(f'WARNING: {exc}; no coverage gap is read against an audit', file=sys.stderr)
+    graders = record_finding.target_graders_beside(args.findings)
+    set_mints = _set_mints(args.policies)
+    gaps = unowned_coverage_gaps(text, rows, audit=audit, run_dir=args.run, target_graders=graders, minted=set_mints)
+    readings = ownership_readings(text, rows, run_dir=args.run, target_graders=graders, minted=set_mints) if args.run is not None else {}
+    if args.run is not None:
+        if _run_facts(args.run) is not None and _run_facts(args.run)[1] is None and run_stage(args.run) == STAGE_FINAL:
+            print(f'WARNING: runs/{args.run.name} has no readable finding attribution: its findings are read off the audit '
+                  '(a check whose TRUE RED meets the finding\'s evidence caught it)', file=sys.stderr)
+        if ledger is not None:
+            gaps += regression_gaps(args.findings.parent.parent / REGRESSIONS_DIRNAME, ledger, target_graders=graders,
+                                    listed={g.get('finding_id') for g in gaps}, owned={f for f, r in readings.items() if r.get('status') == OWNED}, rows=rows)
+        reown_gaps(gaps, rows, text, audit, ledger or [], run_dir=args.run, minted=set_mints)
+    for gap in gaps:
+        reown = gap.get('reown') or {}
+        if reown.get('mint'):
+            ownership = gap.get('ownership') or {}
+            what = (f'adds a check worded from its finding ({gap["severity"]})' if reown.get('route') == ROUTE_FINDING
+                    else f're-owns {reown["obligation_id"]} (regression folder {reown["contract_ref"]})')
+            notes = [f'rewords `{reown["reword"]}`, the check already minted for it, and adds none' if reown.get('reword') else '',
+                     f'its audited red names {", ".join(reown["owner_clauses"])}, not edited after the final audit' if reown.get('owner_clauses') else '',
+                     f'candidate `{gap["candidate"]}`' if gap.get('candidate') and ownership.get('status') != PARTIAL else '',
+                     f'caught on {len(ownership["items"]) - len(ownership["missed"])} of {len(ownership["items"])} conversations'
+                     if ownership.get('status') == PARTIAL else '',
+                     f'read from runs/{ownership["read_from"]}' if ownership.get('read_from') else '',
+                     'no run on disk shows it' if ownership.get('status') == UNREAD else '']
+            what += ''.join(f'; {n}' for n in notes if n)
+            print(f'MINT: {gap["finding_id"]} {what}', file=sys.stderr)
+            continue
+        ownership = gap.get('ownership') or {}
+        partial = ownership.get('status') == PARTIAL
+        said = [f'probe candidate `{gap["candidate"]}`'] if gap.get('candidate') and not partial else []
+        if partial:
+            missed = ownership['missed']
+            said.append(f'caught on {len(ownership["items"]) - len(missed)} of {len(ownership["items"])} conversations: extend '
+                        f'{", ".join(f"`{p}`" for p in ownership["owners"])} to {", ".join(missed[:3])}'
+                        + (f' and {len(missed) - 3} more' if len(missed) > 3 else ''))
+        elif ownership.get('only'):
+            said.append(f'only {", ".join(f"`{p}`" for p in ownership["only"])} (a target grader) is red on it')
+        if ownership.get('read_from'):
+            said.append(f'read from runs/{ownership["read_from"]}')
+        if gap.get('target_grader'):
+            said.append(f'`{gap["target_grader"]}` grades only its own scenario\'s target, so it is never the owner')
+        if reown.get('owner_clauses'):
+            said.append(f'its audited red names {", ".join(reown["owner_clauses"])}')
+        if gap.get('store_status'):
+            said.append(f'the audit rules it TRUE RED and the store says {gap["store_status"]}: the audit is followed')
+        if gap.get('contested'):
+            said.append(f'contested, no mint: its store row doubts it is the agent ({gap["contested"].get(DOUBT_SURFACE)}: '
+                        f'{gap["contested"].get("reason") or "no reason given"})')
+        if gap.get('audit_only'):
+            where = gap['audit']
+            said.append('no findings-store row\'s evidence meets its quote, so it cannot mint until one does')
+            turn = f' turn {where["turn"]}' if where.get('turn') is not None else ''
+            print(f'WARNING: audited coverage gap (policy: null TRUE RED) with no finding: {where.get("item")}{turn} — '
+                  f'"{_folded(where.get("quote"))[:120]}"' + ''.join(f'; {s}' for s in said), file=sys.stderr)
+            continue
+        what = ('finding its checks catch on some conversations only' if partial
+                else 'finding no run read here shows (ownership unread)' if ownership.get('status') == UNREAD
+                else 'coverage gap with no owning check')
+        print(f'WARNING: {"" if gap.get("store_status") else "confirmed "}{what}: {gap["finding_id"]} ({gap["severity"]}) — {gap["title"]}'
+              + ''.join(f'; {s}' for s in said), file=sys.stderr)
+    # Every confirmed row's reading of the run, owned ones included: the receipt's whole classification.
+    whole = {'run': args.run.name, 'ownership': readings} if args.run is not None else {}
+    print(json.dumps({'unowned_coverage_gaps': gaps, **whole}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _weakest_incumbent(finding: Finding, incumbents: Collection[str], taken: Collection[str], sections: Mapping[str, Finding],
-                       regressions_dir: Path, readings: Mapping[str, Mapping[str, Any]]) -> str | None:
+                       regressions_dir: Path, readings: Mapping[str, Mapping[str, Any]], *, gaps: Collection[str]) -> str | None:
     """The incumbent folder ``finding`` evicts when the build's cap is full, or None: the weakest of those whose finding's
     severity is STRICTLY lower (:func:`_severity_of` of its current section) — by severity, then confidence, then one that
-    caught nothing in the scored run, then the latest recorded. An unknown-severity finding evicts nothing."""
-    rank = _severity_of(finding)
-    if rank >= len(SEVERITY_ORDER):
+    caught nothing in the scored run, then the latest recorded. An unknown-severity finding evicts nothing. A coverage gap
+    (``gaps``) ranks above every finding that is none: it evicts the weakest incumbent that is no gap whatever the
+    severities (then a gap of strictly lower severity), and a finding that is no gap never evicts a gap's folder."""
+    rank = (finding.finding_id not in gaps, _severity_of(finding))
+    if rank == (True, len(SEVERITY_ORDER)):
         return None
     weaker = []
     for order, name in enumerate(incumbents):
@@ -3564,12 +4548,12 @@ def _weakest_incumbent(finding: Finding, incumbents: Collection[str], taken: Col
             continue
         fid = recorded_finding(regressions_dir / name)
         section = sections.get(fid) if fid else None
-        severity = _severity_of(section)
+        severity = (fid not in gaps, _severity_of(section))
         if severity <= rank:
             continue
         said = readings.get(name)
         quiet = isinstance(said, Mapping) and said.get('caught') == 0
-        weaker.append(((severity, _rank(section.confidence if section else None, CONFIDENCE_ORDER), quiet, order), name))
+        weaker.append(((*severity, _rank(section.confidence if section else None, CONFIDENCE_ORDER), quiet, order), name))
     return max(weaker)[1] if weaker else None
 
 
@@ -3620,12 +4604,15 @@ def pick_from_plan(run_dir: Path, plan: Any, finding_id: str, *, resume_gap: str
     first ``cap`` rows, whichever of them the user accepts."""
     if not isinstance(plan, dict):
         raise Refused('--plan is not a plan written by auto-plan.')
-    if plan.get('run') != run_dir.name:
-        raise Refused(
-            f'the plan was made from runs/{plan.get("run") or "(no run)"}, not {run_dir}: its conversations and cuts are that '
-            "run's. Pick from the run the plan names, or plan again from this one."
-        )
     row = next((r for r in plan.get('record') or [] if isinstance(r, dict) and r.get('finding_id') == finding_id), None)
+    # A row planned in the finding's own qualification run of this build (same harness, :func:`_finding_source`) names that
+    # run; every other row is the plan's.
+    planned_in = (row.get('run') if isinstance(row, dict) and row.get('run') else None) or plan.get('run')
+    if planned_in != run_dir.name:
+        raise Refused(
+            f'the plan row was made from runs/{planned_in or "(no run)"}, not {run_dir}: its conversations and cuts are that '
+            "run's. Pick from the run the row names, or plan again from this one."
+        )
     if row is None:
         skipped = next((r for r in plan.get('skipped') or [] if isinstance(r, dict) and r.get('finding_id') == finding_id), None)
         raise Refused(f'the plan does not record {finding_id}' + (f': {skipped.get("reason")}.' if skipped else '; plan again or name another finding.'))
@@ -4927,6 +5914,14 @@ def cmd_auto_plan(args: argparse.Namespace) -> int:
     if args.acceptance and args.counted_plan is not None:
         raise Refused('--counted-plan counts a suite build\'s folders; a fix plan (--acceptance) has its own bound and no build ledger.')
     incumbents = [] if args.acceptance else build_incumbents(args.findings.parent / BUILD_LEDGER_FILENAME, args.regressions_dir, args.counted_plan)
+    gaps: set[str] = set()
+    if args.gaps is not None:
+        try:
+            gaps = gap_ids(_read_json(args.gaps), run=run_dir.name if run_dir is not None else None)
+        except Refused as exc:  # warn-only: the plan still ranks by severity
+            print(f'WARNING: {exc} — no finding ranks as a coverage gap', file=sys.stderr)
+    elif not (args.acceptance or args.static_only or args.no_auto_regressions):
+        print('WARNING: no --gaps receipt: no finding ranks as a coverage gap, so a gap may lose its folder to the cap', file=sys.stderr)
     plan = plan_auto_regressions(
         text,
         args.regressions_dir,
@@ -4943,7 +5938,15 @@ def cmd_auto_plan(args: argparse.Namespace) -> int:
         rows=rows,
         acceptance=args.acceptance,
         incumbents=incumbents,
+        gaps=gaps,
     )
+    for row in plan.get('unreplayed_high') or []:
+        print(f'WARNING: high-severity confirmed finding with no replay: {row["finding_id"]} ({row["severity"]}, {row["kind"]}: {row["reason"]})',
+              file=sys.stderr)
+    for row in plan['skipped']:
+        if row.get('carried'):
+            print(f'CARRY: {row["finding_id"]} ({row.get("severity")}) — a coverage gap with no folder ({row["kind"]}: {row["reason"]}); '
+                  f'the next build\'s arm carries it in {row["carried"]}', file=sys.stderr)
     print(json.dumps(plan, indent=2))
     return 0
 
@@ -5218,7 +6221,7 @@ def removed_sentence(plan: Mapping[str, Any]) -> str:
     """The customer's sentences about the earlier replays this plan's rows say were removed, or ''. A finding recorded
     again is said as recorded again (its folder is kept), never as removed."""
     gone, again = removed_folders(plan), rerecorded_folders(plan)
-    why = {DROP_EVICTED: 'a more severe issue took its place', DROP_HOLLOW: 'it could not reach the moment its issue happened'}
+    why = {DROP_EVICTED: 'a more severe issue, or one no check catches, took its place', DROP_HOLLOW: 'it could not reach the moment its issue happened'}
     said = []
     if len(gone) == 1:
         name, kind = next(iter(gone.items()))
@@ -5250,8 +6253,20 @@ def _json_arg(path: Path) -> Any:
     return _read_json(path)
 
 
+def recorded_samples(folder: Path) -> dict[str, Any]:
+    """The folder's own recorded reply as the one valid sample (its ``issue_turn.json``): what a check minted for its
+    finding is fit-checked on."""
+    turn = _read_json(folder / ISSUE_TURN_FILENAME) if (folder / ISSUE_TURN_FILENAME).is_file() else None
+    if not isinstance(turn, dict) or not str(turn.get('agent_reply') or '').strip():
+        raise Refused(f'{folder.name}: its {ISSUE_TURN_FILENAME} holds no recorded reply to score.')
+    return {'valid': [{'reply': turn['agent_reply'], 'turn_messages': turn.get('turn_messages') or []}]}
+
+
 def cmd_sample_payload(args: argparse.Namespace) -> int:
-    print(json.dumps(sample_payload(args.folder, _samples(args.samples), eval_set_id=args.eval_set_id, owner=args.owner), ensure_ascii=False))
+    if args.recorded == (args.samples is not None):
+        raise Refused('sample-payload scores either the samples a cut drew (the samples file) or the folder\'s recorded reply (--recorded): pass one.')
+    samples = recorded_samples(args.folder) if args.recorded else _samples(args.samples)
+    print(json.dumps(sample_payload(args.folder, samples, eval_set_id=args.eval_set_id, owner=args.owner), ensure_ascii=False))
     return 0
 
 
@@ -5483,9 +6498,31 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument('--counted-plan', type=Path,
                       help=f"this build's earlier plan: its written folders join the build's ledger ({BUILD_LEDGER_FILENAME} beside the "
                       'findings file, which every auto-report adds to), and the ledger\'s folders on disk count against the cap')
+    plan.add_argument('--gaps', type=Path, metavar='GAP_RECEIPT',
+                      help="the build's gap receipt (gap-receipt's JSON): its coverage gaps rank first under the cap, and evict a folder that is no gap")
     plan.add_argument('--no-auto-regressions', action='store_true', help='the operator turned recording off for this build')
     plan.add_argument('--static-only', action='store_true', help='the suite has no qualification run to record from')
     plan.set_defaults(func=cmd_auto_plan)
+
+    receipt = sub.add_parser('gap-receipt', help='list every confirmed coverage-gap finding no check owns (warn-only landing receipt)')
+    receipt.add_argument('findings', type=Path, help='the agent_findings.md; its agent_findings.jsonl beside it is the store')
+    receipt.add_argument('--run', type=Path, help="the run dir read: its attribution and red_cell_audit.json say which check owns each "
+                         "finding, and its audit is what each gap is read against")
+    receipt.add_argument('--ledger', type=Path,
+                         help="the eval set's job_status payload JSON: its detail.obligations regression rows a folder may re-own (with --run); "
+                              "unreadable, each finding's gap still mints")
+    receipt.add_argument('--policies', type=Path,
+                         help="the eval set's policies_config.yaml: a finding with a check minted already rewords it (`reword`), never a second")
+    receipt.set_defaults(func=cmd_gap_receipt)
+    mint = sub.add_parser('mint-check', help="after the landing commit: a minted body carries no scoring field, and no existing judge took the quality-loop prefix")
+    mint.add_argument('policies', type=Path, help='$WORKDIR/policies_config.yaml after the commit')
+    mint.add_argument('--baseline', type=Path, help='the set before the session ($ART/policies_before_landing.yaml)')
+    mint.add_argument('--verify', type=Path, metavar='GAP_RECEIPT',
+                      help='the gap receipt the session minted from: label each minted check, never revert it (JSON on stdout, warn-only)')
+    mint.add_argument('--run', type=Path, help='with --verify: the run dir the session\'s rescore applied to, its delta audit saved')
+    mint.add_argument('--scored', action='append', default=[], metavar='FINDING_ID=FILE',
+                      help='with --verify: the score_sampled_replies result of `sample-payload --recorded` for that finding (repeatable)')
+    mint.set_defaults(func=cmd_mint_check)
 
     report = sub.add_parser('auto-report', help="print the suite report's one line about what the findings became")
     report.add_argument('plan', type=Path, help='the JSON auto-plan printed')
@@ -5514,7 +6551,9 @@ def build_parser() -> argparse.ArgumentParser:
         description='The owner is --owner, else the ROLES.md Probe policy. Exit 2 when neither names one, or when no sample is valid.',
     )
     payload.add_argument('folder', type=Path, help='the regression folder the record step wrote')
-    payload.add_argument('samples', type=Path, help='the JSON verify_smoke.py --sample-cut wrote')
+    payload.add_argument('samples', type=Path, nargs='?', help='the JSON verify_smoke.py --sample-cut wrote')
+    payload.add_argument('--recorded', action='store_true',
+                         help="score the folder's own recorded reply (its issue_turn.json) as the one sample: a minted check's fit check")
     payload.add_argument('--eval-set-id', help='the eval set to score against; included in the printed arguments')
     payload.add_argument('--owner', help="the eval set ledger's owner for this folder, when it has one; the ROLES.md probe otherwise")
     payload.set_defaults(func=cmd_sample_payload)

@@ -28,7 +28,8 @@ The one thing that crosses is the suite's `$ART/audit_patterns.json`: a hint to 
    still quoting this reply; reason in full where no pattern fits. No `/edit-evals` and no rescore follow from this
    audit on an official run, nor on the suite's own final run: fixing an eval is left to the eval optimizer and the next
    build (under `PLURAI_POSTFINAL_EVAL_ROUND=1` the suite runs one bounded eval round between steps 2 and 3, its
-   deliverable step 4).
+   deliverable step 4; on either run, step 3c's mint adds an advisory check with its own session and rescore, never
+   an edit of an audited one).
    **Upload it — before any verdict lands.** The backend reads the audit off the run upload; until the receipt of the
    file as it stands is recorded, the run's verdict renders `provisional` and the run stage has not landed. After every
    save (a delta audit too), run `/analyze-simulation` step 6's upload block (`red_cell_audit.py upload-args` →
@@ -48,7 +49,11 @@ The one thing that crosses is the suite's `$ART/audit_patterns.json`: a hint to 
    line is one claim ruled two ways: re-read that pair once, fix the wrong row, and run `build` again. A goal owner's `TRUE RED` on a goal left undecided because the agent never
    took a step it requires is written as a failed goal (`required_steps_skipped`). `--report`
    also lands every overrule that envelope APPLIED on a set-aside verdict; `check` exits 3 naming any that did
-   not land, and 4 naming each audited correction the scores still count — never post the scores past either. A quote
+   not land, and 4 naming each audited correction the scores still count. On either, fix the named rows ONCE (re-anchor the
+   quote; pass the envelope to `build`), save and upload as step 1, then `build` and `check` again. What is still named after
+   that one pass is the run's named risk (an exit-4 unit is the verdict's `uncorrected_correction`): record it
+   (`append_loop_log.py --kind note --lane eval --finding "still counted: <item> <policy> T<n>: <why>"`), name it in the
+   hand-off, and post the scores. A quote
    from a file the agent wrote is anchored by `quote_file` (its path), not `quote_turn`: fix the row, `build` again.
 
    ```bash
@@ -88,13 +93,62 @@ The one thing that crosses is the suite's `$ART/audit_patterns.json`: a hint to 
 
 3b. **Tie-break — only when the audit and the reader disagree.** `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/scored_findings.py" contested --workdir "$WORKDIR" --run "$(basename "$OUT")" > "$READS/contested.json"`
    lists the units the audit upheld (`TRUE RED` / `FALSE PASS`) that the reader linked `none`, at most 8, BLIND: the reply
-   and the two reasons as unlabelled arguments, never which ruling said what. With none listed, skip to step 4. Else ONE
+   and the two reasons as unlabelled arguments, never which ruling said what. With none listed, skip to step 3c. Else ONE
    fresh report-only auditor answers its `question` once — one pass, never re-read — with one audit row per unit carrying
    `"tie_break": true`; it may rule that the rule does not apply here (`FALSE RED`, `corrected: not_applicable`). Save the
    rows with step 1's save (`--stage final`, the delta-audit path) and its upload block, then step 2's labels, step 3's
    `build`, and `record` again. A tie-break `FALSE RED` is corrected (the check then passes); a tie-break `TRUE RED`
    overrules the reader's `none` (the red shows as not yet traced). A skipped tie-break is a loop-log note
    (`append_loop_log.py --kind note --lane eval --finding "tie-break skipped: <why>"`), never a block.
+
+3c. **Gap receipt, and a check for each gap.** Write `job_status(id=<the current .eval_set_id>)`'s result to
+   `$ART/eval_set_job.json` as returned (a missing or unreadable one costs only the regression folders: each finding's
+   gap still mints), then read which check owns each finding in this run:
+
+   ```bash
+   source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+   OUT="$(cat "$WORKDIR/.last_run")"
+   "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" gap-receipt "$ART/agent_findings.md" --run "$OUT" \
+     --ledger "$ART/eval_set_job.json" --policies "$WORKDIR/policies_config.yaml" > "$ART/gap_receipt_final.json"
+   ```
+
+   Each `MINT` line is a coverage gap no check of this eval set catches, and each gets a check the next run scores. On
+   the suite's own final run its deliverable step 4 runs the mint; on an official run this step runs it, here, before
+   step 4's re-render. With no `MINT` line, skip to step 4. Pre-authorized; no question, no budget gates it:
+
+   1. **Rounds.** `cp "$WORKDIR/policies_config.yaml" "$ART/policies_before_landing.yaml"`, then
+      `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/eval_rounds.py" schedule --audit "$OUT" --label "$(basename "$OUT")" --stage final --gaps "$ART/gap_receipt_final.json" > "$ART/mint_rounds.json"`
+      — one `reown_obligation` round per `MINT` row.
+   2. **ONE ADD-only `/edit-evals` session** over those rounds. Each round ADDs one `llm_as_judge` check whose clause
+      is worded as a rule from its finding's section (a `regression` round: its folder's issue and trigger), never the
+      reply's names or values, carrying the provenance entry `{source: "quality-loop finding <id> (minted in <run
+      folder>)", quote: <the trigger>, ref: <contract_ref, else the finding id>}` and none of `verdict_tier`,
+      `terminate_values`, `severity`, `target_complications` or the ownership flags. A round with `reword: <policy>`
+      edits that minted check's clause instead (its provenance as it stands) and adds none. No other policy is edited.
+   3. **Check the set.** `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" mint-check "$WORKDIR/policies_config.yaml" --baseline "$ART/policies_before_landing.yaml"`.
+      Exit 2 names each fix, made in the same session: strip a scoring field (the check stays); revert an existing
+      judge that took the provenance (`revert_edited_policies`) and ADD a separate check; fold a second check for one
+      finding into its first.
+   4. **Rescore, applied.** `EVAL_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?; SCENARIO_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?`, then
+      `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/rescore_run.py" --run-dir "$OUT" --eval-set-id "$EVAL_SET_ID" --scenario-set-id "$SCENARIO_SET_ID" --run-upload-id <this run's run_upload_id> --results-dir "$ART/rescore_results" --pin "$WORKDIR"`
+      (`rescore='changed'`: only the added checks are judged; never `--summary`).
+   5. **Delta audit** of the reds it adds: `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/red_cells.py" list --run-dir "$OUT" --unaudited --split-dir "$ART/red_cells_unaudited"`,
+      audited as step 3's exit-6 pass (each red with its check's clause, never the finding; permit-only is `FALSE RED`
+      `rubric`), saved and uploaded as step 1's, then step 2's labels and step 3's `build` and `check`.
+   6. **Label.** For each `regression` row (`EVAL_SET_ID` bound as in 4), `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" sample-payload <its folder> --recorded --owner <its minted check> --eval-set-id "$EVAL_SET_ID"`
+      → `score_sampled_replies` → the result saved as `$ART/scored_<finding>.json`. Then
+      `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" mint-check "$WORKDIR/policies_config.yaml" --baseline "$ART/policies_before_landing.yaml" --verify "$ART/gap_receipt_final.json" --run "$OUT" [--scored <finding>=$ART/scored_<finding>.json …]`
+      prints one `LABEL:` line per minted check (`verified`, `fit_only`, `unverified: <why>`, `disputed: <why>`) and
+      reverts none. Each `finding` mint's label re-records its row: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/record_finding.py" "$ART/agent_findings.md"`
+      with the row's own `--id`, `--title`, `--status`, `--found-during` and `--severity`, plus `--coverage policy:<the minted check>`
+      (a `disputed` on the recorded reply also `--doubt "eval:<the delta audit's reason>"`).
+   7. **Record the revision** the session left (unrecorded, every verdict rescored at it reads `eval-revision-moved`):
+      `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" phase record --phase final_evals --status landed --eval-revision "<end_edit_session(...).eval_revision>"`.
+
+   A non-zero exit anywhere here is one loop-log note (`append_loop_log.py --kind note --lane eval --finding "mint: <why>"`),
+   never a block. The hand-off says "added N advisory checks for the next run". Advisory means a minted check never
+   blocks and stays outside the score and the verdict, never that the step is optional. The next build's arm carries
+   each gap no folder replays (`carried_criticals.json`).
 
 4. **Re-render.** First re-derive the run's discounts from THIS audit: `red_cells.py attribution --report <this run's
    saved suite_diagnostics envelope> --findings "$ART/agent_findings.md" --run-dir "$OUT"`. Then call

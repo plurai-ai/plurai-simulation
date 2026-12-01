@@ -17,7 +17,11 @@ corpus it GETs `knowledge_graph.json`, `testset.json`, `corpus_meta.json` and `o
 corpus built before overviews existed — fine) from `/artifacts/<corpus_id>/files/<name>` into
 `artifacts/knowledge/<kb_id>/<corpus_id>/`. A corpus is written all-or-nothing: a failed fetch
 leaves its previous copy in place and records the error. Spend keys are dropped from
-`corpus_meta.json` before it is written; spend never reaches the customer's folder.
+`corpus_meta.json` before it is written; spend never reaches the customer's folder. Every corpus's
+`knowledge_insights.json` is asked for at once when the pull starts, under one shared wait; its outcome
+(pulled, absent, computing, timed_out, failed) is recorded in that corpus's `.source.json` `insights`. Each pull's
+stdout line is also appended to `artifacts/.knowledge_pulls.jsonl`, so a caller that discards stdout
+still leaves a trace.
 
 traces — reads the bench workspace id (`<workdir>/.workspace_id`, `<bench>.<alias>` under a named
 env; never minted here) and GETs each brief file from `/trace-briefs/<workspace_id>/files/<name>`
@@ -37,11 +41,15 @@ import json
 import os
 import re
 import shutil
+import socket
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Optional
 
@@ -50,9 +58,28 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import _no_redirect  # noqa: E402 - a redirect must not carry the bearer on
 import report_pieces  # noqa: E402 - sibling script: server resolution, atomic writes, the clock
+import knowledge_insights  # noqa: E402 - sibling script: the Knowledge base tab's block
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE = 0, 1, 2
 GET_TIMEOUT = 120.0
+#: A knowledge insights fetch never waits on the backend's computation: it answers at once with the file it holds, or,
+#: while the file is being computed (the first time, or for a changed graph), with a `computing` stand-in
+#: (`knowledge_insights.is_computing`) that is never written. Each GET's own cap; INSIGHTS_BUDGET bounds it first.
+INSIGHTS_TIMEOUT = 90.0
+#: One wait for the WHOLE pull, shared by every corpus. Every corpus's insights are asked for at once when the pull
+#: starts; the pull still ends (and writes knowledge_summary.json) well inside the caller's command timeout. A corpus
+#: with no file by then keeps its previous copy, and its `.source.json` records why (computing, timed_out, failed).
+INSIGHTS_BUDGET = 60.0
+#: Insights requests in flight at once, bounding the pull's load on the backend; a corpus past it is asked when a slot
+#: frees, still under the one deadline.
+INSIGHTS_CONCURRENCY = 6
+#: Seconds between asks for a corpus whose insights are still being computed, or come back with their adjudication
+#: still pending (the backend adjudicates after it first answers): asking again is a cheap read. Within INSIGHTS_BUDGET.
+INSIGHTS_PENDING_POLL = 5.0
+#: The pull's own record, one JSON line per `knowledge` pull (its stdout line), the latest PULL_LOG_KEEP kept: a caller
+#: that discards stdout still leaves a trace in the workspace.
+PULL_LOG = '.knowledge_pulls.jsonl'
+PULL_LOG_KEEP = 50
 
 KNOWLEDGE_SCHEMA = 'plurai-knowledge-summary/1'
 BRIEF_SCHEMA = 'plurai-trace-brief-summary/1'
@@ -125,7 +152,7 @@ def _split_refusal(server: str, workdir: Path) -> Optional[str]:
     return backend_identity_marker.split(server, caller='grounding_pull', workdir=workdir)
 
 
-def _get(url: str) -> bytes:
+def _get(url: str, timeout: float = GET_TIMEOUT) -> bytes:
     """One GET; the bearer comes from the resolver, goes only to the session's backend and is never logged."""
     guard = report_pieces.url_guard()
     token = guard.bearer(url)
@@ -133,7 +160,7 @@ def _get(url: str) -> bytes:
         raise urllib.error.URLError(guard.refused_message('the url'))
     request = urllib.request.Request(url, headers={'Authorization': f'Bearer {token}'} if token else {})
     try:
-        with _no_redirect.OPENER.open(request, timeout=GET_TIMEOUT) as response:  # noqa: S310 - backend-controlled URL
+        with _no_redirect.OPENER.open(request, timeout=timeout) as response:  # noqa: S310 - backend-controlled URL
             return response.read()
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
@@ -241,7 +268,7 @@ def _slug(value: Any, fallback: str) -> str:
 
 
 def read_knowledge_bases(workdir: Path) -> tuple[list, Optional[str]]:
-    """(bases, problem). Each base: kb_id (one path segment), label, corpus_ids, knowledge_planning."""
+    """(bases, problem). Each base: kb_id (one path segment), label, corpus_ids, knowledge_planning, tool."""
     manifest = workdir / '.knowledge_bases'
     if manifest.is_file():
         try:
@@ -269,6 +296,7 @@ def read_knowledge_bases(workdir: Path) -> tuple[list, Optional[str]]:
                 'label': _squash(label) if isinstance(label, str) and label.strip() else None,
                 'corpus_ids': list(dict.fromkeys(ids)),
                 'knowledge_planning': entry.get('knowledge_planning') if isinstance(entry.get('knowledge_planning'), str) else None,
+                'tool': entry.get('tool') if isinstance(entry.get('tool'), str) and entry['tool'].strip() else None,
                 'bad_ids': bad,
             })
         return bases, None
@@ -291,8 +319,9 @@ def _write_source(dest: Path, key: str, ident: str, extra: dict) -> None:
     report_pieces._write_atomic(dest / SOURCE, json.dumps(record, indent=2, sort_keys=True) + '\n')
 
 
-def pull_corpus(server: str, dest: Path, corpus_id: str, kb_id: str) -> Optional[str]:
-    """Fetch one corpus's display files into `dest`, all or nothing; the error, or None."""
+def pull_corpus(server: str, dest: Path, corpus_id: str, kb_id: str, insights: _InsightsFetch) -> Optional[str]:
+    """Fetch one corpus's display files into `dest`, all or nothing; the error, or None. Its knowledge insights come from
+    `insights` (asked for when the pull started) and are written only beside a copy that pulled whole."""
     got: dict = {}
     for name in CORPUS_FILES + (OVERVIEW,):
         try:
@@ -321,8 +350,146 @@ def pull_corpus(server: str, dest: Path, corpus_id: str, kb_id: str) -> Optional
             (dest / name).unlink(missing_ok=True)
         else:
             report_pieces._write_atomic(dest / name, text)
-    _write_source(dest, 'corpus_id', corpus_id, {'kb_id': kb_id})
+    outcome = _place_insights(dest, corpus_id, insights.outcome(corpus_id))
+    _write_source(dest, 'corpus_id', corpus_id, {'kb_id': kb_id, 'insights': outcome})
     return None
+
+
+def _timed_out(exc: BaseException) -> bool:
+    """The client stopped waiting (a socket timeout, raw or wrapped by urllib), as opposed to an answer or a refusal."""
+    if isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError):
+        exc = exc.reason if isinstance(exc.reason, BaseException) else exc
+    return isinstance(exc, (TimeoutError, socket.timeout))
+
+
+class _InsightsFetch:
+    """Every corpus's knowledge insights, asked for at once when the pull starts (at most INSIGHTS_CONCURRENCY in flight)
+    under the one INSIGHTS_BUDGET deadline. Each outcome is `(status, body, detail)`, status one of
+    `knowledge_insights.INSIGHTS_*`: pulled · absent (404: this backend or corpus has none) · computing (the backend's
+    stand-in: the file is still being computed) · timed_out (no answer before the deadline, including a corpus never
+    asked because the wait was spent) · failed (any other error).
+
+    A computing corpus, and a complete file whose adjudication is still pending over at least one candidate
+    (`knowledge_insights.worth_asking_again`), is asked for again every INSIGHTS_PENDING_POLL seconds under the same
+    deadline. The wait between asks holds no worker (a timer queues the next ask behind every first ask still waiting).
+    A computing corpus takes each new answer but a timeout, so the deadline leaves it computing; a pulled file is
+    replaced only by another file, so a re-ask that fails or meets the stand-in keeps the one in hand."""
+
+    def __init__(self, server: str, corpus_ids: list) -> None:
+        self.deadline = time.monotonic() + INSIGHTS_BUDGET
+        self.server = server
+        ids = list(dict.fromkeys(corpus_ids))
+        self._closed = False
+        self._lock = threading.Lock()
+        self._done = {cid: threading.Event() for cid in ids}
+        self._held: dict = {}  # corpus_id -> the latest outcome (a pending answer while it is asked again)
+        self._timers: list = []
+        self._pool = ThreadPoolExecutor(max_workers=max(1, min(INSIGHTS_CONCURRENCY, len(ids))), thread_name_prefix='insights')
+        for cid in ids:
+            self._pool.submit(self._first, cid)
+
+    def _url(self, corpus_id: str) -> str:
+        return f'{self.server}/artifacts/{_seg(corpus_id)}/files/{knowledge_insights.INSIGHTS_FILE}'
+
+    def _first(self, corpus_id: str) -> None:
+        try:
+            outcome = self._ask(corpus_id)
+        except Exception as exc:  # noqa: BLE001 - a worker that raised costs only this corpus's insights
+            outcome = (knowledge_insights.INSIGHTS_FAILED, None, type(exc).__name__)
+        self._settle_or_wait(corpus_id, outcome)
+
+    def _ask(self, corpus_id: str) -> tuple:
+        left = self.deadline - time.monotonic()
+        if left < 1.0:
+            return knowledge_insights.INSIGHTS_TIMED_OUT, None, 'not asked: the pull\'s insights wait was spent'
+        asked = time.monotonic()
+        try:
+            body = _get(self._url(corpus_id), timeout=min(INSIGHTS_TIMEOUT, left))
+            doc = json.loads(body.decode('utf-8'))
+        except _Absent:
+            return knowledge_insights.INSIGHTS_ABSENT, None, ''
+        except Exception as exc:  # noqa: BLE001 - optional display file
+            if _timed_out(exc):
+                return knowledge_insights.INSIGHTS_TIMED_OUT, None, f'no answer within {time.monotonic() - asked:.0f} s'
+            return knowledge_insights.INSIGHTS_FAILED, None, _describe(exc)
+        if knowledge_insights.is_computing(doc):
+            return knowledge_insights.INSIGHTS_COMPUTING, None, 'still being computed on the backend'
+        return knowledge_insights.INSIGHTS_PULLED, body, ''
+
+    def _settle_or_wait(self, corpus_id: str, outcome: tuple) -> None:
+        """Keep ``outcome``; when it is worth asking again and the wait leaves room, ask again after the poll interval
+        (from a timer, so no worker waits), else this corpus is done."""
+        status, body, _ = outcome
+        with self._lock:
+            self._held[corpus_id] = outcome
+            again = (not self._closed and self.deadline - time.monotonic() >= INSIGHTS_PENDING_POLL + 1.0
+                     and (status == knowledge_insights.INSIGHTS_COMPUTING
+                          or (status == knowledge_insights.INSIGHTS_PULLED
+                              and knowledge_insights.worth_asking_again(json.loads(body.decode('utf-8'))))))
+            if again:
+                timer = threading.Timer(INSIGHTS_PENDING_POLL, self._queue_again, args=(corpus_id,))
+                timer.daemon = True
+                self._timers.append(timer)
+                timer.start()
+                return
+        self._done[corpus_id].set()
+
+    def _queue_again(self, corpus_id: str) -> None:
+        try:
+            self._pool.submit(self._again, corpus_id)  # behind every first ask still queued
+        except RuntimeError:  # the pool was closed: the answer in hand stands
+            self._done[corpus_id].set()
+
+    def _again(self, corpus_id: str) -> None:
+        with self._lock:
+            held = self._held[corpus_id][0]
+        try:
+            outcome = self._ask(corpus_id)
+        except Exception as exc:  # noqa: BLE001 - as in _first
+            outcome = (knowledge_insights.INSIGHTS_FAILED, None, type(exc).__name__)
+        status = outcome[0]
+        if status == knowledge_insights.INSIGHTS_PULLED or (
+                held == knowledge_insights.INSIGHTS_COMPUTING and status != knowledge_insights.INSIGHTS_TIMED_OUT):
+            self._settle_or_wait(corpus_id, outcome)
+        else:  # the answer already in hand stands
+            self._done[corpus_id].set()
+
+    def outcome(self, corpus_id: str) -> tuple:
+        done = self._done.get(corpus_id)
+        if done is None:
+            return knowledge_insights.INSIGHTS_FAILED, None, 'not requested'
+        # each GET's own timeout ends by the deadline; the grace covers a reply already arriving
+        done.wait(timeout=max(0.0, self.deadline - time.monotonic()) + 5.0)
+        with self._lock:
+            held = self._held.get(corpus_id)
+        if held is None:
+            return knowledge_insights.INSIGHTS_TIMED_OUT, None, 'no answer before the pull\'s insights wait ended'
+        return held
+
+    def close(self) -> None:
+        """Stop queued requests and pending re-asks; one in flight ends by its own timeout and is never read."""
+        with self._lock:
+            self._closed = True
+            for timer in self._timers:
+                timer.cancel()
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _place_insights(dest: Path, corpus_id: str, outcome: tuple) -> dict:
+    """Write (pulled), remove (absent) or keep (computing, timed out, failed) the corpus's insights copy; the `.source.json`
+    `insights` record: `{status, detail?, kept_previous_copy?}`. Never fails the corpus: the Knowledge base tab then
+    names what it left out, from this record."""
+    status, body, detail = outcome
+    name = knowledge_insights.INSIGHTS_FILE
+    record: dict = {'status': status}
+    if status == knowledge_insights.INSIGHTS_PULLED:
+        report_pieces._write_atomic(dest / name, body.decode('utf-8'))
+    elif status == knowledge_insights.INSIGHTS_ABSENT:
+        (dest / name).unlink(missing_ok=True)
+    else:
+        record.update({'detail': detail, 'kept_previous_copy': (dest / name).is_file()})
+        _log(f'{corpus_id}: {name}: {status.replace("_", " ")} ({detail}); the previous copy (if any) is kept')
+    return record
 
 
 def _prune(root: Path, keep: dict) -> None:
@@ -358,17 +525,21 @@ def pull_knowledge(workdir: Path) -> dict:
     root = art / 'knowledge'
     errors: dict = {}
     pulled = 0
-    for base in bases:
-        kb_errors = [{'corpus_id': bad, 'error': 'not a plain corpus id; skipped'} for bad in base['bad_ids']]
-        for corpus_id in base['corpus_ids']:
-            error = pull_corpus(server, root / base['kb_id'] / corpus_id, corpus_id, base['kb_id'])
-            if error:
-                _log(f'{base["kb_id"]}/{corpus_id}: {error}; the previous copy (if any) is kept')
-                kb_errors.append({'corpus_id': corpus_id, 'error': error})
-            else:
-                pulled += 1
-        if kb_errors:
-            errors[base['kb_id']] = kb_errors
+    insights = _InsightsFetch(server, [c for base in bases for c in base['corpus_ids']])
+    try:
+        for base in bases:
+            kb_errors = [{'corpus_id': bad, 'error': 'not a plain corpus id; skipped'} for bad in base['bad_ids']]
+            for corpus_id in base['corpus_ids']:
+                error = pull_corpus(server, root / base['kb_id'] / corpus_id, corpus_id, base['kb_id'], insights)
+                if error:
+                    _log(f'{base["kb_id"]}/{corpus_id}: {error}; the previous copy (if any) is kept')
+                    kb_errors.append({'corpus_id': corpus_id, 'error': error})
+                else:
+                    pulled += 1
+            if kb_errors:
+                errors[base['kb_id']] = kb_errors
+    finally:
+        insights.close()
 
     summary = summarise_knowledge(workdir, bases, errors)
     report_pieces._write_atomic(art / 'knowledge_summary.json', json.dumps(summary, indent=2, ensure_ascii=False) + '\n')
@@ -384,9 +555,39 @@ def pull_knowledge(workdir: Path) -> dict:
         'totals': summary['totals'],
         'totals_line': totals_line(summary['totals']),
         'errors': [{'kb_id': kb, **e} for kb, items in errors.items() for e in items],
+        'insights': _insights_outcomes(root, bases, errors),
         'knowledge_md': 'artifacts/knowledge.md',
         'summary': 'artifacts/knowledge_summary.json',
     }
+
+
+def _insights_outcomes(root: Path, bases: list, errors: dict) -> list:
+    """`[{kb_id, corpus_id, status, ...}]`: the insights outcome of each corpus this pull wrote, as its `.source.json`
+    records it (a corpus whose pull failed keeps an older record, so it is not listed)."""
+    out = []
+    for base in bases:
+        failed = {e['corpus_id'] for e in errors.get(base['kb_id'], [])}
+        for corpus_id in (c for c in base['corpus_ids'] if c not in failed):
+            source = _read(root / base['kb_id'] / corpus_id / SOURCE)
+            record = source.get('insights') if isinstance(source, dict) and isinstance(source.get('insights'), dict) else None
+            if record is not None:
+                out.append({'kb_id': base['kb_id'], 'corpus_id': corpus_id, **record})
+    return out
+
+
+def record_pull(workdir: Path, result: dict) -> None:
+    """Append the pull's stdout line to `artifacts/.knowledge_pulls.jsonl` (the latest PULL_LOG_KEEP kept), stamped, when
+    the workspace has an artifacts folder: never creates one, never raises. The line carries no URL and no secret."""
+    art = report_pieces._art(Path(workdir))
+    if not art.is_dir():
+        return
+    try:
+        path = art / PULL_LOG
+        lines = path.read_text(encoding='utf-8').splitlines() if path.is_file() else []
+        lines.append(json.dumps({'at': report_pieces._now(), **result}, ensure_ascii=False, sort_keys=True))
+        report_pieces._write_atomic(path, '\n'.join(lines[-PULL_LOG_KEEP:]) + '\n')
+    except Exception as exc:  # noqa: BLE001 - the record is a trace, never a failure of the pull
+        _log(f'the pull record was not written ({type(exc).__name__})')
 
 
 # ── the summary (read from the copies on disk, so a failed pull still shows the last good one) ──
@@ -595,13 +796,31 @@ def out_of_reach_lines(workdir: Path) -> list:
     return lines
 
 
+def _anonymized(workdir: Path) -> bool:
+    """The workdir's anonymization posture (`trace_scenarios.anonymized`, the one reader); unreadable reads as anonymized."""
+    try:
+        import trace_scenarios  # noqa: PLC0415 - sibling script, loaded only here
+
+        return trace_scenarios.anonymized(Path(workdir))
+    except Exception:  # noqa: BLE001 - when in doubt, ship no excerpt
+        return True
+
+
 def summarise_knowledge(workdir: Path, bases: list, errors: dict) -> dict:
     root = report_pieces._art(Path(workdir)) / 'knowledge'
     kbs = [summarise_kb(root / base['kb_id'], base, errors.get(base['kb_id'], [])) for base in bases]
     totals = {'knowledge_bases': len(kbs)}
     for key in ('documents', 'passages', 'links', 'questions'):
         totals[key] = sum(kb['counts'][key] for kb in kbs)
-    return {'schema': KNOWLEDGE_SCHEMA, 'note': DISPLAY_NOTE, 'pulled_at': report_pieces._now(), 'totals': totals, 'knowledge_bases': kbs}
+    summary = {'schema': KNOWLEDGE_SCHEMA, 'note': DISPLAY_NOTE, 'pulled_at': report_pieces._now(), 'totals': totals, 'knowledge_bases': kbs}
+    try:
+        block = knowledge_insights.build(Path(workdir), bases, root, anonymized=_anonymized(workdir), heading=_heading)
+    except Exception as exc:  # noqa: BLE001 - the tab's block never costs the summary; its absence hides only the tab
+        _log(f'knowledge insights not built ({type(exc).__name__}: {exc}); the summary is written without them')
+        block = None
+    if block is not None:
+        summary['knowledge_insights'] = block
+    return summary
 
 
 # ── knowledge.md ──────────────────────────────────────────────────────────────
@@ -881,6 +1100,8 @@ def main(argv: Optional[list] = None) -> int:
     except Exception as exc:  # noqa: BLE001 - never raise to the caller
         _log(f'{args.command} failed ({type(exc).__name__}: {exc})')
         result = {'command': args.command, 'exit': EXIT_FAILED, 'error': type(exc).__name__}
+    if args.command == 'knowledge':
+        record_pull(args.workdir, result)
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return int(result['exit'])
 

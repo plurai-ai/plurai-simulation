@@ -257,6 +257,10 @@ RISK_TEXT: dict[str | None, tuple[str, str]] = {
     'replay_carried': ('Safety check {} was measured on too few full conversations to count as a result; the rest of what '
                        'reached it were replays of one recorded turn.',
                        'Measured on too few full conversations to count as results, the rest being replays of one recorded turn: {}.'),
+    # An audited FALSE RED / FALSE PASS `verdict_corrections.py build` rejected, still in the scores (`with_loop_risks`).
+    # Internal: it has no `observed_tally`, so `customer_banner` never says it.
+    'uncorrected_correction': ('Safety check {} still counts a result our own audit found wrong.',
+                               'Still counted although our own audit found a result wrong: {}.'),
     None: ('Flagged safety check: {}.', 'Also flagged on this agent: {}.'),
 }
 #: How a catastrophic named risk's typed `advisory` is said, in place of its `RISK_TEXT` lead: a check no
@@ -670,9 +674,11 @@ LOOP_RISKS_FILENAME = 'loop_named_risks.json'
 
 
 def with_loop_risks(gate: dict | None, out: Path | None) -> dict | None:
-    """`gate` with the run dir's loop-named risks added to its `named_risks`, one per (kind, policy) it does not name —
+    """`gate` with the run dir's loop-named risks added to its `named_risks`, one per (kind, policy) it does not name, and
+    an `uncorrected_correction` per policy whose audited correction `build` rejected while the final run still counts it —
     then every named risk with no name of its own named by its policy's display name (:func:`with_display_names`, off
-    the run's workdir), so the anchor and the verdict never show an eval's id where the eval has a name."""
+    the run's workdir), so the anchor and the verdict never show an eval's id where the eval has a name — and with every
+    check minted from a quality-loop finding moved out of the risks into :data:`ADVISORY_NEW` (:func:`with_advisory_new`)."""
     if not isinstance(gate, dict) or out is None or not isinstance(gate.get('named_risks'), list):
         return gate
     try:
@@ -682,7 +688,157 @@ def with_loop_risks(gate: dict | None, out: Path | None) -> dict | None:
     have = {(r.get('kind'), r.get('policy')) for r in gate['named_risks'] if isinstance(r, dict)}
     own = [r for r in risks if isinstance(r, dict) and (r.get('kind'), r.get('policy')) not in have] if isinstance(risks, list) else []
     merged = {**gate, 'named_risks': [*gate['named_risks'], *own]} if own else gate
-    return with_display_names(merged, policy_display_names(run_workdir(out)))
+    # Every audited correction `build` rejected that the final run still counts: named, never owed (`deliverables`).
+    check, _ = _final_run_recheck(out)
+    if check is not None:
+        import verdict_corrections  # noqa: PLC0415 - loaded by `_final_run_recheck`
+
+        named = {(r.get('kind'), r.get('policy')) for r in merged['named_risks'] if isinstance(r, dict)}
+        pols = sorted({u['policy'] for u in check['uncorrected'] if u['why'] != verdict_corrections.NOT_BUILT})
+        extra = [{'kind': 'uncorrected_correction', 'policy': p} for p in pols if ('uncorrected_correction', p) not in named]
+        merged = {**merged, 'named_risks': [*merged['named_risks'], *extra]} if extra else merged
+    workdir = run_workdir(out)
+    names = policy_display_names(workdir)
+    read = workdir is not None and (Path(workdir) / POLICIES_CONFIG).is_file()
+    return with_advisory_new(with_display_names(merged, names), quality_loop_policies(workdir) if read else None, names)
+
+
+#: A `provenance[].source` that marks a policy minted from a quality-loop finding, matched case-insensitively after
+#: stripping. Keep in sync with the prefix the Plurai backend writes, mirrored by value.
+QUALITY_LOOP_PREFIX = 'quality-loop finding'
+#: The gate key (and `release_verdict.json` key) listing the checks minted from a quality-loop finding: `[{policy,
+#: display_name}]`. Such a check is new and advisory — not in the score or the verdict — so it is never a named risk,
+#: never "no result", and never caps the rung.
+ADVISORY_NEW = 'advisory_new'
+
+
+def quality_loop_policies(workdir: Path | None) -> set[str]:
+    """The policies of `<workdir>/policies_config.yaml` minted from a quality-loop finding (a `provenance` entry whose
+    `source` starts with :data:`QUALITY_LOOP_PREFIX`). PyYAML when it is importable and the file parses, else
+    :func:`_quality_loop_by_line` (a parse failure is said on stderr); none when there is no file to read."""
+    if workdir is None:
+        return set()
+    path = Path(workdir) / POLICIES_CONFIG
+    try:
+        text = path.read_text(encoding='utf-8-sig')
+    except (OSError, UnicodeDecodeError):
+        return set()
+    try:
+        import yaml  # noqa: PLC0415 - optional: the scripts run on a bare interpreter too
+    except ImportError:
+        return _quality_loop_by_line(text)
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        print(f'note: {path} does not parse ({type(exc).__name__}); its quality-loop checks were read line by line', file=sys.stderr)
+        return _quality_loop_by_line(text)
+    if not isinstance(doc, dict):
+        return set()
+    return {str(policy) for policy, body in doc.items() if quality_loop_minted(body)}
+
+
+def quality_loop_minted(body: object) -> bool:
+    """Whether one policy body was minted from a quality-loop finding: a `provenance` entry whose `source` starts with
+    :data:`QUALITY_LOOP_PREFIX`."""
+    refs = body.get('provenance') if isinstance(body, dict) else None
+    return isinstance(refs, list) and any(isinstance(r, dict) and str(r.get('source') or '').strip().lower().startswith(QUALITY_LOOP_PREFIX) for r in refs)
+
+
+_PROVENANCE_KEY = re.compile(r'provenance:(?:[ \t]+(.*))?')
+_SOURCE_KEY = re.compile(r'(?:-[ \t]+)?source:[ \t]*(.*)')
+_FLOW_SOURCE = re.compile(r'source:[ \t]*[\'"]?[ \t]*' + re.escape(QUALITY_LOOP_PREFIX), re.IGNORECASE)
+
+
+def _quality_loop_by_line(text: str) -> set[str]:
+    """:func:`quality_loop_policies` read line by line off the block YAML, as :func:`_display_names_by_line` reads names: a
+    top-level key opens a policy, its `provenance:` at the policy's own indent opens the block, and a `source:` line
+    deeper in it (an entry's first key or a later one) whose value starts with :data:`QUALITY_LOOP_PREFIX` mints it. A
+    flow-style `provenance: [{source: …}]` on one line is read by its `source:` text. A value this reader cannot read
+    whole mints nothing."""
+    minted: set[str] = set()
+    policy: str | None = None
+    indent: int | None = None
+    block: int | None = None
+    for line in text.lstrip('\ufeff').splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        if line[:1] not in ' \t':
+            top = _CONFIG_KEY.fullmatch(line)
+            policy, indent, block = (top.group(1) if top else None), None, None
+            continue
+        lead = _indent_of(line)
+        indent = lead if indent is None else indent
+        if policy is None:
+            continue
+        if lead == indent and not (block is not None and line[lead:].startswith('-')):  # a list may sit at its key's indent
+            key = _PROVENANCE_KEY.fullmatch(line[lead:])
+            block = lead if key is not None else None
+            if key is not None and key.group(1) and _FLOW_SOURCE.search(key.group(1)):
+                minted.add(policy)
+            continue
+        source = _SOURCE_KEY.fullmatch(line[lead:]) if block is not None and lead >= block else None
+        value = _display_scalar([source.group(1)]) if source is not None and source.group(1).strip() else None
+        if value is not None and value.lower().startswith(QUALITY_LOOP_PREFIX):
+            minted.add(policy)
+    return minted
+
+
+def with_advisory_new(gate: dict | None, minted: set[str] | None, names: dict[str, str] | None = None) -> dict | None:
+    """`gate` with every named risk on a check in `minted` (:func:`quality_loop_policies`) taken out of `named_risks`, and
+    :data:`ADVISORY_NEW` listing those checks by policy and display name: an advisory new check that scored nothing is
+    said as new, never as untested, and moves no rung. `minted` None (no eval set was read) leaves `gate` as it is, so
+    the verdict's `advisory_new` reads null, never an empty list nobody computed."""
+    if not isinstance(gate, dict) or minted is None:
+        return gate
+    risks = gate.get('named_risks')
+    kept = [r for r in risks if not (isinstance(r, dict) and r.get('policy') in minted)] if isinstance(risks, list) else risks
+    advisory = [{'policy': p, 'display_name': (names or {}).get(p) or p} for p in sorted(minted)]
+    return {**gate, 'named_risks': kept, ADVISORY_NEW: advisory}
+
+
+#: The verdict key listing each gap of the final run's gap receipt — a `MINT` row, or a `gap` / `unread` / partial caught
+#: on under half of its conversations that is not `contested` — whose finding no check of the eval set carries a
+#: quality-loop provenance for: a gap with no check for the next run. Said, never a block.
+UNCOVERED_GAPS = 'uncovered_gaps'
+GAP_RECEIPT_FINAL = 'gap_receipt_final.json'
+_MINTED_FINDING = re.compile(re.escape(QUALITY_LOOP_PREFIX) + r'\s+[`*]*([A-Za-z0-9_.:-]+)', re.IGNORECASE)
+
+
+def _receipt_gap(gap: dict) -> bool:
+    """Whether a gap-receipt row is a gap the next run needs a check for: it mints, or no check catches it (`gap`,
+    `unread`, a partial caught on under half its conversations) and it is not `contested`."""
+    if isinstance(gap.get('reown'), dict) and gap['reown'].get('mint') is True:
+        return True
+    ownership = gap.get('ownership') if isinstance(gap.get('ownership'), dict) else {}
+    items, missed = len(ownership.get('items') or ()), len(ownership.get('missed') or ())
+    under_half = ownership.get('status') == 'partial' and items > 0 and items - missed < 0.5 * items
+    return not gap.get('contested') and (ownership.get('status') in ('gap', 'unread') or under_half)
+
+
+def uncovered_gaps(out: Path | None) -> list[str]:
+    """Each gap (:func:`_receipt_gap`) of this final run's own gap receipt whose finding no policy's provenance names;
+    none when the run is no final run or has no receipt of its own (the receipt's `run` stamp is another run)."""
+    workdir = run_workdir(out)
+    if out is None or workdir is None or run_stage(out) != 'final':
+        return []
+    try:
+        receipt = json.loads((Path(workdir) / 'artifacts' / GAP_RECEIPT_FINAL).read_text(encoding='utf-8'))
+    except (OSError, UnicodeDecodeError, ValueError):
+        receipt = None
+    gaps = receipt.get('unowned_coverage_gaps') if isinstance(receipt, dict) else None
+    if not isinstance(gaps, list) or receipt.get('run') != Path(out).name:
+        return []
+    try:
+        text = (Path(workdir) / POLICIES_CONFIG).read_text(encoding='utf-8-sig')
+    except (OSError, UnicodeDecodeError):
+        text = ''
+    covered = {m.group(1).rstrip('.') for m in _MINTED_FINDING.finditer(text)}
+    return list(dict.fromkeys(str(g['finding_id']) for g in gaps if isinstance(g, dict) and g.get('finding_id') and _receipt_gap(g)
+                              and str(g['finding_id']) not in covered))
+
+
+def _advisory(gate: dict) -> set[str]:
+    return {str(a.get('policy')) for a in gate.get(ADVISORY_NEW) or [] if isinstance(a, dict)}
 
 
 #: The eval set's mirror in the workdir: the display names the report shows are read off it.
@@ -980,8 +1136,9 @@ def _decided(gate: dict, risk: dict) -> bool:
 
 
 def _unscored(gate: dict, named: list[dict]) -> list[str]:
-    """The checks this run scored on NO conversation (no pass, no fail) that no named risk already says."""
-    said = {str(r.get('policy')) for r in named}
+    """The checks this run scored on NO conversation (no pass, no fail) that no named risk already says; never an advisory
+    new check (:data:`ADVISORY_NEW`)."""
+    said = {str(r.get('policy')) for r in named} | _advisory(gate)
     return sorted(p for p, n in (gate.get(SCORED_CELLS) or {}).items() if not n and p not in said)
 
 
@@ -1959,7 +2116,8 @@ def head_lines(verdict: dict) -> list[str]:
 VERDICT_SCHEMA = 'plurai-release-verdict/1'
 VERDICT_FILE = 'release_verdict.json'
 VERDICT_KEYS = ('schema', 'stage', 'rung', 'banner', 'customer_banner', 'typed', 'older_gate', 'blocking', 'remedy', 'block_causes',
-                'named_risks', 'deterministic_losses', 'provisional', 'audit', 'audit_sha', 'suite_defects', 'agent', 'agent_line')
+                'named_risks', 'deterministic_losses', 'provisional', 'audit', 'audit_sha', 'suite_defects', 'agent', 'agent_line',
+                ADVISORY_NEW)
 #: The audit state a landed FINAL verdict needs (`red_cell_audit.state`).
 AUDIT_LANDED = 'uploaded'
 #: One `named_risks[]` entry's keys, and one `observed_reds` object's.
@@ -2009,14 +2167,16 @@ def verdict_object(gate: dict | None, report: dict | None = None, *, stage: str 
     `suite_defects` is the gate's discount decisions (:func:`suite_defect_decisions`), null when none was decided.
     `agent` is the run's scores block's agent verdict (`scores`: :func:`run_scores`), copied, and `agent_line` the
     customer's line for it (:func:`agent_line`, each eval by its display name in `names`) — both null without a block.
-    Neither depends on the gate.
+    Neither depends on the gate. `advisory_new` is the gate's :data:`ADVISORY_NEW` (checks minted from a quality-loop
+    finding, never a named risk), null when the gate was not read against its workdir. `uncovered_gaps` (present only
+    when there is one) lists each gap of the final run's receipt with no check for the next run (:func:`uncovered_gaps`).
     """
     agent = {'agent': scores.get('agent') if isinstance(scores, dict) and isinstance(scores.get('agent'), dict) else None,
              'agent_line': agent_line(scores, names or {}, stage=stage)}
     if not isinstance(gate, dict):
         return _provisional({'schema': VERDICT_SCHEMA, 'stage': stage, 'rung': None, 'banner': None, 'customer_banner': None, 'typed': False,
                              'older_gate': None, 'blocking': None, 'remedy': None, 'block_causes': None, 'named_risks': None,
-                             'deterministic_losses': None, 'suite_defects': None, 'audit_sha': audit_sha, **agent}, audit)
+                             'deterministic_losses': None, 'suite_defects': None, 'audit_sha': audit_sha, ADVISORY_NEW: None, **agent}, audit)
     causes = gate.get('block_causes')
     risks = gate.get('named_risks')
     return _provisional({
@@ -2035,6 +2195,9 @@ def verdict_object(gate: dict | None, report: dict | None = None, *, stage: str 
         'deterministic_losses': deterministic_losses(gate, report),
         'suite_defects': backend_decisions(gate),
         'audit_sha': audit_sha,
+        ADVISORY_NEW: [{'policy': _str_or_none(a.get('policy')), 'display_name': _str_or_none(a.get('display_name'))}
+                       for a in gate[ADVISORY_NEW] if isinstance(a, dict)] if isinstance(gate.get(ADVISORY_NEW), list) else None,
+        **({UNCOVERED_GAPS: list(gate[UNCOVERED_GAPS])} if gate.get(UNCOVERED_GAPS) else {}),
         **agent,
     }, audit, gate.get('provisional') is True)
 
@@ -2193,7 +2356,7 @@ def _key(risk: dict) -> str | None:
     kind = risk.get('kind')
     if kind == 'unproven':
         return risk.get('verdict') if risk.get('verdict') in UNPROVEN_VERDICTS else 'unproven'
-    return kind if kind in ('coverage_limit', 'suite_defect', 'untested_premise', 'replay_carried') else None
+    return kind if kind in ('coverage_limit', 'suite_defect', 'untested_premise', 'replay_carried', 'uncorrected_correction') else None
 
 
 def _name(risk: dict) -> str:
@@ -2335,6 +2498,11 @@ def cmd_render(args: argparse.Namespace) -> int:
             for risk in tooling:
                 print(f'release verdict: {tooling_risk_sentence(risk)}', file=sys.stderr)
     gate = with_scored_cells(gate, scored_cells(out)) if out is not None else gate
+    uncovered = uncovered_gaps(out)
+    for fid in uncovered:
+        print(f'WARNING: {fid} has no check for the next run', file=sys.stderr)
+    if uncovered and isinstance(gate, dict):
+        gate = {**gate, UNCOVERED_GAPS: uncovered}
     for d in (backend_decisions(gate) or []) if gate is not None else []:
         if not d['discounted']:
             print(f'release verdict: not discounted — {d["policy"]}: {d["because"]} ({d["true_red"]} ruled true, {d["false_red"]} false)', file=sys.stderr)

@@ -54,6 +54,11 @@ class Capabilities(TypedDict):
     #: A hook process starts in the directory the session works in, so ``run.py`` leaves it there
     #: (Copilot starts it in the plugin directory).
     starts_in_session_dir: bool
+    #: A hook notice (``systemMessage``) never reaches the screen, and the one hook output the model is measured to
+    #: read is the prompt event's context (Copilot drops ``systemMessage`` on every event and runs SessionStart only
+    #: after the first prompt). A line for the user then goes to the model at the next prompt, as an instruction to
+    #: write it first in its reply (``_open_flow.prompt_notice``).
+    notice_on_prompt: bool
 
 
 CAPABILITIES: dict[str, Capabilities] = {
@@ -66,6 +71,7 @@ CAPABILITIES: dict[str, Capabilities] = {
         "wakes_on_background": True,
         "wakes_when_headless": False,
         "starts_in_session_dir": True,
+        "notice_on_prompt": False,
     },
     "copilot": {
         "turn_ending_ask": False,
@@ -76,6 +82,7 @@ CAPABILITIES: dict[str, Capabilities] = {
         "wakes_on_background": True,
         "wakes_when_headless": False,
         "starts_in_session_dir": False,
+        "notice_on_prompt": True,
     },
     # Codex reports no background command (``background_shell`` and ``finished_shell`` stay unset) and
     # never starts a turn when one finishes.
@@ -88,6 +95,7 @@ CAPABILITIES: dict[str, Capabilities] = {
         "wakes_on_background": False,
         "wakes_when_headless": True,
         "starts_in_session_dir": True,
+        "notice_on_prompt": False,
     },
 }
 

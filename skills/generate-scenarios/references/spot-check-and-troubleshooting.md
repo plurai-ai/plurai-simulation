@@ -58,7 +58,7 @@ emits only when the set actually plants probes), not a correct rejection.
 
 The runner takes scenarios **by id** and runs the ones you name
 (`--scenario-id`, repeatable). First **enumerate the set's scenario
-ids**: call the `get_artifact_meta(<new_id>)` MCP
+ids**: call the `get_artifact_meta(id=<new_id>)` MCP
 tool (it returns a Job envelope) and collect each `detail.scenarios[].name`.
 For a spot-check, pick a small
 subset of those ids (the ones you most want to sanity-check); pass every
@@ -141,7 +141,7 @@ jargon, no finding text); otherwise don't mention it.
 
 **`plurai-run-simulation` selects scenarios BY ID.** `--scenario-id`
 (required, repeatable) IS the per-scenario selector: enumerate the
-set's ids via `get_artifact_meta(<id>)` (a Job envelope;
+set's ids via `get_artifact_meta(id=<id>)` (a Job envelope;
 read `detail.scenarios[].name`), then pass
 one `--scenario-id` per name. To run the whole set, pass every id; to
 spot-check or re-run failures, pass just the subset you want — there's

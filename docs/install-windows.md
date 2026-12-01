@@ -158,8 +158,11 @@ both folders allowed (the reasons are in [Headless runs](install-copilot-cli.md#
 
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\.plurai" | Out-Null
-try { $env:PLURAI_SIM_NONINTERACTIVE = "1"; copilot -p "/plurai-simulation:simulation-run" --autopilot --allow-all-tools --add-dir "<plugin folder>" --add-dir "$HOME\.plurai" } finally { Remove-Item Env:PLURAI_SIM_NONINTERACTIVE -ErrorAction SilentlyContinue }
+try { $env:PLURAI_SIM_NONINTERACTIVE = "1"; copilot -p "/plurai-simulation:simulation-run" --autopilot --allow-all-tools --trust-folder --add-dir "<plugin folder>" --add-dir "$HOME\.plurai" } finally { Remove-Item Env:PLURAI_SIM_NONINTERACTIVE -ErrorAction SilentlyContinue }
 ```
+
+`--trust-folder` trusts the folder for that one run: Copilot CLI 1.0.115 and newer loads the plugin's hooks in a `-p`
+run only in a trusted folder. A Copilot CLI older than 1.0.100 does not know the flag: leave it out there.
 
 The `finally` removes the declaration again, even when the run is stopped, so it holds for that one run and not
 for the rest of the PowerShell session.

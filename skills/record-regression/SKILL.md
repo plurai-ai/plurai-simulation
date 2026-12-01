@@ -265,7 +265,8 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 On a harness whose manifest declares `harness.resume: unsupported`, a turn-0 issue is still `opener-only`, and an
 issue on a later turn is `shape: opener-rooted`: the recorded opener and the paragraph, replayed as a whole
 conversation. A later cut is opener-rooted on any harness when the pick lists `world_written_before_cut`: the history
-changed a world its pin cannot restore. Relay any refusal as written.
+changed a world its pin cannot restore; or `workspace_written_before_cut`: the history wrote files a resumed pin's fresh
+workspace would lack. Relay any refusal as written.
 
 **With `--plan`** (the suite build passes `$ART/auto_regressions.json` with `--finding`; `/simulation-fixes` passes
 `$ART/fixes_regressions.json` with an `--issue` whose section has a `Finding:` line), pick from the plan's row instead:
@@ -281,7 +282,8 @@ The row is the whole choice: the finding's own conversations over every trial (a
 replay, included), each cut at the finding's own turn, with the plan's bench left out. The pick's `probe` is the check
 the row records on (the section's probe, or another check the run tied to the finding): the paragraph's **Probe** line
 names that check, never the section's own when they differ. Add no other flag; `pick`
-refuses them, a plan made from another run, and a finding the plan does not record. With `--finding` and no plan (by
+refuses them, a row made from another run (a row naming its own `run` was planned there: pick from that run), and a
+finding the plan does not record. With `--finding` and no plan (by
 hand), pass `--policy`, `--seen-in <name>` per `seen_in` Step 1 printed, and `--exclude-scenario` / `--exclude-cell`
 per bench scenario and cell; never pass `--scenario` to reach another conversation. When `pick` refuses, record nothing
 and report its reason: the finding stays uncovered until a later build, or `/simulation-fixes` at acceptance, records it
@@ -439,8 +441,9 @@ nothing for that issue rather than an opener that names a document the replay do
 **On a Claude Code CLI harness the resumed shape also carries the CLI's own session**
 (`cli_session/`), which the harness resumes at the cut. `write` refuses such a cut with a named
 reason, and nothing is written: `workspace_written_before_cut` — the run wrote files before the
-cut, and a replay starts in a fresh scenario folder without them, so record at an earlier turn or
-from another scenario; `no_cli_session` — the harness recorded no session for that turn, so route
+cut, and a resumed replay starts in a fresh scenario folder without them, so record the opener-rooted
+shape at that cut (the pick says so for a scenario the run started at its opener) or from another
+scenario; `no_cli_session` — the harness recorded no session for that turn, so route
 it to `/simulation-setup-python`.
 
 **A document the user handed over on or before the cut rides the pin.** `write` refuses the cut, writing nothing, when
@@ -662,7 +665,7 @@ here; it still links to the set the top-up adopted from.
 0. **Note the id you start from**: the output of `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios`, as `<previous set id>`.
 
 1. **Stage this folder alone.** `N` is the number of scenarios the current set holds
-   (`get_artifact_meta(<read_id.py scenarios>)`, `detail.scenario_names`). The call below sends `bundle_only=true` with
+   (`get_artifact_meta(id=<read_id.py scenarios>)`, `detail.scenario_names`). The call below sends `bundle_only=true` with
    `count` = `N`: the backend adopts every donor scenario as it is, authors the folder alone and walks nothing. It
    refuses unless every scenario of the donor set is adoptable (passes the backend's quality bar) and `count` equals
    that number. The cap counts the scenarios the job generates, not the adopted ones, so the stage takes `--count 0`

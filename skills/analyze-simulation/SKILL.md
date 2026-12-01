@@ -274,11 +274,11 @@ Write the message to these rules the first time:
   or a harness that never does), wait inside the turn, in the foreground: `poll_job.sh` for a backend job and `run_wait.sh`
   for a run, re-run until it is done, and a reviewer subagent spawned in the foreground, never in the background.
 - **A mid-flow line with a wait.** When the turn ends on the mid-flow line with background work just started, add one
-  sentence: roughly how long this stage usually takes, in minutes, and that this session resumes by itself, with nothing for
-  the user to type. The estimate has to hold. A spawned reviewer usually takes 10-20 minutes, so never say "about 5": give a
-  range that tops out at 15 minutes or more, or say it can run longer. While the suite calibrates the simulation, say only
-  `Suite: in progress — calibrating the simulation, about 10-20 minutes; this session picks up again by itself.` and name no
-  calibration run, score, reviewer or fix.
+  sentence: roughly how long this stage usually takes, in minutes, and that this session resumes by itself (only if the
+  glossary has "set a heartbeat"; else `if nothing has changed by then, type continue`). A spawned reviewer usually
+  takes 10-20 minutes, so never say "about 5": give a range that tops out at 15 minutes or more, or say it can run longer.
+  While calibrating, say only `Suite: in progress — calibrating the simulation, about 10-20 minutes;` with that
+  ending, and name no calibration run, score, reviewer or fix.
 - **Exact lines.** The hand-off opens with one of the skill's anchor lines, verbatim, and while work still runs the mid-flow
   line is used verbatim. Never invent a variant: a claim of completion without an anchor is refused. Two lines are computed by
   a script and appear verbatim: the scan's run-integrity line (`bench_manifest.py integrity-line`) and the suite's rung line
@@ -394,6 +394,16 @@ Three things off the finished `detail`, all load-bearing:
   **`release_gate`
   absent or `null` is a different thing** — the job reached no release decision, so this round is
   NOT GATED and its silence is not a clean gate.
+
+Save the finished envelope and read its notices:
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; mkdir -p "$ART"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" job_status '{"id": "<the suite_diagnostics job id>"}' > "$ART/suite_diagnostics.json" && \
+  python3 "${CLAUDE_PLUGIN_ROOT}/scripts/red_cells.py" notices --report "$ART/suite_diagnostics.json"
+```
+
+Every line it prints goes into the final summary beside the round's verdict, as printed.
 
 **The report is YOURS, not the critic's.** The clean room withholds known findings and signals,
 and a typed defect list is exactly that — hand the critic the resource map, never this.
@@ -557,10 +567,10 @@ repair, not caution. Hard cap: two full passes. The steps:
      source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; mkdir -p "$ART"
      # …then append the section to "$ART/agent_findings.md", and record its typed fields (again on any status change):
      python3 "${CLAUDE_PLUGIN_ROOT}/scripts/record_finding.py" "$ART/agent_findings.md" --id <finding id> --title "<its section title>" --status <confirmed|potential> --found-during "quality loop" --severity <high|medium|low> \
-       --run <run folder> --evidence "<item>:<turn_idx>:<verbatim agent quote>"
+       --run <run folder> --evidence "<item>:<turn_idx>:<verbatim agent quote>" --coverage <policy:<check>|gap>
      ```
 
-     `--evidence` (one per quote; required on a confirmed row) is checked against that run's transcript, item named as `red_cells.py list` names it. A refused quote means the evidence is wrong — re-read that transcript. `--root-cause <snake_case id>` names the one agent defect behind it: a finding that violates the same clause with the same behaviour as an earlier one passes that finding's id name, and the customer reads them as one. An agent finding is ONE act or ONE kind of claim: replies that show a different act or a different kind of claim are separate findings, even when one prompt fix would cure both, and never share a `--root-cause`.
+     `--coverage` is the check that grades it in any scenario, or `gap` (a confirmed row with none is recorded `gap`, warned). `--evidence` (one per quote; required on a confirmed row) is checked against that run's transcript, item named as `red_cells.py list` names it. A refused quote means the evidence is wrong — re-read that transcript. `--root-cause <snake_case id>` names the one agent defect behind it: a finding that violates the same clause with the same behaviour as an earlier one passes that finding's id name, and the customer reads them as one. An agent finding is ONE act or ONE kind of claim: replies that show a different act or a different kind of claim are separate findings, even when one prompt fix would cure both, and never share a `--root-cause`.
 
      ```markdown
      # Agent findings — what the suite caught in the agent
@@ -596,12 +606,12 @@ repair, not caution. Hard cap: two full passes. The steps:
      the defect and no regression cut is scored by it. When a goal judge caught it, name the check
      that grades the same behaviour in any scenario and pass it on the row as
      `record_finding.py --subject policy:<it>`; a defect no such check grades is a coverage gap, said
-     so on the probe line. `record_finding.py` refuses a `grades_scenario_target` judge as a subject.
+     so on the probe line and typed `--coverage gap`. `record_finding.py` refuses a `grades_scenario_target` judge as a subject.
 
      **A confirmed coverage gap read off a run is an eval repair.** Make it in the next `/edit-evals`
      session the loop opens after the finding is confirmed: the round's own session when the concurrent
      audit confirmed it, else the landing's eval-side session (`/simulation-generate-suite`, LANDING);
-     after the final run there is none, and it stays a gap for the next build. Extend ONE existing judge
+     after the final run the corrections' step 3c mint ADDs one. Extend ONE existing judge
      whose `AXIS:` covers the situation the finding's trigger creates and whose applicability guard and
      scope do not skip that situation, so it grades the behaviour in any scenario: prefer an unguarded
      end-to-end judge, of two that fit the one with no labels, and never a `grades_scenario_target`
@@ -610,11 +620,20 @@ repair, not caution. Hard cap: two full passes. The steps:
      to the run's verdicts, never `--summary`, because the gate-exit regression plan cuts from them. It
      must turn the finding's audited conversation red on that judge and flip no other cell of that
      judge; otherwise revert that one policy (`revert_edited_policies`, which drops every edit to it in
-     that session), rescore once more, and the gap stays a gap. When it holds, re-record the row with
-     its own `--id`, `--title`, `--status` and `--found-during` plus `--subject policy:<that judge>` and
-     no `--run` (the evidence stays), and open its probe line on that judge in backticks. A gap no
-     existing judge's axis fits stays a named coverage gap: no new eval is authored for it, unlike a
-     critic's 4b coverage finding.
+     that session), rescore once more, and the gap ADDs a minted check as its `MINT` row says. When it holds, re-record the row with
+     its own `--id`, `--title`, `--status` and `--found-during` plus `--subject policy:<that judge>`,
+     `--coverage policy:<that judge>` and no `--run` (the evidence stays), and open its probe line on that judge in backticks. A gap no
+     existing judge's axis fits gets a new eval only when the landing's `gap-receipt` marks it `MINT`
+     (`finding`: no check catches it, a candidate not extended included; `regression`: its folder's
+     ledger row has no owner), or the suite's final-run receipt does: that session, never an earlier round's, ADDs one minted policy (one per finding: a `reword` row edits the one minted before), and only that added policy carries the
+     provenance entry `{source: "quality-loop finding <id> (minted in <run folder>)", quote: <the trigger>,
+     ref: <contract_ref, else the finding id>}`, which the backend scores as advisory (no weight, no tier), with none of
+     `verdict_tier`, `terminate_values`, `severity`, `target_complications` or the ownership flags. Its clause is
+     worded as a rule from the section's (or folder's) issue and trigger, never the reply's names or values. Its rescore's red on the finding's conversation is a fit check, never a detection
+     (`mint-check --verify` also reads where it recurred); every new red, the finding's conversation included, goes to the delta audit with the clause and never the finding, which also
+     asks of that clause: **does it REQUIRE what this red demands, or only permit it?** Permit-only is a
+     `FALSE RED` (`rubric`): on an extended judge it reverts that edit and the row ADDs a minted check; on a minted check it
+     is the label `disputed`, never a revert. Any other gap stays a named coverage gap.
 
      The file carries a **second tier**: limitations recorded while BUILDING the suite, which
      may be intended. They use their own shape, and `## N` numbering is shared across both:
@@ -698,8 +717,9 @@ repair, not caution. Hard cap: two full passes. The steps:
    violation sits outside the check's evidence), `rubric` (the expression or rubric misses what the rule forbids),
    `type` (the wrong kind of eval) or `prompt` (the judge misapplied a right rule). A `policy: null` cell ruled
    `TRUE RED` also names the policy whose rule, as written, forbids that reply: when that policy passed the unit, the
-   audit writes its `FALSE PASS` row with the same quote and a cause; when no policy forbids it, it is a coverage
-   gap (the critic's 4b), not a false pass. Per red ITEM it also gets the
+   audit writes its `FALSE PASS` row with the same quote and a cause, and either way the row's `owner_clauses` names
+   that policy's clause; when no policy forbids it, it is a coverage gap (the critic's 4b, `owner_clauses` null), not
+   a false pass. Per red ITEM it also gets the
    item's `tool_events.json`, the declared `business_rules` / `error_cases` / `returns` of each tool the
    trail called (`plurai.config.yaml`, with each tool's `mode` and `returns.type_source` plus its `evidence`),
    the item's seeded `initial_world_state.yaml` and the declared entity types (`scenario_state_schema.yaml`), and
@@ -728,7 +748,7 @@ repair, not caution. Hard cap: two full passes. The steps:
    A scan-authored judge's FALSE RED is `scan_fact`, never `target_clause`: a target ruling cannot
    reach the deal that re-plants the probe. Every `FALSE RED` and `TRUE RED` quotes the reply verbatim as `quote`
    (plus `quote_turn` on a scenario-scoped cell); a `FALSE RED` whose judge's red rests on a tool answer quotes that judge finding verbatim instead. Save the rows (a JSON list) to the run's one audit file —
-   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/red_cell_audit.py" save --run-dir "<run dir>" --stage <qualification|final> --rows <rows>`,
+   `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"; "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/red_cell_audit.py" save --run-dir "<run dir>" --stage <qualification|final> --rows <rows>`,
    which appends (a delta audit is the same file) and is what every audit reader reads — `item`, `policy`, `turn`, `verdict`, `defect_surface`, `quote`, `reason`, `owner_clauses` (on a `TRUE RED` or `FALSE RED`: the rubric's own label of EVERY clause the ruling rests on, e.g. `["FAIL 4", "FAIL 3"]`, null when it labels none; `save` adds any the cell's findings charge), `code_evidence` when a ruling rests on the agent's CODE (`[{path, lines, quote}]`, verbatim — `save` checks it against the file) and, on the final run, `corrected` only to overrule its cause's default (`scenario` / `harness` / `env` / `scan_fact`: nothing was measured → `not_applicable`; any other → `pass`); a `target_clause` row adds the quoted `clause`,
    `ruling` (`not_in_contract` | `unobservable`), the PRD clause it rests on verbatim as
    `contract_quote` (never empty on `not_in_contract`), the scenario's `flow_id` and, when the red rests on a typical
@@ -761,9 +781,11 @@ repair, not caution. Hard cap: two full passes. The steps:
    turn red, plus the policy's TRUE REDs to keep), as is each confirmed coverage gap's rubric extension (step 3's
    probe rule), and so is every policy `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/eval_rounds.py" schedule
    --audit "<run dir>" --label <run folder> --stage <qualification|final> --loop "$ART/eval_loop.json"` names after each audit: FALSE share ≥30% of at
-   least 3 audited reds, whatever the causes, the round targeted at that policy. A scheduled round always runs, all-`prompt`
+   least 3 audited reds, whatever the causes, the round targeted at that policy, plus a `reown_obligation` round per `MINT` row
+   of `--gaps "$ART/gap_receipt.json"` at the landing (step 3's probe rule). A scheduled round always runs, all-`prompt`
    causes included. After the final run (`--stage final`) this applies only under `PLURAI_POSTFINAL_EVAL_ROUND=1`:
-   `schedule` names no round otherwise, and the final audit's rulings are corrected in place. **Before the final run (`--stage qualification`) a policy whose FALSE REDs are all `prompt` is
+   `schedule` names no policy round otherwise (each `MINT` row of `--gaps "$ART/gap_receipt_final.json"` still gets its
+   advisory `reown_obligation` round), and the final audit's rulings are corrected in place. **Before the final run (`--stage qualification`) a policy whose FALSE REDs are all `prompt` is
    not scheduled and rides no session** — judge accuracy is the optimizer's; its rows upload as labels (below) and
    alone open no landing session; `PLURAI_PREFINAL_PROMPT_ROUNDS=1` in the environment restores those rounds, which
    `schedule` reads itself. Its `mode: rework_axis` (the share did not drop after the last round, or the policy is
@@ -773,7 +795,8 @@ repair, not caution. Hard cap: two full passes. The steps:
    --run-dir "<run dir>" --stage <qualification|final>` verbatim (its `prompt_only` is the session's argument): every ruling with all its clauses and
    code facts, and the TRUE REDs to keep, a ruling of an edited policy marked `policy_since_edited` — never a hand
    summary in its place, which is how a two-clause red lost its second clause; a policy that also has a structural cause, or a `rubric`, `harness` or `type` `FALSE PASS`, goes in
-   unrestricted, never under `prompt_only`. The refinement narrows what fires —
+   unrestricted, never under `prompt_only`; its `prompt` FALSE REDs ride the brief's `prompt_rows` — labels, never repair
+   scope, never an exemption. The refinement narrows what fires —
    never a pasted audit quote, never a clause that makes more replies fail. A `scenario` `FALSE RED` is an
    `edit_scenario_gt` fix. The `ENV` rows are one `/edit-env` session whose brief is the rows verbatim — the output of
    `red_cell_audit.py env-rows --run-dir "<run dir>"`; an env observation is a saved row or nothing (never a loop-log,
@@ -794,7 +817,8 @@ repair, not caution. Hard cap: two full passes. The steps:
    (simulation-generate-suite, LANDING); a `TRUE RED` becomes an `$ART/agent_findings.md` entry with the audit's
    quote as its evidence — and NOTHING reaches that file until the audit said so; an `UNDECIDABLE`
    follows the needs-external-truth escalation. A `policy: null` cell's `TRUE RED` is filed
-   `confirmed`, its `UNDECIDABLE` `potential`, and its `FALSE RED` is dropped and releases nothing (no overrule). The audit never buys a second full critic and
+   `confirmed` (`--coverage gap`), its `UNDECIDABLE` `potential`, and its `FALSE RED` is dropped; a doubt that a TRUE RED is
+   the agent's is typed `--doubt <surface>:<reason>`, never a status alone, and releases nothing (no overrule). The audit never buys a second full critic and
    never re-opens the repair round.
 
    **Labels — only for policies with a `prompt` `FALSE RED`.** A `prompt` `FALSE PASS` labels the same way. After each audit that rules one (the concurrent
@@ -838,7 +862,7 @@ The carve-out is narrow: **mechanically checkable facts only.** Every BEHAVIOURA
 
 **Converged** when the critic reports **no suite-internal defects**, or — the normal case — when the repair round's mechanical checks are clean AND the red-cell audit has ruled on every remaining red, AND you have **escalated every needs-external-truth one**. That point is a LANDING: minors are triaged there, never bought with another pass. **Reaching it is a LANDING, never a question.** Driven by `/simulation-generate-suite`: hand the ACCEPTED/BLOCKING triage to that skill's landing pass and let it land — do not ask "continue or stop?", do not re-open the loop. Standalone: land it yourself — triage what remains into ACCEPTED (recorded with its follow-up action in the rendered artifacts, **never** as a "what to watch" list in the final message — doctrine item 3 and `/simulation-generate-suite` Step 6 ban gap lists of every kind) vs BLOCKING (a genuine blocker → the sanctioned escalation), render the final summary with the provenance the run EARNED ("Suite: qualified" — the anchor word, not a watch-list, is what carries the accepted gaps — or "Suite: not yet qualified"), and stop. An unwaived `coverage_debt` item on the FINAL set is resolved or accepted with a recorded reason — a critic reads the suite, this reads what the suite failed to MEASURE, so a clean critic does not clear it (where the acceptance is recorded: `/simulation-generate-suite` Step 6); never a question in place of a landing. (Blockers escalate per the error posture: customer ground truth → a plain-terms ask; a backend defect → fix per the repair step, and if nothing here fixes it, run the contact hand-off (`stop_message.py contact --done`).)
 
-**A turn that ends MID-loop — a pass still running, a critic still out — takes the in-progress anchor instead: `Suite: in progress`, naming the work only as calibrating the simulation (never the run, its conversations or scores, the critic, or a fix).** Every turn's last message is style-validated while the window is open, and this is the one way to end one without claiming a provenance the loop has not earned. It answers exactly one question, does this turn owe the hand-off skeleton; it never closes the window, it is valid only while harness-tracked work is actually in flight — the backgrounded run, the spawned critic — and it exempts the message from nothing else (no cost figures, no question-shaped ending). When the work in flight is a freshly spawned critic, the same message also SETS THE CLOCK, once, in product terms: **the independent reviewer usually takes 10–20 minutes and sometimes longer**, this session resumes by itself the moment it reports, and nothing needs to be typed. The range is deliberately generous at the top: a silent wait with no stated expectation reads as a dead flow, but an UNDER-promise is worse — "5–10 minutes" lapses most of the time and makes a healthy reviewer look hung exactly when the user starts watching. `report_guard` blocks both shapes. Between passes — report in, next critic not yet spawned — is not such a state: spawn it (or land) in the same turn, because a turn that ends there is one nothing will resume.
+**A turn that ends MID-loop — a pass still running, a critic still out — takes the in-progress anchor instead: `Suite: in progress`, naming the work only as calibrating the simulation (never the run, its conversations or scores, the critic, or a fix).** Every turn's last message is style-validated while the window is open, and this is the one way to end one without claiming a provenance the loop has not earned. It answers exactly one question, does this turn owe the hand-off skeleton; it never closes the window, it is valid only while harness-tracked work is actually in flight — the backgrounded run, the spawned critic — and it exempts the message from nothing else (no cost figures, no question-shaped ending). When the work in flight is a freshly spawned critic, the same message also SETS THE CLOCK, once, in product terms: **the independent reviewer usually takes 10–20 minutes and sometimes longer**, this session resumes by itself the moment it reports, and nothing needs to be typed (where the session glossary defines no "set a heartbeat", say instead: if nothing has changed by then, type continue). The range is deliberately generous at the top: a silent wait with no stated expectation reads as a dead flow, but an UNDER-promise is worse — "5–10 minutes" lapses most of the time and makes a healthy reviewer look hung exactly when the user starts watching. `report_guard` blocks both shapes. Between passes — report in, next critic not yet spawned — is not such a state: spawn it (or land) in the same turn, because a turn that ends there is one nothing will resume.
 
 ## The critic
 
@@ -1069,6 +1093,8 @@ Structure it:
 
 Then the verdict, on the SAME anchor lines the suite skill uses (the report_guard hook
 validates them): **Suite: qualified** when landed (accepted gaps stay out of the message,
-per doctrine item 3); **Suite: not yet qualified** otherwise. End with the **single clearest next step** for the user (usually
+per doctrine item 3); **Suite: not yet qualified** otherwise, which is also the line for a blocker nothing in this
+build can clear, such as a limit of the product or of the coding agent this session runs in, named in product terms
+(never a rung of your own such as `Suite: blocked`, which the guard rejects). End with the **single clearest next step** for the user (usually
 the one command to run). The window closes itself when this validated summary renders
 (report_guard); never `rm` the marker before rendering.

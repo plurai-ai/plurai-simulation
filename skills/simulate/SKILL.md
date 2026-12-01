@@ -289,11 +289,11 @@ Write the message to these rules the first time:
   or a harness that never does), wait inside the turn, in the foreground: `poll_job.sh` for a backend job and `run_wait.sh`
   for a run, re-run until it is done, and a reviewer subagent spawned in the foreground, never in the background.
 - **A mid-flow line with a wait.** When the turn ends on the mid-flow line with background work just started, add one
-  sentence: roughly how long this stage usually takes, in minutes, and that this session resumes by itself, with nothing for
-  the user to type. The estimate has to hold. A spawned reviewer usually takes 10-20 minutes, so never say "about 5": give a
-  range that tops out at 15 minutes or more, or say it can run longer. While the suite calibrates the simulation, say only
-  `Suite: in progress — calibrating the simulation, about 10-20 minutes; this session picks up again by itself.` and name no
-  calibration run, score, reviewer or fix.
+  sentence: roughly how long this stage usually takes, in minutes, and that this session resumes by itself (only if the
+  glossary has "set a heartbeat"; else `if nothing has changed by then, type continue`). A spawned reviewer usually
+  takes 10-20 minutes, so never say "about 5": give a range that tops out at 15 minutes or more, or say it can run longer.
+  While calibrating, say only `Suite: in progress — calibrating the simulation, about 10-20 minutes;` with that
+  ending, and name no calibration run, score, reviewer or fix.
 - **Exact lines.** The hand-off opens with one of the skill's anchor lines, verbatim, and while work still runs the mid-flow
   line is used verbatim. Never invent a variant: a claim of completion without an anchor is refused. Two lines are computed by
   a script and appear verbatim: the scan's run-integrity line (`bench_manifest.py integrity-line`) and the suite's rung line

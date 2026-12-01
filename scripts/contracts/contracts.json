@@ -50,8 +50,8 @@
         "floor_header": "X-Plurai-Min-Client",
         "header": "X-Plurai-Client",
         "minimum_versions": {
-          "plurai-simulation": "1.1.0-dev.0",
-          "plurai-simulation-sdk": "1.1.0-dev.0"
+          "plurai-simulation": "1.1.0",
+          "plurai-simulation-sdk": "1.1.0"
         },
         "refusal": {
           "error": "client_upgrade_required",

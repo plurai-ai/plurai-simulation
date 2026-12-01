@@ -118,7 +118,7 @@ except ImportError:  # a copy run outside the plugin decodes its children as the
 #: which SDK it runs, and a patch release keeps what the skills call. An older SDK lacks it, and another minor is a line
 #: nobody tested the skills against. A release is `X.Y.Z`; a pre-release (`X.Y.ZrcN`, `X.Y.Z.devN`) orders below it. A
 #: rehearsal build of the plugin pins one pre-release, which admits its own later builds and the release.
-PINNED_SDK_VERSION = '1.1.0'
+PINNED_SDK_VERSION = '1.1.1'
 
 #: The PyPI distribution that carries the `plurai` command line.
 SDK_DISTRIBUTION = 'plurai-simulation-sdk'

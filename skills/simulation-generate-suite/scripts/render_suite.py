@@ -15,7 +15,6 @@ Writes (all under --artifacts-dir):
                                suite diff CI renders from the backend's content, so neither file
                                is checked against the ids.
     charts/scenarios_coverage.svg
-    charts/scenarios_complexity.svg
     charts/environment.svg
     scenarios/<page>.md        (one per scenario; <page> is the id SANITISED to a single
                                 safe path segment — see page_name)
@@ -23,6 +22,11 @@ Writes (all under --artifacts-dir):
 
 Committed: nothing here is required in the repo. The ids that pin the suite are the committed
 id files; `suite.json`, the charts and the scenario pages stay gitignored.
+
+Shown per scenario: why it matters (the card's `why_it_matters`), the rules it stresses (`rules`, with the
+PRD quote the first one comes from) and the path it practices. The walk's `likelihood` and the requested `stars`
+are kept in suite.json (readers score and sort by them) and never shown: a requested level and a probability
+over weighted flows are settings, not measurements of the agent.
 
 Every section degrades gracefully: anything the spec omits (e.g. trace-derived
 value ranges / failure-mode rates, not available until the traces sync exists)
@@ -92,14 +96,6 @@ def _warn(message: str) -> None:
 
 def _trunc(s: str, n: int) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
-
-
-def _complexity_accent(bits: float, hi: float) -> str:
-    if bits >= max(6.0, hi * 0.85):
-        return PURPLE
-    if bits >= hi * 0.55:
-        return BLUE
-    return CYAN
 
 
 def _is_number(value) -> bool:
@@ -235,16 +231,6 @@ def _visible_cards(cards: list) -> list:
     return kept
 
 
-def _dots(n: int, accent: str) -> str:
-    return f'<tspan fill="{accent}">' + "●" * max(0, min(5, int(n))) + "</tspan>"
-
-
-def _rating(n) -> str:
-    """A 1–5 complexity rating shown with its denominator, e.g. '●●○○○ (2/5)'."""
-    n = max(0, min(5, int(n or 0)))
-    return "●" * n + "○" * (5 - n) + f" ({n}/5)"
-
-
 # ── SVG: coverage cards ───────────────────────────────────────────────────────
 def _with_unit(value, unit) -> str:
     """`29%` for a percent card (the default unit), `29 of 68` for a count card: a word unit is spaced off the number."""
@@ -284,38 +270,6 @@ def render_coverage_svg(cards: list[dict]) -> str:
             label += (f'<tspan x="{x + 28}" dy="15" font-size="11" fill="{MUTED}">'
                       f'verified {_with_unit(f"{verified:g}", c.get("unit"))} (+{_with_unit(f"{declared:g}", c.get("unit"))} declared)</tspan>')
         p.append(label + "</text>")
-    return _svg(w, h, "".join(p))
-
-
-# ── SVG: scenario complexity (ranked bars) ────────────────────────────────────
-def render_complexity_svg(scenarios: list[dict], subtitle: str) -> str:
-    rows = [s for s in scenarios if s.get("complexity") is not None]
-    rows.sort(key=lambda s: s["complexity"], reverse=True)
-    if not rows:
-        return _svg(860, 60, "")
-    hi = max(s["complexity"] for s in rows)
-    unit = next((s.get("complexity_unit") for s in rows if s.get("complexity_unit")), "")
-    top, rh, bx, bw = 56, 34, 320, 360
-    w, h = 860, top + len(rows) * rh + 12
-    p = [
-        f'<text x="26" y="30" font-size="13" font-weight="700" fill="{TEXT}" letter-spacing="0.04em">SCENARIO COMPLEXITY</text>',
-        f'<text x="200" y="30" font-size="11.5" fill="{MUTED}">{escape(subtitle)}</text>',
-    ]
-    for i, s in enumerate(rows):
-        y = top + i * rh
-        val = s["complexity"]
-        # `if hi > 0`, not `if hi`: a suite where every scenario walked a single flow has
-        # hi == 0.0 bits — a legitimate value that is FALSY, which silently rendered every
-        # bar at zero width and read as a broken chart rather than a flat one.
-        frac = val / hi if hi > 0 else 0
-        accent = s.get("accent") and ACCENTS.get(s["accent"]) or _complexity_accent(val, hi)
-        p.append(f'<text x="306" y="{y + 13}" text-anchor="end" font-size="11.5" fill="{LABEL}">{escape(_trunc(_title(s), 34))}</text>')
-        p.append(f'<rect x="{bx}" y="{y}" width="{bw}" height="16" rx="4" fill="{TRACK}"/>')
-        p.append(f'<rect x="{bx}" y="{y}" width="{max(6, bw * frac):.0f}" height="16" rx="4" fill="{accent}"/>')
-        vtxt = f'{val:g}'
-        p.append(f'<text x="{bx + bw + 10}" y="{y + 13}" font-size="11.5" font-weight="700" fill="{TEXT}" font-family="{MONO}">{escape(vtxt)}</text>')
-    if unit:
-        p.append(f'<text x="{bx + bw + 10}" y="{top - 26}" font-size="10.5" fill="{MUTED}">{escape(unit)}</text>')
     return _svg(w, h, "".join(p))
 
 
@@ -389,126 +343,6 @@ def render_environment_svg(env: dict) -> str:
     return _svg(w, int(y + 16), "".join(p), rx=14)
 
 
-# ── complexity: say what the numbers ACTUALLY are ─────────────────────────────
-# The suite spec carries complexity in ONE of two currencies and the report must not
-# conflate them: path surprisal in BITS (the normal case — derived from the walk_trace
-# through the flow graph), or the server's 1–5 `complexity_level` (the skill's documented
-# fallback when walk_trace ids don't map cleanly onto graph nodes, which drops
-# `complexity_unit`). Emitting the surprisal explainer over level numbers would misdescribe the
-# report's own figures.
-# The fallback is stated PER SCENARIO ("if walk_trace ids don't map cleanly, fall back to
-# complexity_level, drop complexity_unit"), so a suite MIXES currencies routinely. Returning
-# the FIRST unit found would claim bits for all of them and plot a level 3 beside 7.5
-# bits on one axis. So: group by unit, plot only the largest comparable cohort, and say the
-# split out loud.
-def complexity_cohorts(scenarios: list[dict]) -> dict[str, list[dict]]:
-    """Graded scenarios grouped by their complexity unit ('' = the 1–5 level fallback)."""
-    out: dict[str, list[dict]] = {}
-    for s in scenarios:
-        if s.get("complexity") is None:
-            continue
-        out.setdefault(s.get("complexity_unit") or "", []).append(s)
-    return out
-
-
-def _dominant(scenarios: list[dict]) -> tuple[str, list[dict]]:
-    cohorts = complexity_cohorts(scenarios)
-    if not cohorts:
-        return "", []
-    # Largest cohort wins; ties break on the unit name so the render stays deterministic.
-    unit = max(cohorts, key=lambda u: (len(cohorts[u]), u))
-    return unit, cohorts[unit]
-
-
-def complexity_unit(scenarios: list[dict]) -> str:
-    """The unit of the cohort this report PLOTS; '' means the 1–5 level fallback.
-
-    On a mixed suite this is the majority cohort's unit — never a label for the rest. Read
-    it together with ``complexity_mix_note``, which is what tells the reader about the split.
-    """
-    return _dominant(scenarios)[0]
-
-
-def plottable_scenarios(scenarios: list[dict]) -> list[dict]:
-    """The comparable subset: the graded scenarios sharing the dominant unit. Plotting the
-    others on the same axis would put a 1–5 level next to a bits figure."""
-    return _dominant(scenarios)[1]
-
-
-def _unit_words(unit: str, n: int) -> str:
-    return f"{n} in {unit}" if unit else f"{n} as bare 1–5 levels"
-
-
-def complexity_mix_note(scenarios: list[dict]) -> str:
-    """One honest sentence when the suite carries more than one complexity currency."""
-    cohorts = complexity_cohorts(scenarios)
-    if len(cohorts) < 2:
-        return ""
-    unit, plotted = _dominant(scenarios)
-    others = ", ".join(_unit_words(u, len(rows)) for u, rows in sorted(cohorts.items()) if u != unit)
-    label = unit if unit else "bare 1–5 level"
-    return (
-        f"_**These scenarios are scored in more than one currency** — {_unit_words(unit, len(plotted))}, "
-        f"{others}. The two are NOT comparable, so the chart above plots only the {label} group; "
-        f"the rest appear in the table below but are not plotted. (The generator falls back to a "
-        f"bare 1–5 level for any scenario whose walk trace doesn't map onto the flow graph.)_"
-    )
-
-
-def _levels_in_range(scenarios: list[dict]) -> bool:
-    """Are the unit-less values actually in the generator's 1–5 range?"""
-    return all(1 <= s["complexity"] <= 5 for s in scenarios if s.get("complexity") is not None)
-
-
-_SURPRISAL_BLURB = (
-    "_**Complexity = path surprisal**: −log₂ of the route's probability — where the route "
-    "starts, times each step it takes — measured in bits, so rarer routes through the agent "
-    "score higher. The dot rating beside each scenario is a SEPARATE axis: the 1–5 difficulty "
-    "the suite asked that scenario to be. They need not agree — a hard scenario can walk a "
-    "common route, and a rare route can be an easy one._"
-)
-_LEVEL_BLURB = (
-    "_**Complexity = the generator's 1–5 complexity level** for each scenario. Path surprisal "
-    "(−log₂ of the path probability, in bits) was not derivable for this suite — the scenarios' "
-    "walk traces don't map cleanly onto the flow graph — so these are difficulty levels, not bits, "
-    "and they are comparable to each other but not to a bits-scored suite._"
-)
-_SURPRISAL_SUBTITLE = "path surprisal — rarer paths score higher"
-_LEVEL_SUBTITLE = "generator complexity level (1–5) — higher is harder"
-
-
-_UNKNOWN_UNIT_BLURB = (
-    "_**Complexity** carries no unit in this suite and the values fall outside the "
-    "generator's 1–5 level range, so this report does not name what they measure: they are "
-    "comparable to each other and to nothing else._"
-)
-_UNKNOWN_UNIT_SUBTITLE = "unlabeled complexity — comparable within this suite only"
-
-
-def complexity_blurb(unit: str, scenarios: list[dict] | None = None) -> str:
-    if unit == "bits":
-        return _SURPRISAL_BLURB
-    if unit:
-        return f"_**Complexity** is reported in {unit} — higher is harder._"
-    # No unit means the documented 1–5 fallback — but only if the numbers ARE 1–5. Claiming
-    # the level scale over a 7.5 would misdescribe the figures exactly like the bits case.
-    if scenarios is not None and not _levels_in_range(scenarios):
-        return _UNKNOWN_UNIT_BLURB
-    return _LEVEL_BLURB
-
-
-def complexity_subtitle(unit: str, scenarios: list[dict] | None = None) -> str:
-    """Default chart subtitle. MUST track the unit: a level-based suite that inherited the
-    surprisal default claimed bits on the chart while the page said otherwise."""
-    if unit == "bits":
-        return _SURPRISAL_SUBTITLE
-    if unit:
-        return f"{unit} — higher is harder"
-    if scenarios is not None and not _levels_in_range(scenarios):
-        return _UNKNOWN_UNIT_SUBTITLE
-    return _LEVEL_SUBTITLE
-
-
 # ── per-scenario page names ───────────────────────────────────────────────────
 # Scenario ids are LLM-derived from backend scenario names and reach this script through a
 # hand-assembled suite.json — they are untrusted input, and they were being interpolated
@@ -545,16 +379,33 @@ def scenario_pages(spec: dict) -> list[tuple[dict, str]]:
 
 
 # ── markdown ──────────────────────────────────────────────────────────────────
-def _bits_label(s: dict) -> str:
-    if s.get("complexity") is None:
-        return ""
-    u = s.get("complexity_unit", "")
-    return f'{s["complexity"]:g}{(" " + u) if u else ""}'
-
-
 def _title(s: dict) -> str:
     """A scenario with no title is a partial assembly, not a reason to crash the report."""
     return str(s.get("title") or s.get("id") or "(untitled scenario)")
+
+
+def _why(s: dict) -> str:
+    """The card's `why_it_matters` question, or ''."""
+    card = s.get("card") if isinstance(s.get("card"), dict) else {}
+    why = card.get("why_it_matters")
+    return " ".join(why.split()) if isinstance(why, str) else ""
+
+
+def _rules(s: dict) -> list[dict]:
+    """The rules the scenario stresses (`build_suite_json.stressed_rules`): each with a non-empty `rule`."""
+    rows = s.get("rules") if isinstance(s.get("rules"), list) else []
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("rule"), str) and r["rule"].strip()]
+
+
+def _comes_from(rule: dict) -> tuple[str, str] | None:
+    """`(quote, where)` for a rule's provenance: a PRD source reads as `simulation_prd.md § <section>`."""
+    prov = rule.get("provenance") if isinstance(rule.get("provenance"), dict) else {}
+    quote, source = prov.get("quote"), prov.get("source")
+    if not isinstance(quote, str) or not quote.strip() or not isinstance(source, str) or not source.strip():
+        return None
+    section = re.sub(r"^PRD\s*§?\s*", "", source.strip(), flags=re.I)
+    where = f"`simulation_prd.md` § {section}" if section != source.strip() else source.strip()
+    return " ".join(quote.split()), where
 
 
 #: `final_bundle.py stage`'s hold-back reasons, as the sentence the report reads them by.
@@ -649,20 +500,12 @@ def render_scenarios_md(spec: dict) -> str:
         caption = coverage.get("caption")
         if isinstance(caption, str) and caption.strip():
             L += [f"_{caption.strip()}_", ""]
-    if any(s.get("complexity") is not None for s in scen):
-        plotted = plottable_scenarios(scen)
-        L += ["## Complexity", "", complexity_blurb(complexity_unit(scen), plotted), ""]
-        mix = complexity_mix_note(scen)
-        if mix:
-            L += [mix, ""]
-        L += ["![Scenario complexity](charts/scenarios_complexity.svg)", ""]
-    L += ["## Scenarios", "", "| Scenario | Path likelihood | Complexity | Persona |", "|---|---|---|---|"]
+    L += ["## Scenarios", "", "| Why it matters | Scenario | Rules it stresses | Persona |", "|---|---|---|---|"]
     for s, page in scenario_pages(spec):
-        like = f'{s["likelihood"]:g}%' if s.get("likelihood") is not None else "—"
-        rating = _rating(s["stars"]) if s.get("stars") else "—"
+        rules = ", ".join(_cell(r["rule"]) for r in _rules(s)) or "—"
         pcell = _persona_text(s.get("persona"), limit=120)
         # Link to the REAL page: a sanitised id means the filename no longer echoes it.
-        L.append(f'| [{_title(s)}](scenarios/{page}.md) | {like} | {rating} | {pcell} |')
+        L.append(f'| {_cell(_why(s)) or "—"} | [{_title(s)}](scenarios/{page}.md) | {rules} | {pcell} |')
     L.append("")
     # Regressions the final batch asked for and the set did not ship. The backend does not fail a
     # walk over a folder it cannot author against the current environment, so without this section
@@ -790,7 +633,7 @@ def render_knowledge_md(spec: dict) -> list[str]:
     reach = block.get("knowledge_reach") if isinstance(block.get("knowledge_reach"), dict) else {}
     if not isinstance(reach.get("by_document"), dict):
         _warn("render_suite: knowledge.knowledge_reach carries no `by_document` — the Scenarios and Evals columns render "
-              "'—'. Copy detail.dataset_metadata.knowledge_reach off get_artifact_meta(<scenario_set_id>) verbatim.")
+              "'—'. Copy detail.dataset_metadata.knowledge_reach off get_artifact_meta(id=<scenario_set_id>) verbatim.")
     evals = {str(e.get("id")) for e in spec.get("evals") or []}
     graders = [str(g) for g in block.get("graders") or []]
     unknown = [g for g in graders if evals and g not in evals]
@@ -1067,11 +910,9 @@ def render_scenario_detail_md(s: dict) -> str:
     # The ORIGINAL id, verbatim — the page FILENAME may be a sanitised slug, but what the
     # reader (and the backend) keys on is the id the suite actually carries.
     head = f'`{s.get("id", "—")}`  ·  source: **{s.get("source", "spec")}**'
-    if s.get("stars"):
-        head += f'  ·  complexity: {_rating(s["stars"])}'
-    elif s.get("complexity") is not None:
-        head += f'  ·  complexity: {_bits_label(s)}'
     L = [f'# Scenario — {_title(s)}', "", head, ""]
+    if _why(s):
+        L += ["## Why it matters", "", _why(s), ""]
     if s.get("summary"):
         L += ["## What happens", "", s["summary"], ""]
     path = s.get("path") or []
@@ -1080,30 +921,14 @@ def render_scenario_detail_md(s: dict) -> str:
         L.append(" → ".join([path[0]["from"]] + [e["to"] for e in path]))
         L.append("")
         for i, e in enumerate(path, 1):
-            pp = f'  ·  p = {e["p"]:g}' if e.get("p") is not None else ""
-            L.append(f'{i}. {e["from"]} → {e["to"]}{pp}')
+            L.append(f'{i}. {e["from"]} → {e["to"]}')
         L.append("")
-        if all(e.get("p") is not None for e in path):
-            prod = 1.0
-            for e in path:
-                prod *= e["p"]
-            factors = " × ".join(f"{e['p']:g}" for e in path)
-            # Two different denominators, so they must not be printed as one equation: the
-            # per-edge p's are re-derived from the flow graph over ALL of a node's neighbours,
-            # while the recorded probability is over the candidate set the walker actually
-            # offered (unvisited, and knowledge flows excluded on a functional walk). Showing
-            # `−log₂(product) = <recorded> bits` asserted an identity whose halves disagree on
-            # any multi-hop walk. The recorded value wins; the factors stay as a route breakdown.
-            recorded = s["likelihood"] / 100 if s.get("likelihood") is not None else None
-            if recorded is not None:
-                line = f"**Path probability** = **{recorded:.4g}** (per-edge, as weighted: {factors})"
-            else:
-                line = f"**Path probability** = {factors} = **{prod:.4g}**"
-            if s.get("complexity_unit") == "bits":
-                basis = recorded if recorded is not None else prod
-                line += f"  →  surprisal = −log₂({basis:.4g}) = **{s['complexity']:g} bits**"
-            L.append(line)
-            L.append("")
+    rules = _rules(s)
+    if rules:
+        L += ["## Rules it stresses", ""] + [f'- {r["rule"]}' for r in rules] + [""]
+        found = _comes_from(rules[0])
+        if found:
+            L += ["## Comes from", "", f"> {found[0]}", "", f"— {found[1]}", ""]
     per = s.get("persona")
     if per:
         L += ["## Persona", "", _persona_text(per), ""]
@@ -1236,7 +1061,7 @@ def _normalize_spec(spec: dict) -> None:
 _WALK_FIELDS = ("likelihood", "complexity", "complexity_unit")
 
 #: Where the numbers actually live, named in both messages so the fix needs no lookup.
-_WALK_SURFACE = "get_artifact_meta(<scenario_set_id>) -> detail.scenarios[]; job_status / GET /jobs/{id} does NOT carry it"
+_WALK_SURFACE = "get_artifact_meta(id=<scenario_set_id>) -> detail.scenarios[]; job_status / GET /jobs/{id} does NOT carry it"
 
 
 def _warn_unpopulated(present: list[dict]) -> None:
@@ -1255,8 +1080,8 @@ def _warn_unpopulated(present: list[dict]) -> None:
     blank = sum(1 for raw in present if raw.get("likelihood") is None and raw.get("complexity") is None)
     if blank:
         _warn(
-            f"render_suite: {blank} of {total} scenario(s) carry neither 'likelihood' nor 'complexity' — those "
-            f"cells render as '—'. Read path_probability / surprisal_bits / complexity_level off {_WALK_SURFACE}."
+            f"render_suite: {blank} of {total} scenario(s) carry neither 'likelihood' nor 'complexity' — the "
+            f"walk numbers the standings read are missing. Read path_probability / surprisal_bits / complexity_level off {_WALK_SURFACE}."
         )
     inconsistent = sum(1 for raw in present if raw.get("complexity_unit") == "bits" and raw.get("likelihood") is None)
     if inconsistent:
@@ -1272,6 +1097,7 @@ def _warn_unpopulated(present: list[dict]) -> None:
 # a smaller or changed suite over an older one would leave the superseded pages and charts in
 # place, and the report would then link scenarios that are not in the suite (and keep a
 # charts/environment.svg from a spec that has no environment section).
+# `scenarios_complexity.svg` is not drawn; it stays named so a render over an earlier report folder prunes it.
 CHART_NAMES = ("scenarios_coverage.svg", "scenarios_complexity.svg", "environment.svg")
 # Every per-scenario page this script writes starts with this. Checking for it before an unlink
 # is what keeps the sweep from touching a human's own note dropped into scenarios/.
@@ -1399,11 +1225,6 @@ def main(argv: list[str] | None = None) -> int:
     cov = (spec.get("coverage") or {}).get("cards")
     if cov:
         (charts / "scenarios_coverage.svg").write_text(render_coverage_svg(cov), encoding="utf-8"); written.append("charts/scenarios_coverage.svg")
-    plotted = plottable_scenarios(spec["scenarios"])
-    if plotted:
-        subtitle = spec.get("complexity_subtitle") or complexity_subtitle(complexity_unit(spec["scenarios"]), plotted)
-        (charts / "scenarios_complexity.svg").write_text(render_complexity_svg(plotted, subtitle), encoding="utf-8")
-        written.append("charts/scenarios_complexity.svg")
     if (spec.get("environment") or {}).get("schema") or (spec.get("environment") or {}).get("bounds") or (spec.get("environment") or {}).get("noise"):
         (charts / "environment.svg").write_text(render_environment_svg(spec["environment"]), encoding="utf-8"); written.append("charts/environment.svg")
 

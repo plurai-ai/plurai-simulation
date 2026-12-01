@@ -76,6 +76,11 @@ def _language_evidence():
     return _sibling('language_evidence.py', '_scenario_variables_language_evidence')
 
 
+def _command_heads():
+    """The sibling `command_heads.py`."""
+    return _sibling('command_heads.py', '_scenario_variables_command_heads')
+
+
 # --- Schema description (mirrors the backend's ScenarioVariables Pydantic model) ---
 
 
@@ -378,7 +383,7 @@ def advisories(path: Path) -> list[str]:
             *plot_shaped_archetypes(raw), *undeclared_language_archetypes(raw, covered_by=prose), *floor_field_findings(raw),
             *(message for _index, message in prose), *unknown_family_labels(raw, path.parent / 'simulation_prd.md'),
             *outcome_code_coverage(raw, path.parent / 'simulation_prd.md'), *undeclared_language_mix(raw, path.parent),
-            *undeclared_control_messages(raw, path.parent), *harness_world_unseeded(path.parent),
+            *undeclared_control_messages(raw, path.parent), *undeclared_command_heads(raw, path.parent), *harness_world_unseeded(path.parent),
             *carried_complications_dropped(raw, path.parent),
             # LAST: a caller that tails the output (`| tail -6`) still sees it.
             *missing_floor_entries(raw, path.parent)]
@@ -466,6 +471,18 @@ def undeclared_control_messages(raw: dict, workdir: Path) -> list[str]:
                 'declare it, or the simulated user paraphrases it and that branch is never reached.'
             )
     return out
+
+
+def undeclared_command_heads(raw: dict, workdir: Path) -> list[str]:
+    """Name each slash-command head a skill-shaped agent's config and skill frontmatter declare (`command_heads.py`) that
+    `command_heads` omits or gives another hint. Silent for any other agent."""
+    declared = raw.get('command_heads')
+    declared = declared if isinstance(declared, dict) else {}
+    return [
+        f'`command_heads` {"omits" if head not in declared else "gives another hint for"} `{head}` (its skill declares '
+        f'`argument-hint: {hint}`): write it as `command_heads.py` prints it, or the simulated user re-words that command line.'
+        for head, hint in sorted(_command_heads().command_heads(workdir).items()) if declared.get(head) != hint
+    ]
 
 
 def undeclared_language_mix(raw: dict, workdir: Path) -> list[str]:

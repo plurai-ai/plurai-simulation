@@ -26,7 +26,8 @@ TWO sweeps, because there are two ways a window outlives its flow:
    really did sit armed for days lived in an AGENT directory, and this sweep deliberately
    does not touch those: their contents are the customer's, not ours.
 
-Fail-open, silent, exit 0 always — the same posture as the guards it cleans up after.
+Fail-open, exit 0 always — the same posture as the guards it cleans up after. Its one output is the line that says a
+flow left standing stopped and how to pick it up (``_open_flow``).
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from _harness.reinject import DETAIL as _LAST_BLOCK_DETAIL
 from _harness.reinject import RECORD as _LAST_BLOCK_REASON
 from _workdir import HOOKS_DEGRADED_MARKER, HOOKS_READY_MARKER
 
@@ -43,11 +45,16 @@ if TYPE_CHECKING:
 
 _MARKERS = (
     ".plurai_flow_active",
+    # Who armed the window and where (hooks/_open_flow.py OWNER), and that a later session told the user about it.
+    ".flow_owner",
+    ".flow_announced",
     ".ask_sanctioned",
     ".ask_pending",
     ".ask_deny_streak",
     ".ask_breaker_spent",
     ".report_guard_strikes",
+    # The unkept-promise correction report_guard waits on (PROMISE_CORRECTED).
+    ".promise_corrected",
     ".flow_pending",
     ".flow_lease",
     ".flow_dropped",
@@ -76,8 +83,9 @@ _MARKERS = (
     HOOKS_READY_MARKER,
     # Step 0's record that the session ran in limited mode (hooks/_readiness.py), swept with the marker it stands in for.
     HOOKS_DEGRADED_MARKER,
-    # The Stop block reason a harness may hand back as a prompt (_harness/reinject.py).
+    # The Stop block reason a harness may hand back as a prompt, and the full reason behind a note (_harness/reinject.py).
     _LAST_BLOCK_REASON,
+    _LAST_BLOCK_DETAIL,
     # A /simulate run's plan (hooks/simulate_continue.py) and the overview page's URL waiting for the
     # scan to adopt it (scripts/publish_report.py). Session-scoped flow state like the window: kept
     # with it on a resume (_FLOW_OWNED), swept otherwise — unlisted, they kept the directory non-empty.
@@ -129,18 +137,19 @@ _TTL_SECONDS = 14 * 24 * 3600
 # `/clear` sweeps them here. A headless driver does not depend on this copy: it reads its own record directory
 # (`_run_driver.DRIVER_RECORD_ENV`), which no sweep touches. The live page and its sidecar stay for the same run: a resume
 # opens no new tab, and the one open keeps polling them.
-_FLOW_OWNED = (".plurai_flow_active", ".command_run_id", ".run_driver", ".run_driver_findings.jsonl", ".plurai_simulate.json", ".plurai_simulate_seen", ".report_url_pending", ".report_opened.json", ".simulate_state_pending.json", "flow_progress.json", "report.html", "report.data.js")
+_FLOW_OWNED = (".plurai_flow_active", ".flow_owner", ".command_run_id", ".run_driver", ".run_driver_findings.jsonl", ".plurai_simulate.json", ".plurai_simulate_seen", ".report_url_pending", ".report_opened.json", ".simulate_state_pending.json", "flow_progress.json", "report.html", "report.data.js")
 
 # What a finished run leaves behind: the page the customer has had open since the run's start. A refresh after the session
 # ends must still find it, and the TTL prune collects it with the directory.
 _FINISHED_RUN_PAGE = ("report.html", "report.data.js")
 
 # A kept window outlives its process, and the session-only heartbeat cron does not. This marker
-# records that debt for the next arm of the resumed flow (scripts/flow-window.sh), which is the
-# only reader: the sentinel swept above cannot say it, since a live window whose cron is not yet
-# observed has no sentinel either. Written after the sweep, never preserved through it, and only
+# records that debt for the next arm of the resumed flow (scripts/flow-window.sh), which asks for a
+# new heartbeat and removes it, and until then `report_guard` reads it as a session with no
+# dropped-turn rescue. The sentinel swept above cannot say it, since a live window whose cron is not
+# yet observed has no sentinel either. Written after the sweep, never preserved through it, and only
 # on a harness that has a heartbeat at all (`registry.has_heartbeat`).
-_HEARTBEAT_LAPSED = ".flow_heartbeat_lapsed"
+HEARTBEAT_LAPSED = ".flow_heartbeat_lapsed"
 
 
 def _prune_abandoned(root: Path, keep: Path | None) -> None:
@@ -184,20 +193,24 @@ def handle(event: Event) -> Decision:
     from _harness import model
 
     try:
-        _sweep(event)
+        return _sweep(event)
     except Exception:  # noqa: BLE001 - cleanup must never fail a session end
-        pass
-    return model.none()
+        return model.none()
 
 
-def _sweep(event: Event) -> None:
+def _sweep(event: Event) -> Decision:
+    """Sweep, and answer with the line for the window this session leaves standing (none when the flow ended)."""
+    from _harness import model
+    from _open_flow import stopped_notice, window_marker
     from _workdir import FLOW_ROOT, flow_dir, marker_dirs, page_may_wait
     from registry import has_heartbeat
 
     payload = {"session_id": event.session_id}
     session_dir = flow_dir(payload)
-    window_open = session_dir is not None and (session_dir / ".plurai_flow_active").exists()
+    marker = window_marker(session_dir)
+    window_open = marker is not None
     standing = window_open and event.raw.get("reason") != "clear"
+    notice = stopped_notice(session_dir, event.harness, resumed=False, marker=marker) if standing else model.none()
     keep = _FLOW_OWNED if standing else () if window_open else _FINISHED_RUN_PAGE
     bases = marker_dirs(payload)
     if session_dir is not None and session_dir.is_dir() and page_may_wait(bases):
@@ -225,7 +238,7 @@ def _sweep(event: Event) -> None:
                 pass
     if standing and session_dir is not None and has_heartbeat(event.harness):
         try:
-            (session_dir / _HEARTBEAT_LAPSED).write_text("", encoding="utf-8")
+            (session_dir / HEARTBEAT_LAPSED).write_text("", encoding="utf-8")
         except OSError:
             pass
     # The session's own directory, once empty of markers: remove it too, so the TTL sweep below has
@@ -236,3 +249,4 @@ def _sweep(event: Event) -> None:
         except OSError:
             pass  # non-empty (something else wrote here) or already gone
     _prune_abandoned(FLOW_ROOT, session_dir)
+    return notice

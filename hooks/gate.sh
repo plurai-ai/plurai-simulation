@@ -15,7 +15,8 @@
 #     the working directory, its envs/<name>/ children, and, at a git root, plurai_sim directories up to
 #     three levels down);
 #   - `prompt`: the user's prompt starts a plugin command (`/name`, `/plurai-simulation:name`, `$name`,
-#     or Copilot's expansion of a skill the user invoked), or is the dropped-turn heartbeat's prompt;
+#     or Copilot's expansion of a skill the user invoked), or is the dropped-turn heartbeat's prompt, or the
+#     session's flow directory holds a Stop reason waiting for the prompt that re-injects its note;
 #   - `skill`: the tool call invokes a skill of this plugin;
 #   - `token`: the tool call's input names CLAUDE_PLUGIN_ROOT, which only text from the plugin's skills
 #     carries (the hook that fills the variable in must run for a skill that opened no scope).
@@ -175,7 +176,12 @@ json_short session_id || json_short sessionId && session=$REPLY
 
 case $session in
   */* | . | ..) ;;
-  *) open_scope "$HOME/.plurai/flow/$session" && run "$@" ;;
+  *)
+    open_scope "$HOME/.plurai/flow/$session" && run "$@"
+    # A Stop block shown as a note keeps its full reason here until the prompt that brings the note back takes it
+    # (hooks/_harness/reinject.py DETAIL); the hand-off that closed the scope may come before that prompt.
+    [ "$entry" = prompt ] && [ -f "$HOME/.plurai/flow/$session/.last_block_detail" ] && run "$@"
+    ;;
 esac
 
 open_workdir_near "$PWD" && run "$@"

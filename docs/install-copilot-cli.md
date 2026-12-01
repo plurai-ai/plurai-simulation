@@ -15,7 +15,8 @@ headless runs, privacy) is on [install-shared.md](install-shared.md), and this p
 
 - macOS, Linux or Windows ([install-windows.md](install-windows.md)), with `python3` on the PATH. Every hook runs as `python3 …`.
 - GitHub Copilot CLI. Measured on 1.0.91; the recorded transcripts also cover 1.0.92, and the skill
-  loading check below was run on 1.0.93.
+  loading check below was run on 1.0.93. On 1.0.115 and newer a `copilot -p` run needs a trusted folder
+  ([Headless runs](#headless-runs)).
 - A Plurai backend token, exported as `PLURAI_TOKEN` or saved once with `scripts/plurai_login.py` ([the backend token](install-shared.md#the-backend-token)).
 
 Supported versions are listed here; a newer CLI is unverified until this list changes. Copilot updates itself unless `COPILOT_AUTO_UPDATE=false`.
@@ -146,7 +147,7 @@ are in [Headless runs](install-shared.md#headless-runs).
 
   ```bash
   mkdir -p "$HOME/.plurai"
-  PLURAI_SIM_NONINTERACTIVE=1 copilot -p "/plurai-simulation:simulation-run" --autopilot --allow-all-tools \
+  PLURAI_SIM_NONINTERACTIVE=1 copilot -p "/plurai-simulation:simulation-run" --autopilot --allow-all-tools --trust-folder \
     --add-dir "<the plugin's folder>" --add-dir "$HOME/.plurai"
   ```
 
@@ -166,6 +167,16 @@ are in [Headless runs](install-shared.md#headless-runs).
     That it needs its own `--add-dir` is inferred from those reads, not measured.
 
   `--allow-all-paths` allows every path instead of the two folders.
+- **Trust the folder, or the hooks do not load.** Copilot CLI 1.0.115 and newer loads a plugin's hooks in a
+  `-p` run only when the folder it starts in is trusted. A `-p` run shows no trust prompt and prints nothing
+  when it skips the hooks, so Step 0 refuses the flow: "the SessionStart hook did not run in this GitHub Copilot
+  CLI session". `--trust-folder` in the launch line trusts the folder for that one run and saves nothing. The
+  other way is to trust it once for good: start `copilot` in the folder and answer "Yes, and remember this folder
+  for future sessions", which adds it to `trustedFolders` in `config.json` in the Copilot home; a plain "Yes"
+  holds for that session only. Measured with the plugin installed and a stand-in model: 1.0.114 ran the
+  session hooks in an untrusted folder; 1.0.115 ran none there, and ran them with the flag, with the folder in
+  `trustedFolders`, and with `COPILOT_ALLOW_ALL=true`. The flag exists from 1.0.100. An older Copilot CLI stops on
+  it with "Invalid command format" and loads the hooks without it: leave it out there.
 - **Autopilot nudges past a typed stop.** A gate with no default (the anonymization posture, for one) ends the
   flow on a typed finding. Under `--autopilot`, Copilot answers a final message that is not a `task_complete`
   call with "keep working", so the plugin tells the model to end such a stop through `task_complete`. Declare

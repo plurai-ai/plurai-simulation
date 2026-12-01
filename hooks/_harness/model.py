@@ -36,8 +36,8 @@ class Event:
     Stop block in the same turn, on a harness that says so (Codex).
 
     ``turn_ending_ask``, ``command_from_prompt``, ``queues_tool_pre``, ``reports_background_shell``,
-    ``polls_shell_with_stdin``, ``wakes_on_background``, ``wakes_when_headless`` and ``starts_in_session_dir`` are what the
-    harness can do, constant per harness and defined in ``registry.CAPABILITIES``. Hook logic asks them
+    ``polls_shell_with_stdin``, ``wakes_on_background``, ``wakes_when_headless``, ``starts_in_session_dir`` and
+    ``notice_on_prompt`` are what the harness can do, constant per harness and defined in ``registry.CAPABILITIES``. Hook logic asks them
     and never the harness's name. ``blocking_ask`` is the one per-call flag: this call is the ask tool
     that waits for an answer the user may never give. An event nobody decoded has Claude Code's value
     for every one of them.
@@ -73,6 +73,7 @@ class Event:
     wakes_on_background: bool = True
     wakes_when_headless: bool = False
     starts_in_session_dir: bool = True
+    notice_on_prompt: bool = False
     background_shell: str | None = None
     finished_shell: str | None = None
     answered_source: bool | Callable[[], bool] = field(default=False, repr=False, compare=False)

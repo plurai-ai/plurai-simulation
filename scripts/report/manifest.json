@@ -1,12 +1,12 @@
 {
-  "version": "0.56.12",
+  "version": "0.57.0",
   "plugin": "0.55",
   "sha256": {
-    "index.html": "e7a34d7ea0511259095bdf95f09a14dae49651fb2e8e31da1d490ae09853cc2b",
-    "fill_report.py": "5b2d7cc39727f675a7bdcdeec55a783ccd7b51c1cd4ea2bb1daeb7ee18ab52ad",
-    "schema.json": "e4f3460689aa632688219139dd48e6be4a558081a427bb1774953ba29310fabc"
+    "index.html": "676d5093921405044c2f0091850402fbbe9d32045af5dcb822932157bf1fb014",
+    "fill_report.py": "039e3ebbcbef7d08ebf04685b0389dd3a4ea1e659c292321c050a8beabb17d95",
+    "schema.json": "2c965f082d6d42fcecd4d2b06d2aa30a93350e2dd99c265bc9301a2056c53265"
   },
-  "schema_hash": "e4f3460689aa632688219139dd48e6be4a558081a427bb1774953ba29310fabc",
+  "schema_hash": "2c965f082d6d42fcecd4d2b06d2aa30a93350e2dd99c265bc9301a2056c53265",
   "anchors": [
     "scan",
     "traces",

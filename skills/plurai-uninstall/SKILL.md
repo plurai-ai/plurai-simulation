@@ -11,7 +11,7 @@ allowed-tools: Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/plurai_uninstall.py":
 
 Removes the files the plugin's flows created, in the project and in the user's home folder. It does not remove the
 plugin: the last step gives the command for that. Everything it can remove is listed in
-`docs/what-the-plugin-writes.md`.
+`${CLAUDE_PLUGIN_ROOT}/docs/what-the-plugin-writes.md`.
 
 ## Steps
 

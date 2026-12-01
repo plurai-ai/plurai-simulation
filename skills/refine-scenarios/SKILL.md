@@ -526,7 +526,7 @@ Resolve knowledge bases from the canonical manifest: the active env manifest
 (per-tenant) ids. **Forward the manifest's `tool` verbatim** when the entry has one (omit
 the key when it has none) — drop only the bookkeeping `kb_id`. Omit (or pass
 `None`) when there's no corpus. **Derive each `label` from the corpus's own metadata
-(`get_artifact_meta(<corpus_id>)`: its `task_description`, scope and counts), never from the
+(`get_artifact_meta(id=<corpus_id>)`: its `task_description`, scope and counts), never from the
 manifest copy unchecked** — the planner reads the label as a description of what it is walking,
 and one that overstates the corpus steers the walk off the material that exists. The full rule is
 in `/generate-scenarios` where the same list is assembled.

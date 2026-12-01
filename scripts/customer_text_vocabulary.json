@@ -49,7 +49,7 @@
                              "(?:^|/)scenarios/[^/]+/(?:persona\\.yaml|first_talk\\.txt|agent_context\\.yaml|initial_world_state\\.yaml)$",
                              "(?:^|/)final_world_state\\.json$", "(?:^|/)verdicts\\.json$"],
                     "skip_fields": {
-                      "(?:^|/)suite\\.json$": ["persona"],
+                      "(?:^|/)suite\\.json$": ["persona", "provenance"],
                       "(?:^|/)scenario\\.yaml$": ["user_goal", "premise_beats"],
                       "(?:^|/)issue_turn\\.json$": ["user_message", "agent_reply"],
                       "(?:^|/)run\\.json$": ["quote"],

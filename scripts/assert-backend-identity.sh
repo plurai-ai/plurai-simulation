@@ -224,10 +224,10 @@ TENANT, STORAGE, DEPLOYMENT, HOST = ("organization_id", "workspace_id"), ("stora
 START = "started_at"
 REMEDY = {
     "tenant": "the MCP server and this shell answer for different organizations or workspaces. Point both at one "
-              "backend: align PLURAI_URL in this shell with the one Claude Code was launched with; if the MCP side is the "
-              "wrong one, restart Claude Code with the intended PLURAI_URL.",
+              "backend: align PLURAI_URL in this shell with the one this session was launched with; if the MCP side is the "
+              "wrong one, restart the session with the intended PLURAI_URL.",
     "storage": "the two sides read and write different artifact stores, so ids minted through MCP 404 here. Point "
-               "both at one backend: align PLURAI_URL in this shell with the one Claude Code was launched with.",
+               "both at one backend: align PLURAI_URL in this shell with the one this session was launched with.",
     "deployment": "the same tenant and store served by another build, source or host (a rolling deploy, replicas "
                   "on different builds, or a second box nothing tells apart). Re-run this check once a rollout "
                   "settles; or confirm the ids this flow uses resolve through this shell and overrule per "
@@ -380,7 +380,7 @@ _abi_settle() {
 # to drift.
 _abi_split_remedy() {
   echo "  Everything generated through MCP lives on the FIRST; this command would run against the SECOND and get clean 404s that look like expired ids." >&2
-  echo "  Fix: align PLURAI_URL in this shell with the one Claude Code was launched with and retry. If the MCP side is the wrong one, restart Claude Code with the intended PLURAI_URL — it cannot be changed mid-session." >&2
+  echo "  Fix: align PLURAI_URL in this shell with the one this session was launched with and retry. If the MCP side is the wrong one, restart the session with the intended PLURAI_URL — it cannot be changed mid-session." >&2
 }
 
 # The HOST-grain refusal, shared by HOST mode and by the armed-record mode. $1 the MCP-side
@@ -479,7 +479,7 @@ if [ "$_abi_mode" = empty ]; then
     _abi_shell_host="$(_plurai_host_of "$SERVER_URL")"
     if [ "$_abi_mcp_host" != "$_abi_shell_host" ]; then
       _abi_stop_split_hosts "$_abi_mcp_host" \
-        "recorded by this Claude Code process's latest verified backend_identity() check, at $_abi_armed_url${_abi_armed_id:+ — instance_id $_abi_armed_id}" \
+        "recorded by this session's latest verified backend_identity() check, at $_abi_armed_url${_abi_armed_id:+ — instance_id $_abi_armed_id}" \
         "$_abi_shell_host"
       echo "  If the RECORD is the stale side, re-arm it: call backend_identity() and source this guard with its object — a verified check rewrites $PLURAI_DIR/.backend_identity." >&2
       return 1 2>/dev/null || exit 1

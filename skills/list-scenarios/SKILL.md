@@ -18,7 +18,7 @@ detail for one set.
 │  Two modes:                                                    │
 │    catalog : MCP list_artifacts(kind='scenarios')          │
 │              → table of all sets                               │
-│    detail  : MCP get_artifact_meta(set_id) → per-scenario     │
+│    detail  : MCP get_artifact_meta(id=<set_id>) → per-scenario     │
 │              summary (complexity, subtlety, target_flows, …)  │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -81,7 +81,7 @@ plurai_sim/ points at.
 ### Mode B — detail (scenario_set_id arg)
 
 When invoked with `scenario_set_id`, call
-`get_artifact_meta(scenario_set_id)` and render per-scenario rows. The
+`get_artifact_meta(id=<scenario_set_id>)` and render per-scenario rows. The
 tool returns a **Job envelope**; read the header from `id` / `status` / `detail.dataset_name`, the coverage from
 `detail.dataset_metadata` / `detail.coverage`, and the per-scenario rows from
 `detail.scenarios` (each `{name, complexity_level, subtlety_level,

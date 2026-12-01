@@ -797,8 +797,7 @@ Contract notes, each one load-bearing:
   `not_valid`, not the agent's); a `Failure` reply about the agent's turn
   stays a plain raise.
 - The org connection settings — `SF_MY_DOMAIN_URL`, `SF_CLIENT_ID`,
-  `SF_CLIENT_SECRET` — are read from the environment Claude Code passes to
-  commands, then from `_ENV_FILE`, else the `.env` at the Agentforce PROJECT root
+  `SF_CLIENT_SECRET` — are read from this session's environment, then from `_ENV_FILE`, else the `.env` at the Agentforce PROJECT root
   (the template walks up from itself to find it, and stops at that root). An
   exported one is enough: no `.env` is needed. Before saying anything about them, run
   `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" env-check SF_MY_DOMAIN_URL SF_CLIENT_ID SF_CLIENT_SECRET`;

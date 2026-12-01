@@ -244,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
             + url_guard.refused_message(
                 args.server,
                 ', so the bearer would not be sent there. The backend is the one the session was started with '
-                '(PLURAI_URL in the environment Claude Code launched with, or the saved login); with no '
+                '(PLURAI_URL in the environment the session was launched with, or the saved login); with no '
                 'session pin no backend qualifies. Nothing requested.',
             ),
             file=sys.stderr,

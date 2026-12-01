@@ -9,7 +9,8 @@
     red_cells.py uncovered --run-dir "$OUT" [--audit <rows.json>]… --refusal <file> [--out <file>]
     red_cells.py attribution --report <saved suite_diagnostics envelope> --findings "$ART/agent_findings.md"
                            [--run-dir <final run> | --audit <rows.json>…] [--out <file>]
-    red_cells.py passes    --run-dir "$OUT" --policy <p> [--policy …] [--n 2] [--split-dir <dir>] [--out <file>]
+    red_cells.py notices   --report <saved suite_diagnostics envelope>
+    red_cells.py passes   --run-dir "$OUT" --policy <p> [--policy …] [--n 2] [--split-dir <dir>] [--out <file>]
     red_cells.py labels    --run-dir "$OUT" [--audit <rows.json>]… [--pass-review <rows.json> …]
                            --run-upload-id <id> --stage qualification|final --eval-set-id <id> --out <file>
 
@@ -112,6 +113,11 @@ policy (``evidence.policy``, else ``subject``) is the ``policy:`` subject of a C
 to one item (``evidence.item``) is the agent's only on a ``TRUE RED`` of that item and policy: a finding elsewhere
 says nothing about what the simulated tools withheld there. It prints ``{overrules, lifted, kept, new}``; ``new``
 counts the overrules the report's own job had not applied, so 0 means the saved envelope already reads them.
+
+NOTICES. ``notices`` prints, one per line, the user line :data:`USER_NOTICES` declares for each ``notice.actionable``
+family the report's ``gate_authority.findings`` carry (``evidence.family``), in the plugin's own words — never the
+finding's text. A report with none prints nothing. ``gt_edit_provenance``: the verdict reads results graded before a
+ground-truth edit.
 
 Exit codes: 0 ok · 2 usage or unreadable input.
 """
@@ -1188,6 +1194,32 @@ def attribution_overrules(report: Any, finding_rows: Mapping[str, Mapping[str, A
 
 
 # ---------------------------------------------------------------------------
+# notices
+# ---------------------------------------------------------------------------
+
+NOTICE_GATE = 'notice.actionable'
+
+#: ``notice.actionable`` family -> the line the user is told beside the verdict. A family absent here is not told.
+USER_NOTICES: Dict[str, str] = {
+    'gt_edit_provenance': 'This verdict reads results graded before your ground-truth edit — re-score the run, then re-run diagnostics.',
+}
+
+
+def user_notices(report: Any) -> List[str]:
+    """The :data:`USER_NOTICES` lines of the families a saved report's findings carry, in declaration order (NOTICES)."""
+    doc = report.get('detail') if isinstance(report, Mapping) and isinstance(report.get('detail'), Mapping) else report
+    if not isinstance(doc, Mapping):
+        raise ValueError('the report is not a suite_diagnostics envelope')
+    authority = doc.get('gate_authority') if isinstance(doc.get('gate_authority'), Mapping) else {}
+    families = {
+        str(f['evidence'].get('family'))
+        for f in authority.get('findings') or []
+        if isinstance(f, Mapping) and f.get('gate_id') == NOTICE_GATE and isinstance(f.get('evidence'), Mapping)
+    }
+    return [line for family, line in USER_NOTICES.items() if family in families]
+
+
+# ---------------------------------------------------------------------------
 # cli
 # ---------------------------------------------------------------------------
 
@@ -1265,7 +1297,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.add_argument('--audit', action='append', default=[], help='a final red-cell audit rows file (repeatable)')
     p.add_argument('--run-dir', help="the final run dir: its own audit, when no --audit is given")
     p.add_argument('--out', help='write the JSON here instead of stdout')
+    p = sub.add_parser('notices')
+    p.add_argument('--report', required=True, help='the saved suite_diagnostics job_status envelope')
     args = ap.parse_args(argv)
+    if args.cmd == 'notices':
+        try:
+            report = _read_json(Path(args.report))
+            if report is None:
+                raise ValueError(f'{args.report} is not readable JSON')
+            lines = user_notices(report)
+        except ValueError as exc:
+            print(f'red_cells: {exc}', file=sys.stderr)
+            return 2
+        for line in lines:
+            print(line)
+        return 0
     if args.cmd == 'list' and not args.unaudited and (args.greens is None or args.greens < 1 or not args.workdir):
         sub.choices['list'].error(f'list needs --greens <n> (n >= 1) and --workdir "$WORKDIR": {GREENS_REQUIRED}')
     if args.cmd == 'attribution':

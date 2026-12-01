@@ -272,11 +272,11 @@ Write the message to these rules the first time:
   or a harness that never does), wait inside the turn, in the foreground: `poll_job.sh` for a backend job and `run_wait.sh`
   for a run, re-run until it is done, and a reviewer subagent spawned in the foreground, never in the background.
 - **A mid-flow line with a wait.** When the turn ends on the mid-flow line with background work just started, add one
-  sentence: roughly how long this stage usually takes, in minutes, and that this session resumes by itself, with nothing for
-  the user to type. The estimate has to hold. A spawned reviewer usually takes 10-20 minutes, so never say "about 5": give a
-  range that tops out at 15 minutes or more, or say it can run longer. While the suite calibrates the simulation, say only
-  `Suite: in progress — calibrating the simulation, about 10-20 minutes; this session picks up again by itself.` and name no
-  calibration run, score, reviewer or fix.
+  sentence: roughly how long this stage usually takes, in minutes, and that this session resumes by itself (only if the
+  glossary has "set a heartbeat"; else `if nothing has changed by then, type continue`). A spawned reviewer usually
+  takes 10-20 minutes, so never say "about 5": give a range that tops out at 15 minutes or more, or say it can run longer.
+  While calibrating, say only `Suite: in progress — calibrating the simulation, about 10-20 minutes;` with that
+  ending, and name no calibration run, score, reviewer or fix.
 - **Exact lines.** The hand-off opens with one of the skill's anchor lines, verbatim, and while work still runs the mid-flow
   line is used verbatim. Never invent a variant: a claim of completion without an anchor is refused. Two lines are computed by
   a script and appear verbatim: the scan's run-integrity line (`bench_manifest.py integrity-line`) and the suite's rung line
@@ -485,7 +485,7 @@ Read the handles from `$WORKDIR`:
   too, and the check decides. `0` ⇒ present, continue.
   `3` ⇒ the bench names no provider: infer it as above and look in the env and the `.env` for its
   names (names only, never print a value). `1` ⇒ missing: STOP and ASK the user to add it to the gitignored `.env` the line names, saying
-  where it looked (the environment Claude Code passes to commands, and that file); a `0` is never asked about
+  where it looked (this session's environment, and that file); a `0` is never asked about
   (sanctioned ask — first run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" sanction provider-key`) — the
   same way Step 1a asks for observability keys. Do NOT
   start the run and let the first scenario fail N turns in.
@@ -571,7 +571,7 @@ platform the user has creds for; at most ONE sink may be enabled — the SDK err
 Arize and Braintrust need their SDK extra: run the line `resolve_plurai.py --install-line --extra arize` (or `--extra braintrust`) prints before the run.
 
 **A missing key goes in the agent folder's gitignored `.env`, never an export.** The check decides: it
-reads the environment Claude Code passes to commands (what the runner inherits) and the `.env` the SDK
+reads this session's environment (what the runner inherits) and the `.env` the SDK
 loads itself, and a key it finds is never asked about. A key exported in the user's terminal may not reach
 those commands, so the `.env` is the route that works on every host.
 
@@ -703,7 +703,7 @@ see the keep/delete table there, which is also where the `--observability` flag 
 
 ## Step 2 — enumerate scenarios
 
-Call `get_artifact_meta(scenario_set_id=<read_id.py scenarios>)` to list scenario
+Call `get_artifact_meta(id=<read_id.py scenarios>)` to list scenario
 ids (the runner needs each `--scenario-id`). A retired regression stays in the set until the next build and is never
 played again: the ids Step 3 passes are the ones this prints.
 
@@ -919,7 +919,7 @@ Never write an id file another way (`printf`, `echo`, the Write tool, or one cop
 folder's marker, its manifest key and the root marker in step, and CI refuses a branch whose copies disagree.
 
 Then re-audit with the `.eval_set_id` the writer left
-(`run_stage=<$STAGE>`), and repeat Step 2's `get_artifact_meta(scenario_set_id=<the new set id>)` listing so Step 3's
+(`run_stage=<$STAGE>`), and repeat Step 2's `get_artifact_meta(id=<the new set id>)` listing so Step 3's
 `--scenario-id` flags carry the new scenario(s). Then score — whatever the audit says.
 
 **The other flags are read the same way and for the same reason.** `population_readable: false`
@@ -1968,7 +1968,14 @@ writes `$OUT/run.json`:
   `reason: "unknown"` rather than a cause that run never measured. The run.json key is omitted
   when no scenario carried a ledger in either spelling, and the headline then says NOT COMPARED —
   a `0 undelivered` there would clear a plan nothing read. The renderer headlines the block
-  whenever `clean < measured`.
+  whenever `clean < measured`. An entry the backend names in `unreached_by_agent_defect` (the
+  simulated user left after a corroborated agent defect) is marked
+  `unreached: "blocked_by_agent_defect"` with `blocked_by: {cause, give_up_turn, finding}`, its
+  `reason` kept verbatim, and listed per scenario under `blocked_by_agent_defect`: it is neither
+  undelivered coverage nor a pass. The scenario row carries `blocked_by_agent_defect: {cause,
+  give_up_turn, beats, evals, finding, finding_state}` — `finding` is the `finding_attribution.json`
+  link on the agent reply the user left after (turn `give_up_turn - 1`), else `null` with
+  `finding_state: "not_yet_attributed"`.
 - `aborted` — the RUNNER's `aborted` block, COPIED from `run_summary.json` beside `run_integrity` and present only
   when it is non-null. A run with the block is NO RUN: `build_run_json.py` builds none from it, and a renderer that
   finds the block in a `run.json` renders nothing and prints its `remedy`.
@@ -2233,9 +2240,11 @@ the one banner this verdict licenses into every trial's `analytics.md`, and on a
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 OUT="$(cat "$WORKDIR/.last_run")"
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" job_status '{"id": "<the suite_diagnostics job id>"}' > "$OUT/suite_diagnostics.json" && \
-  python3 "${CLAUDE_PLUGIN_ROOT}/scripts/release_verdict.py" render --report "$OUT/suite_diagnostics.json" --out "$OUT"
+  python3 "${CLAUDE_PLUGIN_ROOT}/scripts/release_verdict.py" render --report "$OUT/suite_diagnostics.json" --out "$OUT" && \
+  python3 "${CLAUDE_PLUGIN_ROOT}/scripts/red_cells.py" notices --report "$OUT/suite_diagnostics.json"
 ```
 
+Every line `notices` prints goes to the user beside the verdict in the hand-off, as printed.
 Exit 11 means the job is not `done` yet: poll it again and re-run this block; exit 12 means the job failed. Either way the render has removed any older verdict from `$OUT`, so no stale verdict sits beside this run. Any other non-zero exit means the `job_status` call, the save or the render failed (its stderr names which). On either failure the step did not run (below).
 On a report with no `release_gate` key (an older backend), a line `render` prints takes the `status: block` row.
 On a final run with no uploaded red-cell audit the render writes the verdict `provisional` (stderr `PROVISIONAL`): it has not landed, so never present it as the result — continue to Step 4d, whose fresh `suite_diagnostics` and re-render land it (`score_run` says `provisional` the same way).
@@ -2312,8 +2321,9 @@ esac
 Skipped → Step 5. `red_units=0 green_units=0` → there is nothing to rule, and the audit is still owed: save `[]` (`red_cell_audit.py save --run-dir "$OUT" --stage final --rows -` fed `[]`), run the upload block of `final-run-corrections.md` step 1, call `suite_diagnostics_start` again with Step 4c's arguments, then Step 4c's banner block on that job, then Step 5. Otherwise follow
 `${CLAUDE_PLUGIN_ROOT}/skills/simulation-run/references/final-run-corrections.md` in full, on this run only: the audit's
 rows are saved to this run's own audit (`red_cell_audit.py save --run-dir "$OUT" --stage final`), the one every command on this run reads; the labels take
-Step 4c's upload as `run_upload_id`; the re-render re-runs Step 4b's CI verdict call (the render drops the block), then Step 4c's banner and attach blocks. This step REPAIRS
-NOTHING: no `/edit-env`, no `edit_scenario_gt`, no `score_run`, no re-run. An `ENV` row, or a `scenario` or `env`
+Step 4c's upload as `run_upload_id`; the re-render re-runs Step 4b's CI verdict call (the render drops the block), then Step 4c's banner and attach blocks. Past its step 3c mint
+(advisory checks added for the next run, under their own session and rescore), this step REPAIRS NOTHING: no
+`/edit-env`, no `edit_scenario_gt`, no `score_run`, no re-run. An `ENV` row, or a `scenario` or `env`
 `FALSE RED`, is recorded for the next build and never repaired here; repairs belong to `/simulation-generate-suite`.
 Step 5 presents the corrected numbers. This adds one red-cell audit to every official run that has a red or a sampled green.
 
@@ -2347,7 +2357,7 @@ to "open the experiment" when none was created — that's the exact lie Step 1a 
 (Step 1a found no key and fell back, e.g. a headless `platform-key` default of `skip`). Say it in
 one line, then give the fix as the `.env` route from the `sink_keys.py` output — never "export the
 key": the `.env` is what both the check and the runner read, and an export in the user's terminal may
-not reach the commands Claude Code runs. E.g.:
+not reach the commands this session runs. E.g.:
 
 > This run was **not recorded** in LangSmith: no `LANGSMITH__API_KEY` reached it. Add the line
 > `LANGSMITH__API_KEY=<your key>` to `<agent dir>/.env` (gitignored) and run `/simulation-run` again.

@@ -103,7 +103,8 @@ def _token_status(harness: str) -> list[str]:
 
 def _copilot(url: str) -> list[str]:
     lines = [
-        "The hooks and the MCP server load with the plugin install; there is nothing to approve.",
+        "The hooks and the MCP server load with the plugin install. Copilot loads the hooks only in a folder you trust:",
+        "answer its folder-trust prompt, or pass --trust-folder to a `copilot -p` run, which shows no prompt.",
         "",
         "Give the plugin the backend in one of two ways.",
         "",
@@ -131,12 +132,16 @@ def _copilot_headless() -> list[str]:
         ".plurai folder first; Copilot refuses to start when an --add-dir folder is missing. `-p` starts every flow",
         "command but `simulate`, which the model cannot load by name: run its stages one by one.",
         "",
+        "--trust-folder trusts the folder you start in for that one run. Copilot CLI 1.0.115 and newer loads the plugin's",
+        "hooks in a `-p` run only in a trusted folder, and without them every flow refuses to start. A Copilot CLI older",
+        "than 1.0.100 does not know the flag: leave it out there.",
+        "",
     ]
     if _platform.WINDOWS:
         return [*lines, f"    In PowerShell: the headless commands in {shell_path(ROOT / 'docs' / 'install-windows.md')}, with the folders",
                 f"    {shell_path(ROOT)} and {home}."]
     return [*lines, f"    mkdir -p {home}",
-            f'    PLURAI_SIM_NONINTERACTIVE=1 copilot -p "/plurai-simulation:<command> <arguments>" --autopilot --allow-all-tools '
+            f'    PLURAI_SIM_NONINTERACTIVE=1 copilot -p "/plurai-simulation:<command> <arguments>" --autopilot --allow-all-tools --trust-folder '
             f"--add-dir {shell_path(ROOT)} --add-dir {home}"]
 
 

@@ -274,7 +274,7 @@ _plurai_is_backend() {
 }
 if [ -n "$(_plurai_bearer)" ]; then
   if ! _plurai_is_backend "$SERVER_URL"; then
-    echo "ERROR: $SERVER_URL is not the backend this session is bound to, so PLURAI_TOKEN would not be sent there. The backend is the one Claude Code was launched with (PLURAI_URL in its environment, recorded when the session started); setting it for one command does not change it. With no session only the origin recorded in .plurai_backend_origin beside this file qualifies; re-run the setup in a session bound to the backend to record it." >&2
+    echo "ERROR: $SERVER_URL is not the backend this session is bound to, so PLURAI_TOKEN would not be sent there. The backend is the one this session was launched with (PLURAI_URL in its environment, recorded when the session started); setting it for one command does not change it. With no session only the origin recorded in .plurai_backend_origin beside this file qualifies; re-run the setup in a session bound to the backend to record it." >&2
     # An unusable pin (another account's, a symlink, writable by others) is refused as "no pin"; say which it is.
     _plurai_pin_reason="$(_plurai_guard_call "" --pin-problem)" || _plurai_pin_reason=""
     [ -z "$_plurai_pin_reason" ] || echo "ERROR: $_plurai_pin_reason." >&2

@@ -46,8 +46,8 @@ a document it does not list was kept, never unknown (:func:`set_aside_documents`
 Ids: `scenarios[].id` is the scenario's run folder name (the set's scenario name); `evals[].id` is its
 `policies_config.yaml` key. Each eval row carries `kind` (`llm_judge` / `code` / `hybrid`, derived from the policy's
 `type`: :data:`EVAL_KINDS`) and the policy's `prompt_summary` on one line, unless the customer-text guard flags it; likewise
-its backend-written `rule` (at most :data:`RULE_MAX_CHARS`) and `group` (one of :data:`EVAL_GROUPS`). Writes no `audit_notes` and no `complexity_subtitle` (the renderer derives
-the subtitle from the unit). A bundle-built set (no walk) carries `dimension_graph: {absent: 'bundle_built'}`.
+its backend-written `rule` (at most :data:`RULE_MAX_CHARS`) and `group` (one of :data:`EVAL_GROUPS`). Writes no `audit_notes` and no `complexity_subtitle`.
+A card's `rules` (policy keys) resolve onto `scenarios[].rules` (:func:`stressed_rules`). A bundle-built set (no walk) carries `dimension_graph: {absent: 'bundle_built'}`.
 
 `--draft` builds the page's suite while the suite is still being made, from a set that has landed
 (`read_meta` still refuses a set that is not `done`): `--overlay` is optional and a scenario with neither
@@ -88,12 +88,22 @@ CARD_SCHEMA = 'plurai-scenario-card/1'
 #: verified flows) is null when the scenario has none.
 #: The persona sits in flat `persona_*` keys so no `persona` key nests inside the card: the publish guard skips
 #: a `persona` key's values at any depth, and every card string is ours to guard.
-CARD_TEXT_FIELDS = ('title', 'what_we_test', 'gotcha', 'why_not_trivial', 'coverage_adds', 'persona_line1', 'persona_line2', 'details')
-CARD_NULLABLE = frozenset({'coverage_adds'})
+#: `why_it_matters` (one question of what goes wrong for the customer's business or users) is null on a card written
+#: before it existed.
+CARD_TEXT_FIELDS = ('title', 'what_we_test', 'gotcha', 'why_not_trivial', 'coverage_adds', 'persona_line1', 'persona_line2', 'details',
+                    'why_it_matters')
+CARD_NULLABLE = frozenset({'coverage_adds', 'why_it_matters'})
 #: The card's list of short behavior labels (the row labels), each a string.
 CARD_LIST_FIELDS = ('behaviors',)
 #: Copied as the card carries it and never overridden: the backend copies the name from persona.yaml.
 CARD_FIXED_FIELDS = ('persona_name',)
+#: The card's policy keys of the rules the scenario stresses (0-3, picked by the backend from the eval set's rules):
+#: copied as the card carries them, never overridden, and resolved onto `scenarios[].rules` (:func:`stressed_rules`).
+CARD_RULES = 'rules'
+#: A `provenance[].source` a rule's quote may come from: the customer's PRD (its agent-instructions sections included), the
+#: agent's own prompt, a tool descriptor. Generated inputs (`scenario_variables`, `eval_intent`, a quality-loop finding) and the
+#: quote-free sources (customer-supplied, trace unit) never are.
+QUOTE_SOURCES = ('prd', 'agent prompt', 'system prompt', 'tool descriptor')
 #: Card field → the row field it fills when the overlay authored none.
 CARD_ROW_FALLBACK = (('title', 'title'), ('summary', 'details'))
 
@@ -380,17 +390,23 @@ def run_limits(path: Optional[Path], set_id: Any, *, explicit: bool = False) -> 
     return out
 
 
-#: Outcomes that say nothing about whether the user enacted the element: the run errored, no beat enacts it, or the
-#: ledger does not carry the beat. A row of only these is never listed as dealt-but-never-enacted.
-UNDECIDED = frozenset({'errored', 'unjoinable', 'unconfirmed'})
+#: Outcomes that say nothing about whether the user enacted the element: the run errored, no beat enacts it, the
+#: ledger does not carry the beat, or the simulated user left after a corroborated agent defect before reaching it
+#: (`blocked_by_agent_defect`: the agent's failure, charged on its finding — never coverage the suite lost). A row of
+#: only these is never listed as dealt-but-never-enacted.
+UNDECIDED = frozenset({'errored', 'unjoinable', 'unconfirmed', 'blocked_by_agent_defect'})
+#: The outcomes that DECIDE the element was dealt and not enacted (`enacted` itself decides the opposite). Closed: an
+#: outcome the backend added after this build is undecided, never read as lost coverage.
+DECIDED = frozenset({'enacted', 'withheld', 'departed'})
 
 
 def dealt_never_enacted(rows: list) -> list[dict]:
     """`[{scenario, complication, outcomes}]` — every backend `complication_enactment` row with a decided outcome
-    (:data:`UNDECIDED` aside) and no run that enacted it (a beat whose contingency never arose reads `withheld`)."""
+    (:data:`DECIDED`; :data:`UNDECIDED` and any outcome this build does not know aside) and no run that enacted it (a beat
+    whose contingency never arose reads `withheld`)."""
     return [{'scenario': r.get('scenario'), 'complication': r.get('complication'), 'outcomes': r['outcomes']}
             for r in rows if isinstance(r, dict) and isinstance(r.get('outcomes'), dict)
-            and set(r['outcomes']) - UNDECIDED and not r['outcomes'].get('enacted')]
+            and (set(r['outcomes']) - UNDECIDED) & DECIDED and not r['outcomes'].get('enacted')]
 
 
 # ── per scenario ──────────────────────────────────────────────────────────────
@@ -487,11 +503,11 @@ def read_card(slot: Path, *, quiet: bool = False) -> Optional[dict]:
         _say(quiet, f'{path}: marked stale, so it no longer describes its scenario — left out')
         return None
     bad = [k for k in CARD_TEXT_FIELDS + CARD_FIXED_FIELDS if k in card and not isinstance(card[k], str) and not (k in CARD_NULLABLE and card[k] is None)]
-    bad += [k for k in CARD_LIST_FIELDS if k in card and not (card[k] == [] or _texts(card[k]))]
+    bad += [k for k in (*CARD_LIST_FIELDS, CARD_RULES) if k in card and not (card[k] == [] or _texts(card[k]))]
     if bad or not _text(card.get('title')):
         _say(quiet, f'{path}: ' + (f'field(s) {bad} are not text' if bad else 'no title') + ' — the card is left out')
         return None
-    return {k: card[k] for k in (*CARD_TEXT_FIELDS, *CARD_LIST_FIELDS, *CARD_FIXED_FIELDS) if k in card}
+    return {k: card[k] for k in (*CARD_TEXT_FIELDS, *CARD_LIST_FIELDS, *CARD_FIXED_FIELDS, CARD_RULES) if k in card}
 
 
 def override_card(name: str, card: Optional[dict], override: Any, *, quiet: bool = False) -> Optional[dict]:
@@ -566,15 +582,56 @@ def _untitled(names: list[str], authored: dict, cards: dict) -> list[str]:
     return [n for n in names if len(row_text(authored.get(n) or {}, cards.get(n))) < len(CARD_ROW_FALLBACK)]
 
 
+def _quote_source(source: str) -> Optional[str]:
+    """A provenance `source` as the row shows it — its label up to the first `,` or `(`, so a code ref
+    (`prompts/system_prompt.md:17`) stays off — or None when the source is not one of :data:`QUOTE_SOURCES`."""
+    label = ' '.join(source.split(',', 1)[0].split('(', 1)[0].split())
+    return label if label and label.casefold().startswith(QUOTE_SOURCES) else None
+
+
+def rule_provenance(rule: str, key: str, policies: dict) -> Optional[dict]:
+    """`{source, quote}`: the first provenance entry with a quote from one of :data:`QUOTE_SOURCES`, over the policy
+    `key` first and then every policy carrying the same `rule` string, or None."""
+    same = [key, *(k for k, p in policies.items() if k != key and isinstance(p, dict) and ' '.join(str(p.get(RULE) or '').split()) == rule)]
+    for name in same:
+        refs = policies[name].get('provenance') if isinstance(policies.get(name), dict) else None
+        for ref in refs if isinstance(refs, list) else []:
+            if not isinstance(ref, dict) or not _text(ref.get('quote')) or not isinstance(ref.get('source'), str):
+                continue
+            if (label := _quote_source(ref['source'])) is not None:
+                return {'source': label, 'quote': ' '.join(ref['quote'].split())}
+    return None
+
+
+def stressed_rules(name: str, keys: list, policies: dict, guard: Any, vocabulary: dict) -> list[dict]:
+    """The card's rule keys resolved against the eval set: `[{policy, rule, provenance?: {source, quote}}]`, in the card's
+    order. A key the set no longer carries (an edit-evals removal) or whose `rule` is withheld (:func:`eval_rule`) is
+    left out with a stderr line. The quote is the customer's own text, so the guard skips `provenance` (its vocabulary's
+    `skip_fields`)."""
+    out = []
+    for key in keys:
+        policy = policies.get(key)
+        rule = eval_rule(key, policy, guard, vocabulary) if isinstance(policy, dict) else None
+        if rule is None:
+            print(f'build_suite_json: scenario {name!r} names rule {key!r}, which ' + ('the eval set no longer carries' if not isinstance(policy, dict)
+                  else 'carries no showable rule') + ' — left out of its rules', file=sys.stderr)
+            continue
+        row: dict[str, Any] = {'policy': key, 'rule': rule}
+        if (found := rule_provenance(rule, key, policies)) is not None:
+            row['provenance'] = found
+        out.append(row)
+    return out
+
+
 def scenario_row(name: str, summary: dict, slot: Path, source: str, neighbours: dict, authored: dict, card: Optional[dict] = None,
-                 single_hop: bool = False) -> dict:
+                 single_hop: bool = False, rules: Optional[list] = None) -> dict:
     scenario_yaml = _read_yaml(slot / 'scenario.yaml')
     body = scenario_yaml.get('scenario') if isinstance(scenario_yaml, dict) and isinstance(scenario_yaml.get('scenario'), dict) else {}
 
     def pick(key: str) -> Any:
         return summary.get(key) if summary.get(key) is not None else body.get(key)
 
-    row: dict[str, Any] = {'id': name, **row_text(authored, card), **({'card': card} if card else {}), 'source': source}
+    row: dict[str, Any] = {'id': name, **row_text(authored, card), **({'card': card} if card else {}), 'source': source, **({'rules': rules} if rules else {})}
     level = pick('complexity_level')
     stars = level if isinstance(level, int) and not isinstance(level, bool) and 1 <= level <= 5 else None
     probability, bits = pick('path_probability'), pick('surprisal_bits')
@@ -692,7 +749,14 @@ def eval_group(key: str, policy: dict) -> Optional[str]:
     return None
 
 
+MINTED_WHY = 'Added from what this simulation found. Advisory in this build: not in the score or the verdict.'
+
+
 def eval_rows(policies: dict) -> list[dict]:
+    if str(_ROOT_SCRIPTS) not in sys.path:
+        sys.path.append(str(_ROOT_SCRIPTS))
+    from release_verdict import quality_loop_minted  # noqa: PLC0415 - sibling: the one reading of a minted check
+
     guard = _guard()
     vocabulary = guard.load()
     rows = []
@@ -718,6 +782,9 @@ def eval_rows(policies: dict) -> list[dict]:
         group = eval_group(str(key), policy)
         if group:
             row[GROUP] = group
+        if quality_loop_minted(policy):
+            row['severity'] = 'advisory'
+            row['brief'] = {'why': MINTED_WHY}
         rows.append(row)
     return rows
 
@@ -867,8 +934,11 @@ def build(art: Path, policies_path: Optional[Path], overlay_path: Optional[Path]
     summaries = {str(r.get('name')): r for r in detail.get('scenarios') or [] if isinstance(r, dict)}
     sources = _bundle_sources(bundle) if not draft else _draft_sources(art, names)
     neighbours = _neighbours(graph)
+    guard = _guard()
+    vocabulary = guard.load()
+    rules = {n: stressed_rules(n, cards[n][CARD_RULES], policies, guard, vocabulary) for n in names if cards[n] and cards[n].get(CARD_RULES)}
     scenarios = [scenario_row(n, summaries.get(n) or {}, art / 'scenarios' / n, sources.get(n, 'spec'), neighbours, authored.get(n) or {}, cards[n],
-                              single_hop=n in hops) for n in names]
+                              single_hop=n in hops, rules=rules.get(n)) for n in names]
     missing_slots = [n for n in names if not (art / 'scenarios' / n).is_dir()]
     if missing_slots:
         print(f'build_suite_json: no fetched slot folder for {missing_slots} — persona and seeded count left out; run the slot fetch first', file=sys.stderr)

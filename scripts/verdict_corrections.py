@@ -182,6 +182,8 @@ def _correct_unit(unit: Dict[str, Any], record: Mapping[str, Any]) -> Dict[str, 
     if record['corrected'] == RESTORED:
         unit['status'] = 'success'
         unit.pop('inconclusive_reason', None)
+        for key in DEFERRAL_KEYS:
+            unit.pop(key, None)
     unit['violated'] = failed
     for key in ('label', 'value'):
         if isinstance(unit.get(key), bool):
@@ -297,6 +299,11 @@ def apply_corrections(item_cells: Mapping[str, Any], verdict_block: Optional[Map
             elif restoring and cell.get('status') != 'success':
                 cell['status'] = 'success'
                 cell.pop('inconclusive_reason', None)
+            if restoring and isinstance(cell.get('deferred_turns'), list):
+                cell['deferred_turns'] = [t for t in cell['deferred_turns'] if t != turn_idx]
+                if not cell['deferred_turns']:
+                    for key in ('deferred_turns', *DEFERRAL_KEYS):
+                        cell.pop(key, None)
             if cell['violated'] != was_red:
                 for key in ('label', 'value'):
                     if isinstance(cell.get(key), bool):
@@ -639,6 +646,38 @@ def restored_records(run: red_cells.Run, reports: Sequence[Any]) -> Tuple[Dict[s
     return accepted, skipped
 
 
+#: The keys the backend's deferral pass stamps on a unit it voided onto a ``defers_to`` owner: the judge's own verdict (``deferred_from``) and the owners (``deferred_to``).
+DEFERRAL_KEYS = ('deferred_from', 'deferred_to')
+#: The ``gate_id`` a stale-deferral restore carries: the owner it was voided onto is no longer red.
+STALE_DEFERRAL = 'defers_to'
+
+
+def _deferred_red(unit: Mapping[str, Any]) -> bool:
+    """A unit the deferral pass voided while its own judge ruled it red."""
+    raw = unit.get('deferred_from')
+    return isinstance(raw, Mapping) and raw.get('violated') is True and _set_aside(unit)
+
+
+def _charges(cells: Mapping[str, Any], policy: str) -> bool:
+    """The owner still holds a red: a current one, or one it voided onto ITS owner (the charge moved up the chain, or comes
+    back to it below) — either way the span is charged, so a unit deferred onto it stays voided."""
+    return any(red_cells.is_red(u) or _deferred_red(u) for _, u in red_cells.units(cells.get(policy)))
+
+
+def stale_deferrals(cells: Mapping[str, Any]) -> List[Record]:
+    """A restored record (:func:`apply_corrections`) for every unit the backend voided onto ``defers_to`` owners while its
+    own judge ruled it red when none of those owners holds a red in ``cells`` now (:func:`_charges`) — the owner's red the
+    void rested on was corrected away, so the backend's re-score (restore, then re-defer) charges it to its own judge."""
+    out: List[Record] = []
+    for policy, cell in sorted(cells.items()):
+        for turn_idx, unit in red_cells.units(cell):
+            owners = [str(o) for o in unit.get('deferred_to') or (cell.get('deferred_to') if isinstance(cell, Mapping) else None) or []]
+            if _deferred_red(unit) and owners and not any(_charges(cells, o) for o in owners):
+                out.append({'policy': str(policy), 'turn_idx': turn_idx, 'corrected': RESTORED, 'violated': True, 'gate_id': STALE_DEFERRAL,
+                            'reason': f'deferred to {", ".join(owners)}, none of which holds a red now: its own judge\'s red stands'})
+    return out
+
+
 def not_landed(run: red_cells.Run, reports: Sequence[Any]) -> List[Dict[str, Any]]:
     """The applied restorations whose unit this run's CURRENT verdicts do not carry at the raw verdict — an overrule the
     backend applied that never reached these scores."""
@@ -742,10 +781,16 @@ def build(run: red_cells.Run, rows: Sequence[Mapping[str, Any]], reports: Sequen
     corrected: List[Dict[str, Any]] = []
     steps: List[Dict[str, Any]] = []
     events: List[Dict[str, Any]] = []
-    for item in sorted({*accepted, *confirmations}):
-        records = accepted.get(item, [])
+    for item in sorted({*run.dirs, *accepted, *confirmations}):
         d = run.dirs[item]
-        unit_events, why = correction_events(verdicts_file.read(d), records, confirmations.get(item, ()))
+        doc = verdicts_file.read(d)
+        records = accepted.get(item, [])
+        # C9 locally: once this item's corrections are applied, a unit voided onto owners none of which is red is its own
+        # judge's red again (``restored``); no audit row rules it, so ``check`` sends it to the delta audit (exit 6).
+        records = [*records, *stale_deferrals(apply_corrections(verdicts_file.cells(doc), None, records)[0])]
+        if not records and item not in confirmations:
+            continue
+        unit_events, why = correction_events(doc, records, confirmations.get(item, ()))
         if not unit_events:
             skipped.extend({'item': item, 'policy': r['policy'], 'turn_idx': r['turn_idx'], 'why': why} for r in records if why)
             continue
@@ -786,6 +831,11 @@ def send_events(events: Sequence[Mapping[str, Any]]) -> Tuple[List[str], List[Di
 # ---------------------------------------------------------------------------
 
 
+#: Why a unit `build` can correct is still counted: the only thing owed is running `build`. Any other why is a unit `build`
+#: rejected, which the run stage warns about and the verdict names (`uncorrected_correction`), never owes.
+NOT_BUILT = 'build was not run since this row was saved'
+
+
 def uncorrected(run: red_cells.Run, rows: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     """Every unit an audit row ruled ``FALSE RED`` / ``FALSE PASS`` (and no row ruled the other way) that the run's
     CURRENT verdicts still count as recorded — red for a FALSE RED, a pass for a FALSE PASS — with why ``build`` could
@@ -803,7 +853,7 @@ def uncorrected(run: red_cells.Run, rows: Sequence[Mapping[str, Any]]) -> List[D
                 continue
             row = rows[next(i for v, i in reversed(ruled[unit]) if v == verdict)]
             out.append({'item': item, 'policy': policy, 'turn_idx': turn_idx, 'verdict': verdict,
-                        'why': _rejection(run, unit, row, d) or 'build was not run since this row was saved'})
+                        'why': _rejection(run, unit, row, d) or NOT_BUILT})
     return out
 
 

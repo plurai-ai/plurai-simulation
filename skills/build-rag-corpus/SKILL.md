@@ -152,7 +152,7 @@ an env that has already uploaded artifacts is refused fail-closed (mixed-posture
 > Does this data contain PII you want scrubbed locally before it is uploaded to Plurai? If
 > yes, everything uploaded to build this env is anonymized locally first (simulation results upload as they are) — this needs `plurai-simulation-sdk[anonymize]`
 > plus a spaCy model installed locally, and ingestion HARD STOPS if either is missing. If no
-> (**default**), data uploads as-is, processing governed by your DPA with Plurai; every
+> (**default**), data uploads as-is, processing governed by your terms with Plurai; every
 > upload still records its posture in the manifest and `.plurai/uploads/audit.log`.
 
 6. **Only if this env's anonymization posture is anonymized** (`anonymize: true`
@@ -1212,7 +1212,7 @@ never repeat it and never ask the user to refresh anything.
   uploaded, and there is no un-anonymized fallback to "get it through". Under
   the **raw** (default) posture, ingestion uploads as-is with a loud
   `RAW (anonymization off)` banner; that upload is governed by the customer's
-  DPA with Plurai. Either way, every upload records its posture in the
+  terms with Plurai. Either way, every upload records its posture in the
   manifest and `.plurai/uploads/audit.log`.
 - **Never write the knowledge graph / testset to the customer
   filesystem.** The backend is canonical; fetch over MCP when needed.

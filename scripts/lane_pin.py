@@ -29,7 +29,7 @@ harness. The axes, coarsest first:
                                   `corpus_coordinate.py`. Two references: it is UNEQUAL to the
                                   one pinned at the upload (a rebuild, or a knowledge base
                                   deleted), or it no longer contains every id the set's own
-                                  detail records (`get_artifact_meta(<set>).detail.corpus_ids`,
+                                  detail records (`get_artifact_meta(id=<set>).detail.corpus_ids`,
                                   passed as --set-corpus-ids) — a set built on the old corpus
                                   keeps driving the critic while the ground truth moved under it
     eval-set-moved                .eval_set_id was replaced, not edited in place
@@ -1756,9 +1756,9 @@ def main(argv: list[str] | None = None) -> int:
 
     check = sub.add_parser('check', help='does the pinned frame still hold?')
     check.add_argument('--gt-revision', type=int, default=None, help='the revision the last score_run reported')
-    check.add_argument('--eval-revision', default=None, help="the eval set's CURRENT revision (get_artifact_meta(eval_set_id).detail.eval_revision)")
+    check.add_argument('--eval-revision', default=None, help="the eval set's CURRENT revision (get_artifact_meta(id=<eval_set_id>).detail.eval_revision)")
     check.add_argument('--set-corpus-ids', default=None,
-                       help='comma-joined corpus ids the SET stands on (get_artifact_meta(<set>).detail.corpus_ids); one of '
+                       help='comma-joined corpus ids the SET stands on (get_artifact_meta(id=<set>).detail.corpus_ids); one of '
                             'them that the workdir no longer attaches is corpus-moved')
     check.add_argument('--backend-build', default=None,
                        help="the backend's CURRENT image build (backend_identity().build_id). Omit it and the axis is not "

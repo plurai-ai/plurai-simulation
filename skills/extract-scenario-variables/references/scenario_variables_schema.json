@@ -434,6 +434,21 @@
       "title": "Agent Tools",
       "type": "array"
     },
+    "command_heads": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "description": "The slash-command heads the agent runs when a message opens with one, as `{\"/<name>\": <argument-hint>}`: the hint is the usage line the command's own skill frontmatter declares (`[...]` optional, `-flag value`, `...` variadic), or null when it declares none (the head is then sent only bare). Declared by the scan from the skill file, never guessed. A scenario stage that is one command line whose arguments fit the hint is sent unchanged by the simulated user; a stage that wraps a head in other words, or gives it more words than the hint takes, is sent back once to be split. Empty when none.",
+      "title": "Command Heads",
+      "type": "object"
+    },
     "control_messages": {
       "description": "The exact chat messages the product's UI sends for the user when a control is pressed (a tab, chip or button whose click posts a fixed message) and that the agent matches as the whole message, read from the UI code. One entry per literal value: a template over a closed set (`Size [<size>]` over S / M / L) is listed as each value. A scenario stage whose text is exactly one of them is sent unchanged by the simulated user; a stage that wraps one in other words is sent back to be rewritten. Empty when the UI sends none.",
       "items": {
@@ -613,6 +628,16 @@
       },
       "title": "Typical User Profiles",
       "type": "array"
+    },
+    "user_surface": {
+      "default": "dialog",
+      "description": "What the user types into. 'dialog' (default) \u2014 a chat with the agent. 'command' \u2014 a command box for an agent that operates a tool on the user's behalf (a browser pilot, a terminal): each message is an instruction, and a real user stops retrying a tool that does not respond after one or two tries. Skews the cast's patience low and reaches the simulator as the profile's shape (no sign-off on a command surface).",
+      "enum": [
+        "dialog",
+        "command"
+      ],
+      "title": "User Surface",
+      "type": "string"
     },
     "world_grounding": {
       "description": "Where the agent's retrievable data actually lives, at the granularity of the WHOLE tool contract \u2014 REQUIRED, no default, must AGREE with agent_tools[].reads (a coherence check enforces it at load). 'seeded' \u2014 no record-returning tool reads live: the seeded world-state IS the whole world, so absence from the seed is absence from the world. 'live' \u2014 EVERY record-returning tool reads live: any seed shown is only an ILLUSTRATIVE EXCERPT of a much larger live backend, so absence from the seed proves nothing. 'hybrid' \u2014 a MIX: some record-returning tools read live, others the world state. Declared, not inferred, so a plugin regression that stops setting reads=live is caught at load (a hard validation error) instead of silently reverting to mock-world semantics and reproducing the all-real-bench mass-quarantine incident this field exists to prevent.",

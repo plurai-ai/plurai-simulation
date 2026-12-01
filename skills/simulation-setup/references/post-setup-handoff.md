@@ -67,7 +67,7 @@ Setup complete. Your next steps to actually evaluate the agent:
         (free tier is plenty)
      b. Add to the agent folder's gitignored .env, not to an export —
         the .env is what the run and its key check read, and an export
-        in your terminal may not reach the commands Claude Code runs (NOTE: double
+        in your terminal may not reach the commands this session runs (NOTE: double
         underscore — LANGSMITH__*, NOT bare LANGSMITH_*; the bare form
         configures LangChain's tracer but NOT the backend's per-policy +
         rollup feedback writes):
@@ -89,7 +89,7 @@ Setup complete. Your next steps to actually evaluate the agent:
      step 1 stood the world up) and runs plurai-run-simulation against that deployed
      mock service — no manual --mock-service-url needed. On any
      scenario failure, it auto-engages the dual-agent diagnostic
-     protocol with the backend Claude that owns the mock-env
+     protocol with the backend that owns the mock-env
      filesystem.
 
      Each scenario produces a LangSmith trace with:

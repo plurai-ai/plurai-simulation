@@ -34,8 +34,12 @@ the agent added, changed and removed. A chunk of the knowledge base ships as its
 index, text and heading path (metadata.heading_path, the only metadata kept); a chunk_idx written as
 a numeral string lands as a number, and metadata written as a Python literal (a dict's repr) is read
 with ast.literal_eval, never evaluated, and dropped when it is not one. rag_corpus/relationships.json
-ships each link as its two ends and its type. grounding_ledger.yaml ships its tool entries alone: the
-agent facts and entities go, and of each evidence record only its origin, tier, verdict, value, observed
+ships each link as its two ends and its type. rag_corpus/ holds only the last knowledge base the
+Plugin built, so each knowledge base's corpus ships from its knowledge_graph.json under
+artifacts/knowledge/: each chunk as its id, document name, index, text and heading path, and of its
+links only the section links (parent_section, next_section), each as its two ids and its type. A chunk
+a knowledge graph carries does not ship again in rag_corpus/chunks.json. grounding_ledger.yaml ships
+its tool entries alone: the agent facts and entities go, and of each evidence record only its origin, tier, verdict, value, observed
 calls and types and its units remain, every trace id in units replaced by the withheld marker so only
 their count ships (evidence and part hashes, windows, sources and citations go). The undeclared list keeps each name, tier and observation. The trace brief's
 anomalies_noise.md ships as its anomaly headings (key, occurrences and conversations) alone, each followed
@@ -59,8 +63,9 @@ Over the soft limit, transcripts are cut in a fixed order and each cut is record
 beside a transcript always going before it: earlier Runs' tool calls, then earlier Runs' later
 trials, then earlier Runs whole, then the scored Run's later trials' tool calls but the first that
 did not pass, then those later trials, then every remaining tool call file, then the scored Run's
-passing conversations, then attachments, then the text of the knowledge base's chunks (a passages
-cut); only past the hard ceiling does the script refuse.
+passing conversations, then attachments, then the text of the knowledge base's chunks, in
+rag_corpus/ and every knowledge graph (a passages cut); only past the hard ceiling does the script
+refuse.
 
 Exit 0 with the page written. Exit 2 when a precondition fails (Python below the floor, usage,
 template not a report page or its data-report-schema attribute off its embedded schema, out path
@@ -161,6 +166,8 @@ BARE_HOST = re.compile(r'(?i)(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(
 SCENARIO_WORLD = 'artifacts/scenarios/*/initial_world_state.yaml'
 RECORD_KEYS = ('_entity_type', 'casenumber', 'ordernumber', 'name', 'subject', 'firstname', 'lastname', 'title', 'status')
 CHUNKS = 'rag_corpus/chunks.json'
+GRAPHS = 'artifacts/knowledge/*/*/knowledge_graph.json'
+SECTION_LINKS = ('parent_section', 'next_section')
 NUMERAL = re.compile(r'^\d+$')
 RELIED_ON = 'x-relied-on'
 CAUGHT = 'x-caught'
@@ -698,6 +705,26 @@ def read_chunks(chunks: Any) -> Any:
     return [read_chunk(chunk) if isinstance(chunk, dict) else chunk for chunk in chunks]
 
 
+def read_graph(graph: Any) -> Any:
+    if not isinstance(graph, dict) or not isinstance(graph.get('relationships'), list):
+        return graph
+    return {**graph, 'relationships': [link for link in graph['relationships'] if isinstance(link, dict) and link.get('type') in SECTION_LINKS]}
+
+
+def graph_nodes(files: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        node for path, graph in files.items() if matches(GRAPHS, path) and isinstance(graph, dict)
+        for node in graph.get('nodes') or [] if isinstance(node, dict) and isinstance(node.get('properties'), dict)
+    ]
+
+
+def ungraphed(chunks: Any, graphs: dict[str, Any]) -> Any:
+    carried = {(node['properties'].get('doc_name'), node['properties'].get('chunk_idx')) for node in graph_nodes(graphs)}
+    if not carried or not isinstance(chunks, list):
+        return chunks
+    return [chunk for chunk in chunks if not (isinstance(chunk, dict) and (chunk.get('name'), chunk.get('chunk_idx')) in carried)]
+
+
 def read_evidence(evidence: Any) -> Any:
     if not isinstance(evidence, dict):
         return evidence
@@ -1035,8 +1062,15 @@ def degrade(files: dict[str, Any], soft: int, playing: str | None = None) -> lis
     passages = [chunk for chunk in files.get(CHUNKS) or [] if isinstance(chunk, dict) and 'text' in chunk]
     for chunk in passages:
         del chunk['text']
-    if passages:
-        cut.append({'kind': 'passages', 'items': [CHUNKS]})
+    graphed: list[str] = []
+    for path in sorted(files):
+        contents = [node['properties'] for node in graph_nodes({path: files[path]}) if 'page_content' in node['properties']]
+        for properties in contents:
+            del properties['page_content']
+        if contents:
+            graphed.append(path)
+    if passages or graphed:
+        cut.append({'kind': 'passages', 'items': ([CHUNKS] if passages else []) + graphed})
     return cut
 
 
@@ -1100,6 +1134,8 @@ def fill(report: str, workdir: Path) -> tuple[str, dict[str, Any]]:
             count_egress(value)
         if pattern == CHUNKS:
             value = read_chunks(value)
+        if pattern == GRAPHS:
+            value = read_graph(value)
         if pattern == LEDGER:
             value = read_ledger(value)
         if pattern in (TRANSCRIPT, TRIAL_TRANSCRIPT):
@@ -1114,6 +1150,8 @@ def fill(report: str, workdir: Path) -> tuple[str, dict[str, Any]]:
             read_context(path, projected, scored)
         projected = world_of(pattern, path, projected, worlds)
         files[path] = scrub_warnings(projected, scrub) if pattern == RUN_WARNINGS else scrub_all(projected, scrub)
+    if CHUNKS in files:
+        files[CHUNKS] = ungraphed(files[CHUNKS], files)
     cut = degrade(files, page['soft'], playing)
     carried = sorted(conversation_of(path) for path in binaries if path in files)
     if carried:

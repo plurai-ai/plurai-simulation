@@ -4716,7 +4716,7 @@ def cmd_env_check(args: argparse.Namespace) -> int:
             else:
                 print(f'provider {provider}: found ({where})' if where else f'provider {provider}: missing')
     env_file = env_file_label(doc, workdir)
-    print(f'looked in: the environment Claude Code passes to commands, {env_file if env_file else "no env file (none declared, no .env found)"}'
+    print(f'looked in: this session\'s environment, {env_file if env_file else "no env file (none declared, no .env found)"}'
           + (', the model providers\' default credential files' if args.providers else ''))
     return 1 if missing else 0
 

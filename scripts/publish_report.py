@@ -228,6 +228,7 @@ JOB_LABELS: dict[tuple[str, str], Any] = {
     ('corpus', 'building_graph'): 'Building the knowledge graph',
     ('corpus', 'enriching'): 'Enriching the knowledge graph',
     ('corpus', 'synthesizing'): 'Writing questions from your knowledge',
+    ('corpus', 'knowledge_insights'): 'Mapping your knowledge base: topics and conflicts',
     ('corpus', 'done'): 'Knowledge base ready',
     ('env', 'generating'): 'Building the mocked world',
     ('env', 'verifying'): 'Checking the mocked world',

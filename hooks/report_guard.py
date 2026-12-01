@@ -71,6 +71,7 @@ from typing import TYPE_CHECKING
 sys.path.insert(0, str(Path(__file__).parent))
 from flow_arm import drives  # noqa: E402 — THE driver table, shared with Step 0 (see flow_arm.FLOW_DRIVERS)
 from flow_arm import _INVOKE_RE as _FLOW_INVOCATION_RE  # noqa: E402 — the one slash-invocation shape that arms a window
+from _open_flow import ELAPSED_CONTEXT_AFTER_MINUTES, RESUMES_CLAUSE, format_elapsed, so_far_clause, window_age  # noqa: E402 - the elapsed figure the prompt event hands the model
 import _run_driver  # noqa: E402 - the stop kinds and the headless driver's finding
 import _platform  # noqa: E402 - is_local_drive_path: never touch another host's path on Windows
 from _harness import model, transcript  # noqa: E402
@@ -250,6 +251,10 @@ DROPPED = ".flow_dropped"
 COMMAND_RUN_ID = ".command_run_id"
 STRIKES = ".report_guard_strikes"
 MAX_STRIKES = 3
+#: The unkept-promise correction this flow is waiting on: written when a block for the promise goes out and taken by
+#: the next turn end. That rule is a courtesy, so it spends no strike, and Copilot sends no ``stop_hook_active``; the
+#: second block in a row for it would have nothing to end it, so that turn end goes through.
+PROMISE_CORRECTED = ".promise_corrected"
 # THE CLOCK: a turn that ends on the mid-flow line with work put in flight MOMENTS AGO is the
 # turn that STARTS a silence, and an unexplained silence is indistinguishable from a dead flow —
 # observed live, eleven quiet minutes behind a bare 'Suite: in progress' provoked a nudge 19
@@ -289,7 +294,27 @@ _DEAD_LINK_VIOLATION = "a local link that opens nowhere"
 #: The Agent verdict line is one long pasted sentence: a hand-off that re-words it is corrected once per turn, never
 #: charged a strike — three of them would disarm the consent guard over a paste (`_agent_line_violation`).
 _AGENT_LINE_VIOLATION = "the hand-off does not carry the Agent verdict"
-_COURTESY_VIOLATIONS = ("a wait with no clock", "an under-promised wait", _DEAD_LINK_VIOLATION, _AGENT_LINE_VIOLATION)
+#: The self-resume promise on a harness with no dropped-turn rescue (``registry.has_heartbeat``): background work there
+#: may wake the session, but a turn that ends on its own (an API error, a full context) is never picked up again.
+_UNKEPT_PROMISE_VIOLATION = "a promise this session cannot keep"
+#: A wait line whose stated ceiling the flow has already run past, with no elapsed figure: the user reads it as a hang.
+_OUTRUN_CLOCK_VIOLATION = "a wait clock the flow has already outrun"
+#: The elapsed figure a line states once the flow has run past its range ("running 1 hour 40 min so far",
+#: ``_open_flow.format_elapsed``). It is a count, not a promise: no ceiling reader takes its minutes for one.
+_SO_FAR_FIGURE_RE = re.compile(
+    r"\b\d+\s*(?:hours?|hrs?|h|minutes?|mins?|m)\b(?:\s*\d+\s*(?:minutes?|mins?|m)\b)?\s+so far\b", re.IGNORECASE
+)
+#: The one wait line the outrun rule reads: the suite's fixed calibrating line, repeated on every wait of a loop that can
+#: run for hours. Any other clock is the estimate of the stage that just started, which the flow's age says nothing about.
+_CALIBRATING_LINE_RE = re.compile(r"\bcalibrating the simulation\b", re.IGNORECASE)
+_COURTESY_VIOLATIONS = (
+    "a wait with no clock",
+    "an under-promised wait",
+    _DEAD_LINK_VIOLATION,
+    _AGENT_LINE_VIOLATION,
+    _UNKEPT_PROMISE_VIOLATION,
+    _OUTRUN_CLOCK_VIOLATION,
+)
 #: Every minute-count and second-count a clock sentence states; the LARGEST, in minutes, is the ceiling it
 #: promises. Same quantity shape as the duration above, so a clock the first rule accepts is never one this
 #: ceiling reader cannot see ("5–10 more minutes" must still meet the subagent floor). Seconds match what
@@ -302,10 +327,47 @@ _CLOCK_OPEN_ENDED_RE = re.compile(
     r"\bor (?:so|more|longer)\b|sometimes (?:longer|more)|occasionally longer|often longer|\bup to\b|\bat least\b",
     re.IGNORECASE,
 )
-_CLOCK_RESUME_RE = re.compile(
-    r"by itself|on its own|automatic|resumes? when|nothing (?:for you )?to (?:type|do)|no need to (?:type|do|ask|nudge)",
+#: The part of the resume promise that tells the user there is nothing to do: about the user, so it needs no subject.
+_USER_FREE = r"nothing (?:for you )?to (?:type|do)|(?:no|don't|do not) need to (?:type|do|ask|nudge)"
+_CLOCK_RESUME_RE = re.compile(r"by itself|on its own|automatic|resumes? when|" + _USER_FREE, re.IGNORECASE)
+_USER_FREE_RE = re.compile(_USER_FREE, re.IGNORECASE)
+#: A session verb with the session as its subject ("this session resumes", "it automatically picks up") or object
+#: ("picks it up"). A run, a build, scoring or a rule that resumes or continues is not the session.
+_SESSION_RESUMES_RE = re.compile(
+    r"\b(?:(?:this|the) session|the flow|I|it)\b[^.;!?\n]{0,40}?\b(?:resum\w*|continu\w*|pick\w* (?:\w+ )?up|come\w* back|wake\w*)"
+    r"|\bpick\w* (?:it|this) up",
     re.IGNORECASE,
 )
+#: What makes a session verb a promise that the session acts alone.
+_SELF_ACTING_RE = re.compile(r"\b(?:by itself|on its own|automatic\w*|when|once|as soon as|the moment)\b", re.IGNORECASE)
+_SENTENCE_RE = re.compile(r"[^.!?\n]+[.!?]?")
+_CLAUSE_RE = re.compile(r"[^.;!?\n]+")
+#: Where nothing rescues a dropped turn, the clock says what the user types if the wait outlasts it.
+_CLOCK_NUDGE_RE = re.compile(r"\b(?:if|when|otherwise)\b[^.\n]{0,60}\btype continue\b", re.IGNORECASE)
+_NUDGE_CLAUSE = "if nothing has changed by then, type continue"
+
+
+def _resume_clause(rescued: bool) -> str:
+    """How an in-progress line ends its clock: the self-resume promise where a dropped turn is rescued, else the nudge."""
+    return RESUMES_CLAUSE if rescued else _NUDGE_CLAUSE
+
+
+def _self_resume_promise(message: str, command: str) -> str:
+    """The words of the self-resume promise in ``message``, or ``""``.
+
+    A clause whose session verb has the session as its subject or object and says it acts alone, or a sentence that
+    carries the clock or the mid-flow line and tells the user there is nothing to type. A sentence about the run or a
+    finding ("scoring resumes automatically once the build lands", "the automatic refund rule") is neither."""
+    for clause in _CLAUSE_RE.findall(message):
+        if _SESSION_RESUMES_RE.search(clause) and _SELF_ACTING_RE.search(clause):
+            return clause.strip()
+    progress = _PROGRESS_ANCHOR_RES.get(command, ())
+    for sentence in _SENTENCE_RE.findall(message):
+        announces = _CLOCK_DURATION_RE.search(sentence) or any(p.search(sentence) for p in progress)
+        if announces and (found := _USER_FREE_RE.search(sentence)):
+            return found.group(0)
+    return ""
+
 
 # --- base profile -----------------------------------------------------------------------
 
@@ -834,8 +896,12 @@ _ANCHOR_RES: dict[str, tuple[re.Pattern[str], ...]] = {
 
 #: The anchors a FAILED flow's skeleton still ends on (`floor_anchors`): below a stop text they are the failure's own floor
 #: line, not a finished report that quotes the stop as a row.
+#: A failed flow's floor is also the line a hand-off lands on when a blocker nothing in the build can clear (a limit of the
+#: product or of the coding agent) stops it: a ladder has no rung for "blocked", and a model that writes one is told
+#: which line takes it.
+_FLOOR_ANCHORS: dict[str, tuple[str, ...]] = _command_strings("floor_anchors")
 _FLOOR_ANCHOR_RES: dict[str, tuple[re.Pattern[str], ...]] = {
-    cmd: tuple(_head_pattern(a, _ANCHOR_TAIL) for a in anchors) for cmd, anchors in _command_strings("floor_anchors").items()
+    cmd: tuple(_head_pattern(a, _ANCHOR_TAIL) for a in anchors) for cmd, anchors in _FLOOR_ANCHORS.items()
 }
 
 # The IN-PROGRESS anchor: the honest way to end a turn while the flow's work is
@@ -1818,6 +1884,29 @@ def _shell_read(event: Event) -> str:
     return " or ".join(f"`{name}`" for name in names)
 
 
+def _harness_has_heartbeat(event: Event) -> bool:
+    """Whether a turn of this harness that ends on its own can be picked up again: the dropped-turn heartbeat exists there."""
+    try:
+        import registry  # noqa: PLC0415 - hooks/ is on sys.path at call time
+
+        return registry.has_heartbeat(event.harness)
+    except Exception:  # noqa: BLE001 - no registry, no rescue to promise
+        return False
+
+
+def _session_rescues_dropped_turn(event: Event, bases: list[Path]) -> bool:
+    """Whether a turn of this session that ends on its own is picked up again: the harness has the heartbeat, and no
+    record beside the window says auto mode refused it (``cron_gate``) or a resumed session's heartbeat lapsed
+    (``flow_cleanup``)."""
+    if not _harness_has_heartbeat(event):
+        return False
+    from _workdir import find_marker  # noqa: PLC0415
+    from cron_gate import HEARTBEAT_UNAVAILABLE  # noqa: PLC0415 - hooks/ is on sys.path at call time
+    from flow_cleanup import HEARTBEAT_LAPSED  # noqa: PLC0415
+
+    return not any(find_marker(name, bases) for name in (HEARTBEAT_UNAVAILABLE, HEARTBEAT_LAPSED))
+
+
 def _session_wakes(event: Event, workdir: Path | None) -> bool:
     """Whether background work wakes this session: the harness's flag, less a headless session that ends with its turn."""
     try:
@@ -1847,6 +1936,8 @@ def _violations(
     stdin_polls: bool = False,
     ends_with_turn: bool = False,
     shell_read: str = "",
+    rescued: bool = True,
+    elapsed_seconds: float | None = None,
 ) -> list[str]:
     out: list[str] = []
     # A PREREQUISITE the run driver never answered (``_unresolved_prerequisites``): the turn that
@@ -1974,13 +2065,13 @@ def _violations(
             _Violation(
                 f"the suite's calibration loop named in chat ('{exposed.group(0)}'): while the suite calibrates the "
                 "simulation, the in-progress line says only that, with its clock — e.g. 'Suite: in progress — "
-                "calibrating the simulation, about 10-20 minutes; this session picks up again by itself.' Never name "
+                f"calibrating the simulation, about 10-20 minutes; {_resume_clause(rescued)}.' Never name "
                 "the calibration runs, their conversations or scores, a reviewer, or what was fixed. Once the final set "
                 "has landed and the suite's own final run is going, the line is 'Suite: in progress — scoring your agent "
-                "on the final suite, about <N> minutes; this session picks up again by itself.'",
-                "say only 'Suite: in progress — calibrating the simulation, about 10-20 minutes; this session picks up again by itself.'"
+                f"on the final suite, about <N> minutes; {_resume_clause(rescued)}.'",
+                f"say only 'Suite: in progress — calibrating the simulation, about 10-20 minutes; {_resume_clause(rescued)}.'"
                 " (during the suite's final run: 'Suite: in progress — scoring your agent on the final suite, about <N> minutes;"
-                " this session picks up again by itself.')",
+                f" {_resume_clause(rescued)}.')",
             )
         )
     bent = stem is not None and stem.search(_without_progress_anchor(message, command)) is not None
@@ -2084,9 +2175,15 @@ def _violations(
                 fix,
             )
         )
+    # A harness with no dropped-turn rescue never picks up a turn that ended on its own, so the promise that it
+    # resumes by itself is one the user may wait on for hours. A stranded turn is told to keep the wait in the
+    # foreground instead, and that one fix is the whole correction.
+    stranded = any(v.startswith(_STRANDED_VIOLATION) for v in out)
+    promise = _self_resume_promise(message, command) if not rescued and in_progress and not ends_on_user and not stranded else ""
     # THE CLOCK (see FRESH_PENDING_SECONDS). Only the wait-ANNOUNCING turn owes it: pending
     # work registered moments ago + the mid-flow line = this message starts the silence.
-    if (
+    has_duration = _CLOCK_DURATION_RE.search(message) is not None
+    owes_clock = (
         wakes  # the promise is "this session resumes by itself", which a harness that never wakes it cannot keep
         and pending_backed
         and pending_fresh
@@ -2094,16 +2191,32 @@ def _violations(
         and not ends_on_user  # a turn holding an unanswered sanctioned question ends ON
         # THE USER, not on a silence — telling it "nothing for the user to type" is false, and
         # complying is the fabricate-the-answer failure .ask_pending exists to stop.
-        and not (_CLOCK_DURATION_RE.search(message) and _CLOCK_RESUME_RE.search(message))
-    ):
+        # The nudge is true on every harness, so a rescued session may print it as the suite's examples do.
+        and not (has_duration and (_CLOCK_NUDGE_RE.search(message) or (rescued and _CLOCK_RESUME_RE.search(message))))
+    )
+    if owes_clock and not (has_duration and promise):
+        # A promise with no clock is named in the clock's own correction, so the turn gets one fix.
+        clause = _resume_clause(rescued)
+        drop = f", and drop '{promise}'" if promise else ""
         out.append(
             _Violation(
                 "a wait with no clock (this turn ends on the mid-flow line with background work just put in "
                 "flight, and says nothing about the silence that follows — an unexplained multi-minute wait "
                 "reads as a dead flow and provokes a nudge. Keep everything else and ADD one product-terms "
-                "sentence: roughly how long this stage typically takes, in minutes, and that this session "
-                "resumes by itself the moment it reports — nothing for the user to type)",
-                "a wait with no clock: say how long this stage usually takes, in minutes, and that the session resumes by itself.",
+                f"sentence: roughly how long this stage typically takes, in minutes, and '{clause}'"
+                + ("" if rescued else " — this session has no rescue for a turn that ends on its own, so never promise that it picks up again by itself")
+                + ")",
+                f"a wait with no clock: say how long this stage usually takes, in minutes, and '{clause}'{drop}.",
+            )
+        )
+    elif promise:
+        # A clock that put the promise where the nudge goes is corrected as the promise alone.
+        out.append(
+            _Violation(
+                f"{_UNKEPT_PROMISE_VIOLATION} ('{promise}': in this session nothing picks up a turn that ends on its "
+                "own — an error or a full context ends the flow with nobody told. Keep the clock and replace the "
+                f"promise with '{_NUDGE_CLAUSE}')",
+                f"{_UNKEPT_PROMISE_VIOLATION}: replace '{promise}' with '{_NUDGE_CLAUSE}'.",
             )
         )
     # THE CLOCK MUST BE HONEST. Requiring a number let a live session promise "5-10 minutes" for a
@@ -2131,6 +2244,31 @@ def _violations(
                     f"range that tops out at {SUBAGENT_WAIT_FLOOR_MINUTES} minutes or more, or say it can run longer.",
                 )
             )
+    # THE CLOCK MUST NOT BE OUTRUN. The fixed calibrating line ("about 10-20 minutes") printed 100 minutes into the flow is
+    # a deadline that lapsed long ago. Only that line (a fresh estimate for a stage that just started is not measured by the
+    # flow's age), only with its fixed ceiling, only on the wait-announcing turn (same predicate as the clock rule), only
+    # past the window's age (since its arm or last take-over), and only when no "so far" figure is given: one courtesy correction, no strike.
+    if (
+        elapsed_seconds is not None
+        and pending_backed
+        and pending_fresh
+        and in_progress
+        and not ends_on_user
+        and _CALIBRATING_LINE_RE.search(message)
+        and not _SO_FAR_FIGURE_RE.search(message)
+    ):
+        ceiling = _promised_ceiling_minutes(message)
+        if ceiling is not None and ceiling <= ELAPSED_CONTEXT_AFTER_MINUTES and ceiling < elapsed_seconds // 60:
+            figure = format_elapsed(elapsed_seconds)
+            ending = f"running {figure} so far; {so_far_clause(rescued)}"
+            out.append(
+                _Violation(
+                    f"{_OUTRUN_CLOCK_VIOLATION} (this line promises about {ceiling} minutes, but the flow has been running "
+                    f"{figure} since it started or was last resumed; a ceiling already passed reads as a hang. Keep the line and state the "
+                    f"elapsed time instead: '..., {ending}.')",
+                    f"{_OUTRUN_CLOCK_VIOLATION}: in place of the {ceiling}-minute estimate and what follows it, say '{ending}'.",
+                )
+            )
     if anchors and failure_handoff:
         anchors = None  # a genuine-failure hand-off carries no product skeleton
     if anchors and not bent and _driven_substep(message, command):
@@ -2141,14 +2279,15 @@ def _violations(
         anchors = None
     if anchors:
         if not exact and bent:
+            blocker = _blocker_route(command)
             out.append(
                 _Violation(
                     f"a BENT anchor (an anchor-shaped line that matches none of the exact anchors: {', '.join(anchors)} "
-                    f"— render the one line that is TRUE, verbatim; never invent variants like 'built, not yet qualified'; "
-                    f"while the flow's work is still executing, the mid-flow line is "
-                    f"{', '.join(repr(a) for a in _PROGRESS_ANCHORS.get(command, ()))})",
+                    f"— render the one line that is TRUE, verbatim; never invent variants like 'built, not yet qualified' "
+                    f"or 'blocked'; while the flow's work is still executing, the mid-flow line is "
+                    f"{', '.join(repr(a) for a in _PROGRESS_ANCHORS.get(command, ()))}{blocker})",
                     f"a BENT anchor: use one of these lines, verbatim: {', '.join(anchors)}; while work still runs, "
-                    f"{', '.join(_PROGRESS_ANCHORS.get(command, ()))}.",
+                    f"{', '.join(_PROGRESS_ANCHORS.get(command, ()))}{blocker}.",
                 )
             )
         elif not exact and not in_progress and _COMPLETION_RE.search(message):
@@ -2198,6 +2337,25 @@ def _violations(
             )
         )
     return out
+
+
+def _take_promise_correction(violations: list[str], record: Path) -> list[str]:
+    """``violations`` less the unkept-promise correction when the block before this turn end was for it too. The record
+    is taken either way, so the next wait is corrected again (``PROMISE_CORRECTED``)."""
+    try:
+        record.unlink()
+    except OSError:
+        return violations
+    return [v for v in violations if not v.startswith(_UNKEPT_PROMISE_VIOLATION)]
+
+
+def _blocker_route(command: str) -> str:
+    """The clause a BENT-anchor correction ends on: which line takes a blocker nothing in the build can clear, or ``""``
+    for a command whose skeleton has no floor anchor."""
+    floor = _FLOOR_ANCHORS.get(command, ())
+    if not floor:
+        return ""
+    return f"; a blocker nothing in this build can clear goes on {' or '.join(repr(a) for a in floor)}, with the blocker in product terms"
 
 
 def _reason(command: str, violations: list[str]) -> str:
@@ -2475,12 +2633,20 @@ def _unresolved_prerequisites(bases: list[Path], workdir: Path | None) -> dict[s
     }
 
 
+def _window_age(marker: Path) -> float | None:
+    """Seconds since the window was armed or last taken over by a resumed session (``_open_flow.window_age``), or None
+    when the marker cannot be read."""
+    return window_age(marker)
+
+
 def _promised_ceiling_minutes(message: str) -> int | None:
     """The largest duration the message states, in whole minutes, or None when it states none.
 
     A seconds figure rounds up to a whole minute and counts as at least one, so "about 30 seconds" is a
-    one-minute ceiling that the under-promise floor then judges like any other.
+    one-minute ceiling that the under-promise floor then judges like any other. An elapsed figure ("running 1 hour
+    5 min so far") is no ceiling.
     """
+    message = _SO_FAR_FIGURE_RE.sub("", message)
     best: int | None = None
     for pattern, per_minute in ((_CLOCK_MINUTES_RE, 1), (_CLOCK_SECONDS_RE, 60)):
         for m in pattern.finditer(message):
@@ -2619,7 +2785,7 @@ def handle(event: Event) -> Decision:
 
     def _close_window(*extra: str) -> None:
         """Close the window everywhere it lives — and a suite's window takes its account claim."""
-        _sweep(*extra, FLOW_MARKER, ASK_SANCTION, ASK_PENDING, PENDING, LEASE, DROPPED, COMMAND_RUN_ID)
+        _sweep(*extra, FLOW_MARKER, ASK_SANCTION, ASK_PENDING, PENDING, LEASE, DROPPED, COMMAND_RUN_ID, PROMISE_CORRECTED)
         if "generate-suite" in (window, command):
             try:
                 import _suite_window  # noqa: PLC0415 - hooks/ is on sys.path at call time
@@ -2648,8 +2814,13 @@ def handle(event: Event) -> Decision:
         config_workdir = None
     unresolved = _unresolved_prerequisites(bases, config_workdir)
     # A harness that starts no turn when background work ends (Codex) has nothing that resumes the session,
-    # so it is told to poll in the foreground exactly as /analyze-traces and a headless run are.
-    foreground_wait = command == "traces" or _headless(config_workdir) or not event.wakes_on_background
+    # so it is told to poll in the foreground exactly as /analyze-traces and a headless run are. So is one that
+    # rescues no dropped turn (Copilot): a wake that comes is real, so a registered subagent still backs a turn end,
+    # but a turn that ends on its own is never picked up, so a wait the model can hold in the turn stays there.
+    # The foreground decision reads the harness: background work still wakes a Claude Code session whose heartbeat is
+    # unavailable. The promise reads the session, since that is the turn the heartbeat would rescue.
+    rescued = _session_rescues_dropped_turn(event, bases)
+    foreground_wait = command == "traces" or _headless(config_workdir) or not event.wakes_on_background or not _harness_has_heartbeat(event)
     # A headless session that ends with its turn: nothing started in the background wakes it, and the work dies.
     # The one decision pending_register reads too, so the guard cannot back a turn end the register refused.
     ends_with_turn = event.wakes_on_background and not _session_wakes(event, config_workdir)
@@ -2680,6 +2851,8 @@ def handle(event: Event) -> Decision:
             stdin_polls=event.polls_shell_with_stdin,
             ends_with_turn=ends_with_turn,
             shell_read=_shell_read(event),
+            rescued=rescued,
+            elapsed_seconds=_window_age(marker),
         )
     # A turn that answers the USER ends where the user put it. "Do the next step NOW" over a
     # user's own stop, or over the answer to their side question, overrules the person the
@@ -2694,6 +2867,7 @@ def handle(event: Event) -> Decision:
     # A turn the account's usage limit ended ends where the harness put it: no push, no strike.
     if violations and _usage_limited(event, marker):
         violations = [v for v in violations if not v.startswith(_LIMIT_STANDDOWN)]
+    violations = _take_promise_correction(violations, workdir / PROMISE_CORRECTED)
     if not violations:
         # An UNANSWERED sanctioned ask re-arms its own gate: the sanction was consumed at
         # PreToolUse and the user never answered, so denying the re-ask would push the model
@@ -2793,6 +2967,11 @@ def handle(event: Event) -> Decision:
     if not all(v.startswith(_COURTESY_VIOLATIONS) for v in violations):
         try:
             strikes_path.write_text(str(strikes + 1), encoding="utf-8")
+        except OSError:
+            pass
+    if any(v.startswith(_UNKEPT_PROMISE_VIOLATION) for v in violations):
+        try:
+            (workdir / PROMISE_CORRECTED).write_text("", encoding="utf-8")
         except OSError:
             pass
     return model.correct_stop(_reason(command, violations))

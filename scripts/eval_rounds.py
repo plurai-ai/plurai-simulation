@@ -2,18 +2,22 @@
 """Schedule the eval edit rounds an audit buys, and record each policy's FALSE-share trend across audits.
 
     scripts/eval_rounds.py schedule --audit <run dir | rows.json> --label <audit label> --stage <qualification|final> --loop "$ART/eval_loop.json"
+        [--gaps <gap receipt.json>]
 
 TRIGGER. A policy gets a bounded edit round when its FALSE share in the audit is at least :data:`FALSE_SHARE` over at
 least :data:`MIN_REDS` audited reds — whatever the causes. Audited reds are the policy's ``TRUE RED`` / ``FALSE RED`` /
 ``UNDECIDABLE`` units; its FALSE reds are those whose cause is the eval's own (:data:`EVAL_CAUSES`). A later row wins
-its unit, so a run dir's delta-appended audit counts once per unit.
+its unit, so a run dir's delta-appended audit counts once per unit. ``--gaps`` takes the JSON ``regressions.py gap-receipt``
+printed: each coverage gap it mints (``reown.mint``) adds a :data:`REOWN` round: a new policy that re-owns that ledger row, or
+(its ``route``) is worded from the finding or from its regression folder.
 
 BEFORE THE FINAL RUN (``--stage qualification``) a policy whose eval-owned FALSE reds are all ``prompt`` gets no round:
 judge accuracy is the optimizer's, and those rows still upload as labels. :data:`PREFINAL_PROMPT_ROUNDS_ENV` set to ``1``
 restores those rounds. ``--stage final`` (or none) schedules them as before.
 
-AFTER THE FINAL RUN (``--stage final``) ``schedule`` names no round (``edit_rounds: []``, ``postfinal_round: false``)
-unless :data:`POSTFINAL_EVAL_ROUND_ENV` is ``1``; its trend points are still recorded.
+AFTER THE FINAL RUN (``--stage final``) ``schedule`` names no policy round (``postfinal_round: false``) unless
+:data:`POSTFINAL_EVAL_ROUND_ENV` is ``1``; its trend points are still recorded. The ``--gaps`` :data:`REOWN` rounds are
+named at every stage: a minted check is advisory, and the suite creates it in the build that found the gap.
 
 CONVERGENCE. Each schedule appends one point per policy to ``policy_trend[]`` in the loop file. A point is compared with
 the policy's previous point of at least :data:`MIN_REDS` reds: when that point took an edit round and the share did not
@@ -33,7 +37,9 @@ NEVER SCORED. ``never-scored --report <final suite_diagnostics envelope> --loop-
 checks each ``policy_never_scored`` finding of a FINAL report: it is landed only by a re-steer that names the policy
 (a ``re-steer`` loop-log entry: a re-draw demands its premise) or by a named risk (the gate's ``named_risks``, or the
 run's :data:`LOOP_RISKS_FILENAME`: ``--name-untested`` names each one the gate does not as an ``untested_premise`` risk). A loop-log entry
-that ACCEPTED it is a violation either way. Exit 3 names each violation.
+that ACCEPTED it is a violation either way. Exit 3 names each violation. A check minted from a quality-loop finding (advisory:
+not in the score or verdict, ``release_verdict.quality_loop_policies`` off the run's workdir) is none of these: it is listed
+as ``advisory_new``, never a violation and never named untested.
 
 VOIDED. ``voided --audit <final run dir>`` reads whether the run's evidence is voided for an eval round: at least
 :data:`VOIDED_SHARE` of its conversations (every trial's; a stability retry is not one) carry a ``forced`` ``ENV`` row —
@@ -52,10 +58,11 @@ writes the file with no policy (exit 0), and
 (:data:`RULING_CAUSES`), which the NEXT build's ``/generate-evals`` folds into its eval intent — the rule repair happens
 where the rule is authored, off this run's path. :data:`POSTFINAL_EVAL_ROUND_ENV` set to ``1`` (the suite's bounded round runs again) flags nothing.
 
-``schedule`` prints ``{audit, edit_rounds: [{policy, mode, false_reds, audited_reds, false_share, causes, keep_red?}],
-non_converging}``; ``guard`` prints ``{reverted: [policy, …], named_risks: <n>}``; ``voided`` prints ``{voided,
-conversations, forced, share, missing}``. Without ``--loop``, ``guard`` writes the artifacts dir's ``eval_loop.json``
-(``$ART``, else ``$WORKDIR/artifacts``, else the resolved workdir's).
+``schedule`` prints ``{audit, edit_rounds: [{policy, mode, false_reds, audited_reds, false_share, causes, keep_red?} |
+{policy: null, mode: 'reown_obligation', finding, obligation_id, contract_ref}], non_converging}``; ``guard`` prints
+``{reverted: [policy, …], named_risks: <n>}``; ``voided`` prints ``{voided, conversations, forced, share, missing}``.
+Without ``--loop``, ``guard`` writes the artifacts dir's ``eval_loop.json`` (``$ART``, else ``$WORKDIR/artifacts``, else
+the resolved workdir's).
 Exit codes: 0 ok · 2 usage or unreadable input (a run with no audit included) · 3 (``never-scored``) a never-scored
 policy landed otherwise; (``voided``) the run is voided.
 """
@@ -87,6 +94,8 @@ EVAL_CAUSES = ('prompt', 'rubric', 'harness', 'type')
 RED_VERDICTS = ('TRUE RED', 'FALSE RED', 'UNDECIDABLE')
 NON_CONVERGING_RISES = 2
 NARROW, REWORK = 'narrow', 'rework_axis'
+#: The round a minted coverage gap buys (``--gaps``): the edit adds a policy that owns the ledger row the defect violates.
+REOWN = 'reown_obligation'
 LOOP_FILENAME = 'eval_loop.json'
 NEVER_SCORED = 'policy_never_scored'
 #: The run's loop-named risks, merged into the release verdict's ``named_risks`` (``release_verdict.loop_risks``).
@@ -158,13 +167,31 @@ def tally(rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     return out
 
 
+def reown_rounds(receipt: Any) -> List[Dict[str, Any]]:
+    """One :data:`REOWN` round per gap-receipt row whose ``reown.mint`` is true, in the receipt's order. ``receipt`` is
+    the printed ``{unowned_coverage_gaps: [...]}`` (a bare list reads the same); ValueError on anything else. A round
+    carries the mint's ``route`` when it is not a ledger row's (``finding``: worded from the finding's section;
+    ``regression``: from its folder's issue and trigger) and what ``mint-check --verify`` reads it on (``recorded``,
+    ``held_out``), and ``reword``: the check already minted for its finding, which the session edits instead of adding one."""
+    gaps = receipt.get('unowned_coverage_gaps') if isinstance(receipt, dict) else receipt
+    if gaps is None:
+        return []
+    if not isinstance(gaps, list):
+        raise ValueError('--gaps is not a gap receipt (no unowned_coverage_gaps list)')
+    return [{'policy': None, 'mode': REOWN, 'finding': g.get('finding_id'), 'obligation_id': g['reown'].get('obligation_id'),
+             'contract_ref': g['reown'].get('contract_ref'), **{k: g['reown'][k] for k in ('route', 'recorded', 'held_out', 'reword') if g['reown'].get(k) is not None}}
+            for g in gaps if isinstance(g, dict) and isinstance(g.get('reown'), dict) and g['reown'].get('mint') is True]
+
+
 def _previous(points: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return next((p for p in reversed(points) if p['audited_reds'] >= MIN_REDS), None)
 
 
-def schedule(rows: Sequence[Dict[str, Any]], label: str, loop: Dict[str, Any], skip_prompt_only: bool = False) -> Dict[str, Any]:
+def schedule(rows: Sequence[Dict[str, Any]], label: str, loop: Dict[str, Any], skip_prompt_only: bool = False,
+             reown: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
     """Append this audit's points to ``loop['policy_trend']`` (in place) and return the rounds it schedules; with
-    ``skip_prompt_only``, a policy whose eval-owned FALSE reds are all ``prompt`` gets none."""
+    ``skip_prompt_only``, a policy whose eval-owned FALSE reds are all ``prompt`` gets none. ``reown`` (:func:`reown_rounds`)
+    follows the policy rounds and is recorded on the audit entry as ``reown: [{finding, obligation_id}]``."""
     trend: List[Dict[str, Any]] = loop.setdefault('policy_trend', [])
     by_policy = {t['policy']: t for t in trend}
     rounds, flagged = [], []
@@ -190,9 +217,11 @@ def schedule(rows: Sequence[Dict[str, Any]], label: str, loop: Dict[str, Any], s
         if due:
             rounds.append({'policy': policy, 'mode': mode, **now, **({'keep_red': entry['keep_red']} if entry.get('keep_red') else {})})
     loop.setdefault('audits', [])
-    loop['audits'] = [a for a in loop['audits'] if a['audit'] != label] + [
-        {'audit': label, 'at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'edit_rounds': [r['policy'] for r in rounds]}]
-    return {'audit': label, 'edit_rounds': rounds, 'non_converging': flagged}
+    entry = {'audit': label, 'at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'edit_rounds': [r['policy'] for r in rounds]}
+    if reown:
+        entry['reown'] = [{'finding': r.get('finding'), 'obligation_id': r.get('obligation_id')} for r in reown]
+    loop['audits'] = [a for a in loop['audits'] if a['audit'] != label] + [entry]
+    return {'audit': label, 'edit_rounds': [*rounds, *reown], 'non_converging': flagged}
 
 
 def _trend_entry(loop: Dict[str, Any], policy: str) -> Dict[str, Any]:
@@ -297,15 +326,21 @@ def loop_risks(run_dir: Optional[Path]) -> List[Dict[str, Any]]:
     return [r for r in doc if isinstance(r, dict)] if isinstance(doc, list) else []
 
 
+def minted_policies(run_dir: Optional[Path]) -> set:
+    """The checks of the run's workdir minted from a quality-loop finding (``release_verdict.quality_loop_policies``)."""
+    return release_verdict.quality_loop_policies(release_verdict.run_workdir(Path(run_dir))) if run_dir else set()
+
+
 def never_scored_violations(report: Dict[str, Any], log_text: str, run_dir: Optional[Path]) -> List[str]:
     """One line per never-scored policy of a final report that the loop ACCEPTED, or landed with no re-steer naming it
-    and no named risk."""
+    and no named risk — never a check minted from a quality-loop finding (:func:`minted_policies`)."""
     detail = _detail(report)
     named = {r.get('policy') for r in _gate(detail).get('named_risks') or [] if isinstance(r, dict)}
     named |= {r.get('policy') for r in loop_risks(run_dir)}
     entries = _log_entries(log_text)
+    minted = minted_policies(run_dir)
     out = []
-    for policy in never_scored_policies(report):
+    for policy in (p for p in never_scored_policies(report) if p not in minted):
         if any('ACCEPTED' in body and _names(body, policy) for _, body in entries):
             out.append(f'{policy}: ACCEPTED in the loop log — a policy that scored nothing on the final run is never accepted')
         elif policy not in named and not any(kind == 're-steer' and _names(body, policy) for kind, body in entries):
@@ -317,9 +352,10 @@ def name_untested(run_dir: Path, policies: Sequence[str], unconfirmed: Sequence[
     """Add an ``untested_premise`` risk per policy to the run's :data:`LOOP_RISKS_FILENAME` (idempotent), named by the
     policy's display name in the run's workdir ``policies_config.yaml`` — its id only where it has none. A policy in
     ``unconfirmed`` (:func:`unconfirmed_premise_policies`) is marked ``premise_unconfirmed``: its decided cells are no
-    result, so the verdict keeps it named (``release_verdict._decided``)."""
+    result, so the verdict keeps it named (``release_verdict._decided``). A check minted from a quality-loop finding is
+    never named (:func:`minted_policies`)."""
     risks = loop_risks(run_dir)
-    have = {(r.get('kind'), r.get('policy')) for r in risks}
+    have = {(r.get('kind'), r.get('policy')) for r in risks} | {('untested_premise', p) for p in minted_policies(run_dir)}
     names = release_verdict.policy_display_names(release_verdict.run_workdir(Path(run_dir)))
     risks += [{'policy': p, 'display_name': names.get(p) or p, 'kind': 'untested_premise', 'catastrophic': False, 'untested': [],
                'detail': f'{p} had no result that counts on the final run', **({'premise_unconfirmed': True} if p in unconfirmed else {})}
@@ -430,6 +466,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument('--label', required=True, help="this audit's name in the trend (e.g. the run folder)")
     p.add_argument('--loop', help='the loop file holding policy_trend[] ($ART/eval_loop.json); omitted, nothing is recorded')
     p.add_argument('--stage', choices=('qualification', 'final'), help='the audited run: qualification leaves prompt-only policies unscheduled')
+    p.add_argument('--gaps', help='the JSON `regressions.py gap-receipt` printed: each minted gap adds a reown_obligation round')
     p = sub.add_parser('guard')
     p.add_argument('--result', required=True, help="end_edit_session's result: a JSON file, or '-' for stdin")
     p.add_argument('--scope-rows', action='append', default=[], help="the plugin's scope rows: a rows file or an audited run dir")
@@ -494,7 +531,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             violations = never_scored_violations(report, log_text, run_dir)
             for line in violations:
                 print(f'eval_rounds: never scored — {line}', file=sys.stderr)
-            print(json.dumps({'never_scored': never_scored_policies(report), 'violations': violations}))
+            minted = minted_policies(run_dir)
+            never = never_scored_policies(report)
+            print(json.dumps({'never_scored': [p for p in never if p not in minted], 'violations': violations,
+                              'advisory_new': [p for p in never if p in minted]}))
             return EXIT_NEVER_SCORED if violations else 0
         if args.cmd == 'guard':
             raw = sys.stdin.read() if args.result == '-' else Path(args.result).read_text(encoding='utf-8')
@@ -510,9 +550,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         loop_path = Path(args.loop) if args.loop else None
         loop = load_loop(loop_path)
-        result = schedule(read_rows(Path(args.audit)), args.label, loop, skips_prompt_only(args.stage))
-        if args.stage == 'final' and not postfinal_round():  # no eval round follows the suite's final run
-            result = {**result, 'edit_rounds': [], 'postfinal_round': False}
+        final = args.stage == 'final' and not postfinal_round()
+        reown = reown_rounds(json.loads(Path(args.gaps).read_text(encoding='utf-8'))) if args.gaps else []
+        result = schedule(read_rows(Path(args.audit)), args.label, loop, skips_prompt_only(args.stage), reown)
+        if final:  # no policy round follows the suite's final run; its advisory mints do
+            result = {**result, 'edit_rounds': list(reown), 'postfinal_round': False}
         if loop_path is not None:
             save_loop(loop_path, loop)
     except (OSError, ValueError) as exc:

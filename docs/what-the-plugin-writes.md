@@ -18,7 +18,7 @@ the plugin writes, and `/plurai-uninstall` removes each of them after you confir
 | Outside the project | `~/.plurai/tools/` | Plugin-owned virtualenvs for the mock contract checks. |
 | Outside the project | `~/.plurai/support_refs.jsonl` | One line for each install failure and each refused hook decision, so a failure the backend never saw still has a reference to quote. Nothing reads it but `plurai diagnose` and `/plurai-diagnose`, and nothing sends it. `PLURAI_NO_SUPPORT_REFS=1` turns it off. |
 | Outside the project | `~/.plurai/update_notice` | The day the update notice last read the public tag list (the file's modification time) and the newest release that read saw. `PLURAI_NO_UPDATE_NOTICE=1` turns the read off; see [Privacy and local state](data-and-privacy.md#privacy-and-local-state). |
-| Outside the project | `~/.plurai/mcp_connected` | The time Claude Code last connected the Plurai server. The setup's reconnect wait reads it. |
+| Outside the project | `~/.plurai/mcp_connected` | The time the Plurai server was last connected. The setup's reconnect wait reads it. |
 | Outside the project | `.plurai_url_split_*` | One marker a day in the temporary folder, written when a backend url differs between the MCP server and the shell. |
 
 `PLURAI_STATE_HOME` moves `suite_windows/`, `tools/` and `update_notice` to another folder; `flow/`, `pins/` and `credentials.json` stay under `~/.plurai/`.

@@ -92,7 +92,7 @@ def _arm(event: Event) -> None:
         return
 
     from _workdir import find_marker, flow_dir, marker_dirs, resolve_workdir
-    from flow_arm import FLOW_DRIVERS, open_evidence_epoch, sweep_residue
+    from flow_arm import FLOW_DRIVERS, open_evidence_epoch, record_owner, sweep_residue
 
     payload = {"session_id": event.session_id}
     # Read the window wherever it lives (session dir, legacy, agent dir): the same union every guard
@@ -146,6 +146,7 @@ def _arm(event: Event) -> None:
     import _run_driver  # noqa: PLC0415 - hooks/ is on sys.path at call time
 
     _run_driver.stamp(target, _run_driver.resolve(payload))
+    record_owner(target, event.cwd)
     # EXACTLY ONE WINDOW. The read is a union but the write is one directory, so a marker left in
     # another base by an earlier flow (a Step-0 arm that landed in the agent dir because the Bash
     # tool saw no session id) would outlive it: `flow-window.sh close` only clears $FLOWDIR, so that

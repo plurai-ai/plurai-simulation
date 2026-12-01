@@ -195,7 +195,7 @@ class AgentFault(Exception):  # plurai._protocol; exported as plurai.AgentFault,
 
 - `child._invoke_raise_kind`: immediately after the `_provider_unavailable(exc)` check, `isinstance(exc, AgentFault)` →
   `AGENT_RAISED_KIND`.
-- Read on the raised exception itself, never on its chain: a `HarnessFault` raised from an `AgentFault` stays the harness's.
+- Read on the raised exception itself: a `HarnessFault` raised from an `AgentFault` stays the harness's.
 - It notes no harness fault, so a `HarnessFault` constructed earlier in the same turn still wins (`_ledgered_harness_fault`
   runs first).
 - Read only in `invoke_agent`. Init, `seed_state`, `reset` and `invoke_pipeline` are unchanged.

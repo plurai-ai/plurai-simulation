@@ -23,8 +23,10 @@ rather than defaulted, because both read as a number the report never earned.
 THE PRODUCER CONTRACT (`schema: plurai-run/1`). `stage` is the run's stage (`RUN_STAGES`), from `--stage`
 or kept from the previous run.json on a rebuild, never inferred from a folder name; `scripts/runs_index.py`
 indexes it and names the scored run. Every `evals[]` row carries `verdict_tier` / `tier_source` / `severity` /
-`from_trace` (:func:`eval_tier_fields`): the tier is the one the backend serves for the eval set (`--eval-set-meta`, the
-eval set's `get_artifact_meta` answer), typed `null` / `unknown` when it was not read, never derived here.
+`from_trace` / `provenance` (:func:`eval_tier_fields`): the tier is the one the backend serves for the eval set (`--eval-set-meta`, the
+eval set's `get_artifact_meta` answer), typed `null` / `unknown` / `null` / `null` / `null` when it was not read, never derived here.
+A policy minted from a quality-loop finding (`provenance.kind: quality_loop`, advisory) also
+carries `fresh` and `regression` (:func:`quality_loop_counts`): its detection is read on fresh conversations only.
 THE SCORES are the SDK's, never this file's: before anything is read, `plurai scores refresh` recomputes the run's
 scores block (`run_summary.json` → `scores`, `plurai.scoring`) and each row's `result`, `score` (0-100) and
 `fail_reasons` are its attempt's entry, copied; `totals` carries the block's `suite_score`, `agent_verdict` and
@@ -66,7 +68,7 @@ import unicodedata
 from functools import lru_cache
 from pathlib import Path
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -205,6 +207,22 @@ def read_verdicts(d: Path) -> dict:
         return verdicts_file.read(d)
     except verdicts_file.VerdictsError as exc:
         raise SystemExit(str(exc)) from exc
+
+
+def stored_check_errors(out: Path) -> list[str]:
+    """The scenario dirs under ``out`` whose stored deterministic success check raised: a ``target_check_error`` breach
+    (owner ``gt@scenario``) in any of their ``verdicts.json``'s ``judging.measurement_integrity``. Warn-only: an
+    unreadable file names nothing here."""
+    hits = set()
+    for found in out.rglob(verdicts_file.FILENAME):
+        try:
+            integrity = verdicts_file.judging(verdicts_file.read(found.parent)).get('measurement_integrity')
+        except verdicts_file.VerdictsError:
+            continue
+        breaches = integrity.get('breaches') if isinstance(integrity, dict) else None
+        if isinstance(breaches, list) and any(isinstance(b, dict) and b.get('kind') == 'target_check_error' for b in breaches):
+            hits.add(found.relative_to(out).parts[0])
+    return sorted(hits)
 
 
 def run_record(transcript: object) -> dict:
@@ -1748,9 +1766,10 @@ EFFECTIVE_TIER_KEY = 'effective_tier'
 
 
 #: Where an `evals[]` row's tier came from (`tier_source`): `backend`, the eval set's served `policy_tiers`; `declared`,
-#: one of the plugin's own checks (`PLUGIN_CHECKS`), whose tier is set in code; or `unknown` — no eval-set meta was read,
-#: it lists no tier for the policy, or the tier is outside :data:`VERDICT_TIERS`.
-TIER_SOURCES = ('backend', 'declared', 'unknown')
+#: one of the plugin's own checks (`PLUGIN_CHECKS`), whose tier is set in code; `quality_loop`, a policy minted from a
+#: quality-loop finding (advisory, :func:`_quality_loop`); or `unknown` — no eval-set meta was read, it lists no tier for
+#: the policy, or the tier is outside :data:`VERDICT_TIERS`.
+TIER_SOURCES = ('backend', 'declared', 'quality_loop', 'unknown')
 
 
 def backend_policy_tiers(meta_path: Path, eval_set_id: str | None = None) -> dict[str, str] | None:
@@ -1804,24 +1823,34 @@ def policy_veto_capability(body: object) -> bool | None:
     :func:`served_tier` read as a bool: ``True`` for ``catastrophic`` or ``failing``, ``False`` for ``standard``,
     ``None`` for an UNKNOWN tier — which the caller reads as "could have", never as "could not".
     """
+    if _quality_loop(body) is not None:
+        return False  # a minted policy is advisory: it never vetoes
     tier = served_tier(body)
     return None if tier is None else tier in _VETO_TIERS
 
 
 def eval_tier_fields(name: str, bodies: Mapping[str, object] | None) -> dict:
-    """``{verdict_tier, tier_source, severity, from_trace}`` for one `evals[]` row — every key always present.
+    """``{verdict_tier, tier_source, severity, from_trace, provenance}`` for one `evals[]` row — every key always present.
 
     ``verdict_tier`` is :func:`served_tier` (the backend's effective tier) and ``tier_source`` is ``backend`` when there
-    is one, else ``None`` / ``unknown``; ``severity`` is the local body's declared ``severity`` string, else ``None``;
-    ``from_trace`` is :func:`_from_trace` (born from a production-trace failure). A policy the local eval set does not
-    hold (or an eval set that was not read: ``bodies`` is ``None``) is ``None`` / ``unknown`` / ``None`` / ``None``.
+    is one, else ``None`` / ``unknown``; ``severity`` is the local body's declared ``severity`` string, else ``None``
+    (:data:`ADVISORY` for a minted policy); ``from_trace`` is :func:`_from_trace` (born from a production-trace failure);
+    ``provenance`` is ``{kind: 'quality_loop', finding, obligation, tier: 'advisory', minted_in}`` for a policy minted from a
+    quality-loop finding (:func:`_quality_loop`), else ``None``. A minted policy is ``standard`` / ``quality_loop``. A policy
+    the local eval set does not hold (or an eval set that was not read: ``bodies`` is ``None``) is ``None`` / ``unknown`` /
+    ``None`` / ``None`` / ``None``.
     """
     body = (bodies or {}).get(name)
     tier = served_tier(body)
     severity = body.get('severity') if isinstance(body, dict) else None
-    return {'verdict_tier': tier, 'tier_source': 'backend' if tier is not None else 'unknown',
+    minted = _quality_loop(body)
+    if minted is not None:
+        tier, severity = 'standard', ADVISORY  # advisory: no weight; the band is the one field the report page shows for it
+    return {'verdict_tier': tier, 'tier_source': 'quality_loop' if minted is not None else 'backend' if tier is not None else 'unknown',
             'severity': severity.strip().lower() if isinstance(severity, str) and severity.strip() else None,
-            'from_trace': _from_trace(body)}
+            'from_trace': _from_trace(body),
+            'provenance': None if minted is None else {'kind': QUALITY_LOOP_KIND, **{k: minted[k] for k in ('finding', 'obligation')},
+                                                       'tier': 'advisory', 'minted_in': minted['minted_in']}}
 
 
 def eval_set_bodies(workdir: str | None, *, tiers: Mapping[str, str] | None = None) -> dict[str, object] | None:
@@ -2221,6 +2250,11 @@ def user_sim_summary(blocks: dict[str, dict]) -> dict | None:
                 if (beats := scripted_delivery(block))}
     if delivery:
         summary['scripted_delivery'] = delivery
+    # The entries the run did not reach because the simulated user LEFT after a corroborated agent defect, per scenario: their
+    # own bucket, never the undelivered count (that is coverage the run lost) and never a pass. Omitted when there are none.
+    blocked = {name: sorted(unreached) for name, block in sorted(blocks.items()) if (unreached := agent_defect_unreached(block))}
+    if blocked:
+        summary[AGENT_DEFECT_NA_REASON] = blocked
     # The simulator's LEDGER disagreements, which the backend folds BESIDE `anomalies` (never in it): an
     # over-counted beat, a self-report the plan could not resolve. They leave `clean` alone because
     # the transcript is on schedule, and are carried here so a reader still knows which turns to
@@ -2295,7 +2329,140 @@ def scripted_delivery(block: dict) -> list[dict]:
     landed.sort(key=lambda row: (not isinstance(row['landed'], int), row['landed'] if isinstance(row['landed'], int) else 0, row['beat']))
     missed = [{'beat': str(beat), 'kind': _beat_kind(record), 'landed': None, 'reason': _beat_reason(record)}
               for beat, record in sorted((undelivered if isinstance(undelivered, dict) else {}).items(), key=lambda item: str(item[0]))]
+    # An entry the run did not reach because the user left after a corroborated agent defect is MARKED, its producer reason
+    # kept verbatim: the mark is an overlay, and the report reads it apart from the coverage the run lost.
+    blocked = agent_defect_unreached(block)
+    for row in missed:
+        if (entry := blocked.get(row['beat'])) is not None:
+            row['unreached'] = AGENT_DEFECT_NA_REASON
+            row['blocked_by'] = {key: entry[key] for key in ('cause', 'give_up_turn') if key in entry}
     return landed + missed
+
+
+#: The backend's typed N/A marker for an owed entry the run did not reach because the simulated user LEFT after a
+#: corroborated agent defect: `user_sim_integrity.unreached_by_agent_defect` names the entries, and
+#: a beat cell carries `not_applicable_reason` with this token beside a stable `inconclusive_reason: not_applicable` (plus
+#: `blocked_by_agent_defect: {cause, give_up_turn, beats}`). Neither a pass nor lost coverage: the defect is charged once, on
+#: the finding the reply the user left after shows (:func:`agent_defect_finding`).
+AGENT_DEFECT_NA_REASON = 'blocked_by_agent_defect'
+#: The backend block that names those entries, `{beat id: {kind, reason, cause, give_up_turn, corroborated_by}}`.
+AGENT_DEFECT_UNREACHED_KEY = 'unreached_by_agent_defect'
+#: `finding_state` of a blocked scenario whose give-up is tied to a finding, and of one no red on that reply links yet.
+FINDING_ATTRIBUTED, FINDING_NOT_YET_ATTRIBUTED = 'attributed', 'not_yet_attributed'
+
+
+def agent_defect_unreached(block: object) -> dict[str, dict]:
+    """`{beat id: entry}` of the block's `unreached_by_agent_defect`, `{}` when it carries none (an older backend, or a
+    dialog that did not end on a corroborated agent defect). Unreadable entries are dropped, never guessed."""
+    raw = block.get(AGENT_DEFECT_UNREACHED_KEY) if isinstance(block, Mapping) else None
+    return {str(beat): dict(entry) for beat, entry in raw.items() if isinstance(entry, Mapping)} if isinstance(raw, Mapping) else {}
+
+
+def _blocked_marker(entry: Mapping) -> dict | None:
+    """The `blocked_by_agent_defect` marker of one `verdicts.json` eval, or None. An eval carries it when its reason is the
+    token (an SDK that types it) or its cell's `not_applicable_reason` is (one that does not). Only on the N/A axis
+    (:func:`eval_axis`): a pass or a fail is a verdict, and a cell re-typed not-measured (or skipped, or deferred) says
+    something else, whatever marker rides beside it."""
+    try:
+        if eval_axis(entry) != 'not_applicable':
+            return None
+    except ValueError:  # a state outside the contract: the row build names it; it is no blocked eval
+        return None
+    cell = entry.get('cell') if isinstance(entry.get('cell'), Mapping) else {}
+    if entry.get('reason') != AGENT_DEFECT_NA_REASON and cell.get('not_applicable_reason') != AGENT_DEFECT_NA_REASON:
+        return None
+    marker = cell.get(AGENT_DEFECT_NA_REASON)
+    return dict(marker) if isinstance(marker, Mapping) else {}
+
+
+def agent_defect_evals(entries: Mapping[str, Mapping]) -> dict[str, dict]:
+    """`{eval: its blocked_by_agent_defect marker}` for each eval of the scenario not reached because of an agent defect."""
+    return {str(name): marker for name, entry in entries.items() if isinstance(entry, Mapping) and (marker := _blocked_marker(entry)) is not None}
+
+
+def _int_turn(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def reacted_reply_turn(give_up_turn: object) -> int | None:
+    """The 0-based agent turn (`turn_idx`, the verdict cells' and the finding links' index) the give-up reacted to.
+
+    `give_up_turn` is the server's `dialog_outcome.turn_count` when the user left: the /user-turn cycle that carried the
+    agent's reply `turn_idx = k` drew the user's reaction to it and then counted to `k + 1`, so the reply the user left
+    after is `give_up_turn - 1`. None when that is no turn."""
+    turn = _int_turn(give_up_turn)
+    return turn - 1 if turn is not None and turn >= 1 else None
+
+
+def _link_turns(link: Mapping) -> set[int]:
+    """The agent turns one finding link sits on: its unit's `turn` (an int, or a list of them), else — a whole-conversation
+    unit (`turn: null`) — the turn of the reply its `act` names."""
+    turn = link.get('turn')
+    if turn is None and isinstance(link.get('act'), Mapping):
+        turn = link['act'].get('turn')
+    return {t for t in (turn if isinstance(turn, list) else [turn]) if _int_turn(t) is not None}
+
+
+def agent_defect_finding(links: Iterable[Mapping], item: str, give_up_turn: object) -> str | None:
+    """The finding the give-up is tied to: the `finding_attribution.json` link on the SAME conversation (`item`) whose red
+    sits on the agent reply the user left after (:func:`reacted_reply_turn`), its target a finding (never `none`). Never an
+    earlier red of the conversation: an unrelated defect is not what the user reacted to. When several findings link that
+    reply, the one most of its reds link (then by id). None when nothing does — the caller says `not_yet_attributed`."""
+    reacted = reacted_reply_turn(give_up_turn)
+    if reacted is None:
+        return None
+    counts: Counter[str] = Counter()
+    for link in links:
+        if not isinstance(link, Mapping) or str(link.get('item') or '') != item:
+            continue
+        to = link.get('to')
+        if not isinstance(to, str) or not to.strip() or to == 'none' or to.startswith('new:'):
+            continue
+        if reacted in _link_turns(link):
+            counts[to] += 1
+    return min(counts, key=lambda fid: (-counts[fid], fid)) if counts else None
+
+
+def attribution_links(run_dir: Path) -> list[dict]:
+    """The STANDING links of the run's `finding_attribution.json`: `scored_findings.standing_links` over the run's current
+    violation units (`run_units`), the one reading of "this red is this finding" the page and the replay planner share — a
+    link on a superseded attempt, or on a red the audit no longer upholds, is not one. `[]` when the run has no attribution
+    yet, the reader is not importable (this file copied out of the plugin) or the run cannot be read (said on stderr)."""
+    try:
+        import scored_findings  # noqa: PLC0415 - sibling under scripts/: THE reader of the attribution file
+    except ImportError:
+        return []
+    doc = scored_findings.read_attribution(run_dir)
+    if doc is None:
+        return []
+    try:
+        units = scored_findings.run_units(run_dir, scored_findings._run_items(run_dir))  # noqa: SLF001 - its one item reader
+        return [link for link in scored_findings.standing_links(doc, units).values() if isinstance(link, dict)]
+    except Exception as exc:  # noqa: BLE001 - a run whose violations cannot be read links nothing; the rows still build
+        print(f'note: the finding links of {run_dir.name} could not be read ({type(exc).__name__}: {exc}) — '
+              'a give-up the agent caused is shown not yet attributed', file=sys.stderr)
+        return []
+
+
+def agent_defect_block(integrity: object, evals: Mapping[str, Mapping], links: Iterable[Mapping], item: str) -> dict | None:
+    """The row's `blocked_by_agent_defect`: `{cause, give_up_turn, beats, evals, finding, finding_state}`, or None when the
+    scenario names nothing the agent's defect left unreached.
+
+    `beats` are the user-sim block's `unreached_by_agent_defect` entries (plus any a marked cell names), `evals` the evals
+    whose cell carries the marker. `cause` and `give_up_turn` are the backend's, off the first entry that states them.
+    `finding` is :func:`agent_defect_finding`; `finding_state` says whether one was found."""
+    unreached = agent_defect_unreached(integrity)
+    if not unreached and not evals:
+        return None
+    stated = [*(unreached[beat] for beat in sorted(unreached)), *(evals[name] for name in sorted(evals))]
+    cause = next((s['cause'] for s in stated if isinstance(s.get('cause'), str) and s['cause']), None)
+    give_up_turn = next((s['give_up_turn'] for s in stated if _int_turn(s.get('give_up_turn')) is not None), None)
+    beats = set(unreached)
+    for marker in evals.values():
+        beats.update(str(b) for b in marker.get('beats') or () if isinstance(b, (str, int)))
+    finding = agent_defect_finding(links, item, give_up_turn)
+    return {'cause': cause, 'give_up_turn': give_up_turn, 'beats': sorted(beats), 'evals': sorted(evals),
+            'finding': finding, 'finding_state': FINDING_ATTRIBUTED if finding else FINDING_NOT_YET_ATTRIBUTED}
 
 
 def _beat_kind(record: object) -> str | None:
@@ -3441,8 +3608,16 @@ def _run_reading(out: Path | None) -> object | None:
 
 
 #: A `provenance[].source` the eval gate verified against a production-trace obligation it handed out, matched
-#: case-insensitively. Keep in sync with the Plurai backend's `ProvenanceRef.TRACE_OBSERVED_PREFIX`, mirrored by value.
+#: case-insensitively. Keep in sync with the prefix the Plurai backend writes, mirrored by value.
 TRACE_OBSERVED_PREFIX = 'trace unit'
+#: The band the Plurai backend serves a quality-loop policy's cells, mirrored by value: no weight.
+ADVISORY = 'advisory'
+#: A `provenance[].source` that marks a policy minted from a quality-loop finding (`quality-loop finding <id> (minted in
+#: <run>)`), matched case-insensitively. Keep in sync with the prefix the Plurai backend writes, mirrored by value.
+QUALITY_LOOP_PREFIX = 'quality-loop finding'
+#: `evals[].provenance.kind` of such a policy: advisory — not in the score or the verdict.
+QUALITY_LOOP_KIND = 'quality_loop'
+_MINTED_IN = re.compile(r'\(\s*minted in\s+([^()]*?)\s*\)\s*$', re.IGNORECASE)
 
 
 def _axis_counts(cell: object) -> tuple[int, int, int] | None:
@@ -3462,6 +3637,50 @@ def _from_trace(body: object) -> bool | None:
     if not isinstance(refs, list) or not all(isinstance(ref, dict) for ref in refs):
         return None
     return any(str(ref.get('source') or '').strip().lower().startswith(TRACE_OBSERVED_PREFIX) for ref in refs)
+
+
+def _quality_loop(body: object) -> dict | None:
+    """``{finding, obligation, minted_in}`` of a policy minted from a quality-loop finding — its first provenance entry
+    whose ``source`` starts with :data:`QUALITY_LOOP_PREFIX` — else None. ``finding`` is the source text after the prefix
+    up to a space or ``(``; ``obligation`` the entry's ``ref``; ``minted_in`` the run a trailing ``(minted in <run>)`` names."""
+    refs = body.get('provenance') if isinstance(body, dict) else None
+    for ref in refs if isinstance(refs, list) else ():
+        source = str(ref.get('source') or '').strip() if isinstance(ref, dict) else ''
+        if not source.lower().startswith(QUALITY_LOOP_PREFIX):
+            continue
+        rest = source[len(QUALITY_LOOP_PREFIX):].strip()
+        finding = re.split(r'[\s(]', rest, maxsplit=1)[0]
+        minted = _MINTED_IN.search(rest)
+        obligation = ref.get('ref')
+        return {'finding': finding or None, 'obligation': (obligation.strip() or None) if isinstance(obligation, str) else None,
+                'minted_in': (minted.group(1) or None) if minted else None}
+    return None
+
+
+def regression_conversations(out: Path, workdir: Path | None, trial_dir: str = '') -> set[str]:
+    """The scenario dirs under ``out`` that replay a regression folder: those the run's own ``regression_replays`` block
+    names (``run_summary.json`` of the run dir — ``out``'s parent for a trial dir) and those a folder under
+    ``<workdir>/regressions`` is (:func:`_folder_for`: its name, or the one folder its name prefixes)."""
+    run_dir = out.parent if trial_dir else out
+    own = _schema_block(_read_json(run_dir / 'run_summary.json'), 'regression_replays', REGRESSION_REPLAYS_SCHEMA) \
+        if (run_dir / 'run_summary.json').is_file() else None
+    # Once each: the same folder named by the block and on disk is one folder, so a cut name still prefixes exactly one.
+    names = list(dict.fromkeys([*((own or {}).get('regressions') or {}), *(d.name for d in _regressions_on_disk(workdir))]))
+    return {d.name for d in scenario_dirs(out) if _folder_for(d.name, names) is not None}
+
+
+def quality_loop_counts(cells: Iterable[tuple[str, str]], regression: Collection[str]) -> dict:
+    """``{fresh: {failed, measured}, regression: {failed, measured}}`` of one quality-loop eval over its ``(scenario dir,
+    axis)`` cells: a decided cell (``passed`` / ``failed``) is measured, on ``regression`` when its dir replays a
+    regression folder (:func:`regression_conversations`), else fresh. Its detection is the fresh count: a replay of the
+    finding's own conversation re-finds the defect the policy was minted from."""
+    out = {'fresh': {'failed': 0, 'measured': 0}, 'regression': {'failed': 0, 'measured': 0}}
+    for scenario, axis in cells:
+        if axis in ('passed', 'failed'):
+            side = out['regression' if scenario in regression else 'fresh']
+            side['measured'] += 1
+            side['failed'] += axis == 'failed'
+    return out
 
 
 def issue_turn_evals(entry: Mapping, owner: str | None, cleared_on: object, axis: str,
@@ -3659,6 +3878,8 @@ _UNPOOLED_TOTALS = ('unscored_run', *C7_TOTALS)
 #: The eval-row keys that are counts (`_zero_counts`, `total`, the turn grain), summed by `pool_trials`.
 _POOLED_EVAL_COUNTS = ('passed', 'failed', 'not_applicable', 'not_measured', 'deferred', 'inconclusive', 'errored', 'skipped', 'total',
                        'passed_turns', 'decided_turns')
+#: A quality-loop eval's `{failed, measured}` splits (:func:`quality_loop_counts`), each summed over the trials.
+_POOLED_SPLIT_COUNTS = ('fresh', 'regression')
 
 
 def pool_trials(first: dict, specs: Sequence[dict | None]) -> None:
@@ -3687,10 +3908,16 @@ def pool_trials(first: dict, specs: Sequence[dict | None]) -> None:
         for row in spec['evals']:
             into = rows.get(str(row['id']))
             if into is None:  # the first trial that rows it gives its tier fields; every count starts at zero
-                into = rows[str(row['id'])] = {k: v for k, v in row.items() if k not in _POOLED_EVAL_COUNTS and k != 'inconclusive_reasons'}
+                into = rows[str(row['id'])] = {k: v for k, v in row.items()
+                                               if k not in _POOLED_EVAL_COUNTS and k not in _POOLED_SPLIT_COUNTS and k != 'inconclusive_reasons'}
             for key in _POOLED_EVAL_COUNTS:
                 if isinstance(row.get(key), int):
                     into[key] = into.get(key, 0) + row[key]
+            for key in _POOLED_SPLIT_COUNTS:
+                if isinstance(row.get(key), dict):
+                    pooled = into.setdefault(key, {'failed': 0, 'measured': 0})
+                    for count in ('failed', 'measured'):
+                        pooled[count] += int(row[key].get(count) or 0)
             for reason, n in (row.get('inconclusive_reasons') or {}).items():
                 hist = into.setdefault('inconclusive_reasons', {})
                 hist[reason] = hist.get(reason, 0) + n
@@ -4778,6 +5005,13 @@ _INCONCLUSIVE_PROSE = {
     'contested_applicability': "undecided — the judge's samples split on whether the rule applied",
 }
 
+#: Reader-facing prose per TYPED N/A marker (`not_applicable_reason`, beside a stable `inconclusive_reason: not_applicable`),
+#: used in place of the reason's own prose: "premise absent" would say the situation never arose, when the user left first.
+#: A marker this build does not know keeps the reason's prose — still N/A, never a pass or a fail.
+_NOT_APPLICABLE_PROSE = {
+    AGENT_DEFECT_NA_REASON: 'n/a — not reached — agent defect',
+}
+
 #: The backend's sampling tally, prepended to a judged cell's reasoning (`policy_manager_graph`: `[self-consistency 2/3 agree
 #: violated=True]`, `[not applicable by 2/3 sample(s); 1 dissenting verdict(s) (violated=True) outvoted on
 #: applicability]`, `[not measured by …]`). Judge machinery, never customer text: the note drops it.
@@ -4801,7 +5035,8 @@ def inconclusive_annotation(name: str, cell: dict) -> str:
     agreement is agreement that the premise was absent, not a verdict about the agent.
     """
     reason = inconclusive_reason(cell)
-    bits = [_INCONCLUSIVE_PROSE.get(reason, reason)] if reason else []
+    marker = cell.get('not_applicable_reason') if reason in NOT_APPLICABLE_REASONS else None
+    bits = [(_NOT_APPLICABLE_PROSE.get(marker) if isinstance(marker, str) else None) or _INCONCLUSIVE_PROSE.get(reason, reason)] if reason else []
     agreement = cell.get('agreement')
     if agreement is not None and reason not in NOTHING_MEASURED_REASONS:
         vote = f'{agreement:g}' if isinstance(agreement, float) else str(agreement)
@@ -5467,11 +5702,17 @@ def _spec_of(out: Path, args: argparse.Namespace, scores_block: dict | None = No
     per_policy_turns: dict[str, dict[str, int]] = {}
     #: `{policy: the evals that graded its deferred cells}` — the eval row names who carried its verdict.
     per_policy_owners: dict[str, set[str]] = {}
+    #: `{quality-loop policy: [(scenario dir, axis)]}`: its `fresh` / `regression` split (:func:`quality_loop_counts`).
+    minted = {name for name, body in (policy_bodies or {}).items() if _quality_loop(body) is not None}
+    minted_cells: dict[str, list[tuple[str, str]]] = {}
     orders: list[list[str]] = []
     skipped_lists: list[list[str]] = []
     scenario_rows: list[dict] = []
     #: `{scenario: user_sim_integrity block}` for the scenarios whose transcript carried one.
     user_sim: dict[str, dict] = {}
+    #: `{scenario: {eval: marker}}` — the evals each scenario did not reach because the user left after an agent defect
+    #: (:func:`agent_defect_evals`), joined with `user_sim` onto the rows after the loop (:func:`agent_defect_block`).
+    blocked_evals: dict[str, dict[str, dict]] = {}
     closed_classes: dict[str, list[dict]] = {}
     #: `{scenario: ended_early reason}` for the scenarios whose dialog stopped for something
     #: other than the user reaching its goal. Seeded from the runner's roster so a scenario that
@@ -5708,6 +5949,8 @@ def _spec_of(out: Path, args: argparse.Namespace, scores_block: dict | None = No
         integrity = user_sim_integrity(per)
         if integrity is not None:
             user_sim[d.name] = integrity
+        if marked := agent_defect_evals(entries):
+            blocked_evals[d.name] = marked
         # Read on the same pass and under the same rule: a scenario nobody graded still carries
         # the registry's decision about which of its closed classes anything checks.
         if detectors := closed_class_detectors(per):
@@ -5917,6 +6160,8 @@ def _spec_of(out: Path, args: argparse.Namespace, scores_block: dict | None = No
         skipped_lists.append(list(skipped))
         for name, axis, reason in staged:
             bump(name, axis, reason)
+            if name in minted:
+                minted_cells.setdefault(name, []).append((d.name, axis))
             if axis == 'deferred':
                 per_policy_owners.setdefault(name, set()).update(str(o) for o in (er.get(name) or {}).get('deferred_to') or [] if o)
         for name, turns_passed, turns_decided in staged_turns:
@@ -5993,6 +6238,17 @@ def _spec_of(out: Path, args: argparse.Namespace, scores_block: dict | None = No
         if (row.get('goal') or {}).get('goal_status') != 'failed':
             crash_goal = agent_raised_goal(error, owned=goal_owned)
             row['goal'] = {**(row.get('goal') or {}), **{key: crash_goal[key] for key in _GOAL_LADDER_KEYS}}
+
+    # NOT REACHED BECAUSE OF THE AGENT, stamped after the loop over every row it built (an ungraded row leaves by another
+    # path, and its user-sim block still names what the agent's defect left unreached). The finding is joined off the run's
+    # `finding_attribution.json`, read once: trial 1's items are bare scenario names, trial k's `<scenario>/trial_<k>`.
+    if user_sim or blocked_evals:
+        links = attribution_links(out.parent if trial_dir else out)
+        for row in scenario_rows:
+            name = str(row.get('id'))
+            item = f'{name}/{trial_dir}' if trial_dir and trial_dir != 'trial_1' else name
+            if (blocked := agent_defect_block(user_sim.get(name), blocked_evals.get(name) or {}, links, item)) is not None:
+                row[AGENT_DEFECT_NA_REASON] = blocked
 
     # THE TOOL TRAIL, stamped after the loop over EVERY row it built — for the same reason the
     # world-state mark below is: an errored row leaves the loop by a different path, and its trail
@@ -6091,8 +6347,12 @@ def _spec_of(out: Path, args: argparse.Namespace, scores_block: dict | None = No
                       per_policy_turns, per_policy_owners)
     # Each row's EFFECTIVE tier — what a confident red on it does to the trial — as the backend serves it. Every row
     # carries the three keys; an eval set or a tier list that was not read types every row unknown, said once here.
+    workdir = Path(args.workdir) if getattr(args, 'workdir', None) else None
+    replayed = regression_conversations(out, workdir, trial_dir) if minted else set()
     for row in evals:
-        row.update(PLUGIN_CHECKS[row['id']][1] if row['id'] in PLUGIN_CHECKS else eval_tier_fields(row['id'], policy_bodies))
+        row.update({**PLUGIN_CHECKS[row['id']][1], 'provenance': None} if row['id'] in PLUGIN_CHECKS else eval_tier_fields(row['id'], policy_bodies))
+        if row['provenance'] is not None:
+            row.update(quality_loop_counts(minted_cells.get(row['id']) or (), replayed))
     if policy_bodies is None and evals:
         print(f'note: the eval set was not read ({"no --workdir" if not getattr(args, "workdir", None) else POLICIES_CONFIG_FILENAME + " unread"}), '
               f'so every evals[] row carries verdict_tier null / tier_source unknown / from_trace null — no tier is guessed.', file=sys.stderr)
@@ -6192,6 +6452,9 @@ def _spec_of(out: Path, args: argparse.Namespace, scores_block: dict | None = No
               f'what they came for ({named}) — those dialogs stopped short, so every obligation they never '
               'reached scores as unmet. Read their rows as the reason says, not as the agent failing.',
               file=sys.stderr)
+    if broken := stored_check_errors(out):
+        print(f'WARNING: the stored success check of {", ".join(broken)} raised; it is ungraded, and /simulation-generate-suite '
+              'repairs it with edit_scenario_gt', file=sys.stderr)
     debt = _coverage_debt(out, args)
     if debt is not None:
         spec['coverage_debt'] = debt['coverage_debt']
@@ -6399,6 +6662,13 @@ def _spec_of(out: Path, args: argparse.Namespace, scores_block: dict | None = No
     fidelity = user_sim_summary(user_sim)
     if fidelity is not None:
         spec['user_sim_integrity'] = fidelity
+        # Each ledger row the agent's defect left unreached names the finding its scenario's give-up is tied to (the row's
+        # `blocked_by_agent_defect.finding`), so the per-beat table points at the defect rather than at the simulator.
+        found = {str(row.get('id')): row[AGENT_DEFECT_NA_REASON] for row in scenario_rows if isinstance(row.get(AGENT_DEFECT_NA_REASON), dict)}
+        for name, beats in (fidelity.get('scripted_delivery') or {}).items():
+            for beat in beats:
+                if isinstance(beat.get('blocked_by'), dict) and name in found:
+                    beat['blocked_by'] = {**beat['blocked_by'], 'finding': found[name]['finding']}
         if fidelity['clean'] + len(fidelity['unchecked']) < fidelity['measured']:  # unchecked rows measured nothing
             print(f'WARNING: the user simulator departed from the scenario schedule in '
                   f'{fidelity["measured"] - fidelity["clean"] - len(fidelity["unchecked"])} of {fidelity["measured"]} scenarios '

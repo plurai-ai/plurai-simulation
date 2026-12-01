@@ -94,7 +94,7 @@ FOOTPRINT: tuple[Entry, ...] = (
     Entry("home", "outside the project", "~/.plurai/poll_unreachable/", "one marker per job while the backend cannot be reached"),
     Entry("home", "outside the project", "~/.plurai/tools/", "plugin-owned virtualenvs for the contract checks"),
     Entry("home", "outside the project", "~/.plurai/support_refs.jsonl", "the local references a failed install or a refused hook decision leaves for a support issue"),
-    Entry("home", "outside the project", "~/.plurai/mcp_connected", "the time Claude Code last connected the Plurai server, which the setup's reconnect wait reads"),
+    Entry("home", "outside the project", "~/.plurai/mcp_connected", "the time the Plurai server was last connected, which the setup's reconnect wait reads"),
     Entry("home", "outside the project", "~/.plurai/update_notice", "the day the update notice last read the public tag list, and the newest release it saw"),
     Entry("home", "outside the project", ".plurai_url_split_*", "one marker a day in the temp folder"),
     Entry(

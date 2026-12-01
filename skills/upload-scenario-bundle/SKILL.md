@@ -72,7 +72,7 @@ env's anonymization posture from `plurai.config.yaml` (the `anonymize:` key, def
 raw): under **anonymized** posture it **anonymizes each record fail-closed**
 (reaching INSIDE the record content), exactly as before; under the **raw** (default)
 posture it uploads the records as-is and prints a loud `RAW (anonymization off)`
-banner — that upload is governed by the customer's DPA with Plurai. Either way it
+banner — that upload is governed by the customer's terms with Plurai. Either way it
 bundles every folder into ONE compressed archive and uploads that ONE archive to the
 storage service. The backend fetches and extracts that single archive by `lease_id`.
 Under anonymized posture, anonymization is format-preserving, so the records still
@@ -238,7 +238,7 @@ an env that has already uploaded artifacts is refused fail-closed (mixed-posture
 > Does this data contain PII you want scrubbed locally before it is uploaded to Plurai? If
 > yes, everything uploaded to build this env is anonymized locally first (simulation results upload as they are) — this needs `plurai-simulation-sdk[anonymize]`
 > plus a spaCy model installed locally, and ingestion HARD STOPS if either is missing. If no
-> (**default**), data uploads as-is, processing governed by your DPA with Plurai; every
+> (**default**), data uploads as-is, processing governed by your terms with Plurai; every
 > upload still records its posture in the manifest and `.plurai/uploads/audit.log`.
 
 6. **Only if this env's anonymization posture is anonymized** (`anonymize: true`
@@ -571,7 +571,7 @@ Scenario bundle ready: <set_id>
 copy is LLM-mediated — so prove it. This is read-only; no local materialization.
 
 1. After `/generate-scenarios` reports `done`, enumerate the new set:
-   `get_artifact_meta(scenario_set_id=<new id>)` → `detail.scenarios[].name`.
+   `get_artifact_meta(id=<new id>)` → `detail.scenarios[].name`.
 2. For each scenario, `get_scenario(scenario_set_id, scenario_name)`. It returns
    `{scenario_set_id, scenario_name, files}` — the scenario content lives in the
    `files` dict (`agent_context.yaml`, `scenario.yaml`, `persona.yaml`, …), NOT as
@@ -779,7 +779,7 @@ never repeat it and never ask the user to refresh anything.
   Presidio/spaCy aborts with nothing uploaded, and a non-zero exit is a HARD
   STOP. Under the **raw** (default) posture, ingestion uploads records as-is
   with a loud `RAW (anonymization off)` banner; that upload is governed by the
-  customer's DPA with Plurai. Either way, every upload records its posture in
+  customer's terms with Plurai. Either way, every upload records its posture in
   the manifest and `.plurai/uploads/audit.log`.
 - **ROLES.md must pin the field→`agent_context` mapping** verbatim ("set
   `agent_context.<field>` to these exact values; do NOT invent an id"). It is
@@ -793,7 +793,7 @@ never repeat it and never ask the user to refresh anything.
 - **Only the chosen records leave the machine.** Select locally; never upload the
   full source. Records may carry customer data — the `plurai ingest-bundle` disclosure
   preview (stderr) + `.plurai/uploads/audit.log` record exactly what's sent and its
-  posture (pseudonymized under anonymized posture; as-is, DPA-governed, under raw).
+  posture (pseudonymized under anonymized posture; as-is, under the customer's terms, under raw).
 - **VERIFY after generation.** Fidelity is best-effort; a clean run is NOT proof
   of grounding. Assert the grounded value ∈ the real data source.
 - **No LLM build happens here.** Failures surface as a non-zero `plurai ingest-bundle`

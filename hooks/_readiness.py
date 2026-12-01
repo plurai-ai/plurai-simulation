@@ -129,7 +129,14 @@ def _headless(env: Mapping[str, str]) -> bool:
 
 _HOOKS_OFF = {
     "claude": "Check that the plugin is installed and enabled, then restart the session.",
-    "copilot": "Check that the plugin is installed (its hooks load only from an install), then restart the session.",
+    # A prompt-mode session loads a plugin's hooks only in a trusted folder and prints nothing when it skips them, so
+    # the folder is named first: an installed plugin whose hooks are off is the usual state of a `copilot -p` run.
+    "copilot": (
+        "A prompt-mode session (`copilot -p`) on Copilot CLI 1.0.115 or newer loads a plugin's hooks only in a trusted "
+        "folder: start it with `--trust-folder`, or start `copilot` once in this folder and answer its trust prompt "
+        'with "Yes, and remember this folder for future sessions". In any other session, check that the plugin is '
+        "installed (its hooks load only from an install), then restart the session."
+    ),
     "codex": (
         "Every hook is trusted in config.toml, so this session most likely started before they were trusted "
         "or installed: restart Codex."

@@ -341,6 +341,15 @@ _run_driver_stamp() {
   return 0
 }
 
+# WHO owns the window: the harness process this call runs under and the workspace, recorded beside it
+# exactly as the hook halves record it (hooks/_open_flow.py OWNER, the owner test of scripts/run_start.py).
+# A later prompt reads it to tell a flow that died from one still running in another terminal. A
+# same-name re-arm records it too: a resumed session has taken the window over. Silent, best-effort.
+_record_owner() {
+  _fw_python -c 'import sys; sys.path.insert(0, sys.argv[1]); import _open_flow; sys.exit(_open_flow.main(sys.argv[2:]))' \
+    "$_here/../hooks" owner "$FLOWDIR" >/dev/null 2>&1 || true
+}
+
 # ADVISORY ONLY: the mode stays what was declared. Claude Code's print mode (`claude -p`) runs with
 # CLAUDE_CODE_ENTRYPOINT=sdk-cli, and a nested session inherits that variable, so it decides nothing. A flow armed
 # there with no declaration at all runs as interactive, and its background run dies when the turn ends; the line
@@ -453,6 +462,7 @@ case "$ACTION" in
       esac
       # A resume keeps this build's decisions but not its STOP rows: it re-reaches any gate still unmet.
       _fw_python "$_here/open_epoch.py" --flowdir "$FLOWDIR" --resume "$ARG" "${WORKDIR:-}"
+      _record_owner
       # A resume re-reads the declaration: a config edited between the two arms is the operator
       # saying something new, and the window's record has to be the CURRENT answer.
       _run_driver_stamp
@@ -495,6 +505,7 @@ case "$ACTION" in
     if ! _fw_python "$_here/open_epoch.py" --flowdir "$FLOWDIR" "$ARG" "${WORKDIR:-}"; then
       echo "WARNING(flow-window): armed '$ARG' but its evidence epoch could not be opened — agent_findings.md may still carry the PREVIOUS build's confirmed findings, and the run driver record its durable rows." >&2
     fi
+    _record_owner
     echo "flow-window: armed '$ARG'${current:+ (was '${current}')}."
     _run_driver_stamp
     _heartbeat_notice

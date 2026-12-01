@@ -74,7 +74,7 @@ an env that has already uploaded artifacts is refused fail-closed (mixed-posture
 > Does this data contain PII you want scrubbed locally before it is uploaded to Plurai? If
 > yes, everything uploaded to build this env is anonymized locally first (simulation results upload as they are) — this needs `plurai-simulation-sdk[anonymize]`
 > plus a spaCy model installed locally, and ingestion HARD STOPS if either is missing. If no
-> (**default**), data uploads as-is, processing governed by your DPA with Plurai; every
+> (**default**), data uploads as-is, processing governed by your terms with Plurai; every
 > upload still records its posture in the part entry and `.plurai/uploads/audit.log`.
 
 5. **Only if this env's anonymization posture is anonymized** (`anonymize: true`
@@ -998,11 +998,11 @@ Write the message to these rules the first time:
   or a harness that never does), wait inside the turn, in the foreground: `poll_job.sh` for a backend job and `run_wait.sh`
   for a run, re-run until it is done, and a reviewer subagent spawned in the foreground, never in the background.
 - **A mid-flow line with a wait.** When the turn ends on the mid-flow line with background work just started, add one
-  sentence: roughly how long this stage usually takes, in minutes, and that this session resumes by itself, with nothing for
-  the user to type. The estimate has to hold. A spawned reviewer usually takes 10-20 minutes, so never say "about 5": give a
-  range that tops out at 15 minutes or more, or say it can run longer. While the suite calibrates the simulation, say only
-  `Suite: in progress — calibrating the simulation, about 10-20 minutes; this session picks up again by itself.` and name no
-  calibration run, score, reviewer or fix.
+  sentence: roughly how long this stage usually takes, in minutes, and that this session resumes by itself (only if the
+  glossary has "set a heartbeat"; else `if nothing has changed by then, type continue`). A spawned reviewer usually
+  takes 10-20 minutes, so never say "about 5": give a range that tops out at 15 minutes or more, or say it can run longer.
+  While calibrating, say only `Suite: in progress — calibrating the simulation, about 10-20 minutes;` with that
+  ending, and name no calibration run, score, reviewer or fix.
 - **Exact lines.** The hand-off opens with one of the skill's anchor lines, verbatim, and while work still runs the mid-flow
   line is used verbatim. Never invent a variant: a claim of completion without an anchor is refused. Two lines are computed by
   a script and appear verbatim: the scan's run-integrity line (`bench_manifest.py integrity-line`) and the suite's rung line
@@ -1030,7 +1030,7 @@ Write the message to these rules the first time:
   nothing uploaded, and a non-zero exit is a HARD STOP. Under the **raw**
   (default) posture, ingestion uploads traces as-is with a loud
   `RAW (anonymization off)` banner; that upload is governed by the customer's
-  DPA with Plurai. Either way, every upload records its posture in the part entry
+  terms with Plurai. Either way, every upload records its posture in the part entry
   and `.plurai/uploads/audit.log`.
 - **Never print trace bodies** to the console — they may be large / sensitive.
 - **`delete_trace_brief(workspace_id=<bench workspace id>)` mutates backend state** — confirm with the user before

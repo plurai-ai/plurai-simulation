@@ -53,7 +53,7 @@ anonymization posture from `plurai.config.yaml` (the `anonymize:` key, default r
 under **anonymized** posture it **anonymizes each example (reaching INSIDE the
 base64 file content) fail-closed**, exactly as before; under the **raw** (default)
 posture it uploads the examples as-is and prints a loud `RAW (anonymization off)`
-banner — that upload is governed by the customer's DPA with Plurai. Either way it
+banner — that upload is governed by the customer's terms with Plurai. Either way it
 bundles everything into ONE compressed archive and uploads that ONE archive to the
 storage service — no LLM keys involved. The backend fetches and extracts that single
 archive by `lease_id`. Under anonymized posture, anonymization is format-preserving,
@@ -120,7 +120,7 @@ an env that has already uploaded artifacts is refused fail-closed (mixed-posture
 > Does this data contain PII you want scrubbed locally before it is uploaded to Plurai? If
 > yes, everything uploaded to build this env is anonymized locally first (simulation results upload as they are) — this needs `plurai-simulation-sdk[anonymize]`
 > plus a spaCy model installed locally, and ingestion HARD STOPS if either is missing. If no
-> (**default**), data uploads as-is, processing governed by your DPA with Plurai; every
+> (**default**), data uploads as-is, processing governed by your terms with Plurai; every
 > upload still records its posture in the manifest and `.plurai/uploads/audit.log`.
 
 5. **Only if this env's anonymization posture is anonymized** (`anonymize: true`
@@ -516,7 +516,7 @@ never repeat it and never ask the user to refresh anything.
   with nothing uploaded. Under the **raw** (default) posture, ingestion
   uploads examples as-is with a loud `RAW (anonymization off)` banner — raw
   customer documents DO leave the machine in this posture, processing
-  governed by the customer's DPA with Plurai. Either way, every upload
+  governed by the customer's terms with Plurai. Either way, every upload
   records its posture in the manifest and `.plurai/uploads/audit.log`.
 - **Don't re-run the ingest→start flow for the same set of examples once it's stored.**
   To rebuild, confirm with the user, `delete_upload(<old>)`, then start a new one. A

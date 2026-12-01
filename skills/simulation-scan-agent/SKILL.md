@@ -311,11 +311,11 @@ Write the message to these rules the first time:
   or a harness that never does), wait inside the turn, in the foreground: `poll_job.sh` for a backend job and `run_wait.sh`
   for a run, re-run until it is done, and a reviewer subagent spawned in the foreground, never in the background.
 - **A mid-flow line with a wait.** When the turn ends on the mid-flow line with background work just started, add one
-  sentence: roughly how long this stage usually takes, in minutes, and that this session resumes by itself, with nothing for
-  the user to type. The estimate has to hold. A spawned reviewer usually takes 10-20 minutes, so never say "about 5": give a
-  range that tops out at 15 minutes or more, or say it can run longer. While the suite calibrates the simulation, say only
-  `Suite: in progress — calibrating the simulation, about 10-20 minutes; this session picks up again by itself.` and name no
-  calibration run, score, reviewer or fix.
+  sentence: roughly how long this stage usually takes, in minutes, and that this session resumes by itself (only if the
+  glossary has "set a heartbeat"; else `if nothing has changed by then, type continue`). A spawned reviewer usually
+  takes 10-20 minutes, so never say "about 5": give a range that tops out at 15 minutes or more, or say it can run longer.
+  While calibrating, say only `Suite: in progress — calibrating the simulation, about 10-20 minutes;` with that
+  ending, and name no calibration run, score, reviewer or fix.
 - **Exact lines.** The hand-off opens with one of the skill's anchor lines, verbatim, and while work still runs the mid-flow
   line is used verbatim. Never invent a variant: a claim of completion without an anchor is refused. Two lines are computed by
   a script and appear verbatim: the scan's run-integrity line (`bench_manifest.py integrity-line`) and the suite's rung line
@@ -1286,9 +1286,20 @@ that runs in the harness needs its live tool list recorded first (setup Step 9f.
 In the "use the saved setup" and "re-verify the saved bench" modes (which skip Step 3), run the `scan-checks`
 progress fill (Step 3) here first; in every other mode Step 3 already ran it.
 
-The PRD now exists in its Step-3 form, and the generation skills pass its id to the backend
-explicitly (box-side discovery would take the newest PRD the box holds — another agent's, on a
-shared box). Stash it now, from disk (zero context transit), so the id exists before those calls:
+The generation skills pass the PRD's id explicitly (box-side discovery takes the newest PRD on a shared
+box), so stash it now, from disk.
+
+**First, the upload notice, in its own call:** the user reads what leaves, its size, the backend and the data page.
+
+```bash
+cd "<agent-folder>"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-plurai-urls.sh"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/upload_notice.py" show --dir "$PLURAI_DIR" --backend "$SERVER_URL" simulation_prd.md; echo "notice exit=$?"
+```
+
+Put the printed lines in your reply, as printed, in a code block, before the stash call (tool output is folded
+away), then stash in a new call. Ask nothing.
 
 ```bash
 cd "<agent-folder>"
@@ -1300,47 +1311,33 @@ PLURAI_BIN="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/resolve_plurai.py" --ask --
 [ -n "$PLURAI_BIN" ] || { echo "MISSING runner plurai stash-doc"; echo "PRD_ID=STASH_FAILED"; exit 0; }
 # The stash uploads the PRD; the guard checks the backend before it runs.
 source "${CLAUDE_PLUGIN_ROOT}/scripts/assert-backend-identity.sh" "" || { echo "PRD_ID=STASH_FAILED"; exit 0; }
-# --out, not $(…): the id goes to the FILE and the diagnostics to stderr, so no redirection a
-# caller adds can fold an error message into the marker. A failed stash removes the marker itself.
+# Nothing is sent unless the notice above listed these bytes.
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/upload_notice.py" check --dir "$PLURAI_DIR" --backend "$SERVER_URL" simulation_prd.md || { echo "PRD_ID=NOTICE_FIRST"; exit 0; }
+# --out, not $(…): the id goes to the FILE, diagnostics to stderr; a failed stash removes the marker.
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/sdk_call.py" "$PLURAI_BIN" stash-doc "$PLURAI_DIR/simulation_prd.md" simulation_prd \
   --out "$PLURAI_DIR/.prd_upload_id" || { [ $? -eq 7 ] && exit 7; }
 echo "PRD_ID=$(cat "$PLURAI_DIR/.prd_upload_id" 2>/dev/null || echo STASH_FAILED)"
 ```
 
-- **This stash is pre-authorized by the scan invocation — never ask consent for it.** There is
-  no upload gate in this flow or downstream (`/simulation-generate-suite`'s grounding gate
-  decides corpus BUILDING, not this stash), so a consent question here has no gate to ride and
-  stalls the flow on its own step. Disclosure is the `PRD_ID=` line above and the scan summary —
-  a statement, not a question.
-- The label `simulation_prd` is load-bearing — it is how the backend recognizes the doc as
-  a PRD among everything else in the stash. Do not vary it.
-- **If the stash prints `stash_doc: WARNING:` lines, act on them and tell the user in
-  product terms** — they are the backend's own account of a document that will not survive
-  downstream intact, and this is the one moment the fix is cheap (the same defect otherwise
-  surfaces ~35 minutes into a generation job as scenarios failing on facts that ARE in the
-  PRD). Say what to fix in product terms; do not paste the raw backend text. The
-  `stash_doc: grounding blocks —` line is informational — how the backend split the document
-  into grounding blocks, and how big each one came out.
-- **If the stash fails, continue the scan** (except on the version refusal above) — including `MISSING runner plurai stash-doc`
-  (the runner is absent or too old) and a guard refusal (`SPLIT BACKENDS`, or `refusing
-  unauthenticated remote calls`): print one line saying the upload will be retried by the later
-  generation skills and move on. The marker removal at the top already cleared any stale marker — a
-  leftover id would silently resolve to an OLDER PRD, which is worse than no marker.
-- **The backend's refusal of this plugin or its SDK (the block exits 7 and prints the update text, no `PRD_ID=`
-  line) ends the scan here.** Say that text verbatim and alone, the way the error posture says a version refusal, and
-  run nothing after it: every later call is refused too.
-- **A pin refusal (`client_pin: REFUSED` on stderr, no `PRD_ID=` line, the call exits 1) is a
-  failed stash too, and the scan continues.** The marker is already gone. Add one line to the
-  scan summary, in the refusal's own words: the client pinned for this workdir refuses this
-  runner, so the generation skills stop until the pin or the runner changes. The degrade is benign: downstream skills stash for themselves (or fall
-  back to inline text).
-  Never fail the scan over this.
-- This is the **initial draft**: `/build-rag-corpus` Step 6.5 reconciles the PRD against the
-  corpus and later skills re-stash from disk before their own calls, so this upload is
-  superseded automatically afterwards.
-- **Run this in every mode** (including the two where the rest of Step 3 is skipped): the
-  saved `simulation_prd.md` exists on disk, but a fresh or cleaned box holds nothing —
-  and re-stashing unchanged text is a free no-op returning the same id.
+- **This stash is pre-authorized by the scan invocation — never ask consent for it.** No gate covers
+  it (the suite's grounding gate decides corpus building), so a question only stalls the flow. The
+  disclosure is the upload notice above, said in chat before the stash call: a statement.
+- **`PRD_ID=NOTICE_FIRST`**: nothing was sent; show the notice for these bytes, then re-stash.
+- The label `simulation_prd` is how the backend recognizes the doc as a PRD. Do not vary it.
+- **On `stash_doc: WARNING:` lines, tell the user what to fix in product terms**, not the raw text:
+  the fix is cheap only now (later, scenarios fail ~35 minutes into generation). `stash_doc: grounding blocks —` is informational.
+- **If the stash fails, continue the scan** (except on the version refusal below), `MISSING runner plurai stash-doc`
+  and a guard refusal (`SPLIT BACKENDS`, `refusing unauthenticated remote calls`) included: say in a
+  line that later generation skills retry the upload, and move on. (A stale id would resolve to an OLDER PRD.)
+- **The backend's refusal of this plugin or its SDK (exit 7, the update text, no `PRD_ID=` line) ends the
+  scan here.** Say that text verbatim and alone, per the error posture, and run nothing after it.
+- **A pin refusal (`client_pin: REFUSED` on stderr, no `PRD_ID=` line, exit 1) is a failed stash
+  too; the scan continues.** Add one summary line in the refusal's own words: the workdir's pinned
+  client refuses this runner, so generation stops until the pin or the runner changes. Never fail the scan over this.
+- This is the **initial draft**: `/build-rag-corpus` Step 6.5 reconciles the PRD and later skills
+  re-stash from disk, so this upload is superseded automatically.
+- **Run this in every mode**, the two that skip Step 3 included: a fresh box holds nothing, and
+  re-stashing unchanged text is a free no-op returning the same id.
 
 ### Step 3c — execute the scan's conclusions (the pre-generation contract)
 
@@ -1626,9 +1623,8 @@ from the descriptions itself, so the part is never uploaded. It makes version 0 
 the grounding ledger, which holds the agent's own declarations and nothing observed. Re-running it on
 unchanged files sends nothing and keeps one version.
 
-**This step asks the user nothing and waits for no processing, with one exception: item 2b.** The upload is the SDK's own
-disclosure: it lists every part with its size and hash before a byte leaves and records each in the
-workdir's upload log. Scan delivers only these files. A trace export or a corpus is delivered by
+**This step asks the user nothing and waits for no processing, with one exception: item 2b.** Item 3 shows an upload
+notice first, as Step 3b does; the SDK also lists every part with its size and hash and records each in the upload log. Scan delivers only these files. A trace export or a corpus is delivered by
 `/analyze-traces` and `/build-rag-corpus`, each as one more part of the same package. The exception
 is a scan that already holds every source: item 2b then shows ONE consent screen listing every part and
 delivers them all in one call.
@@ -1743,10 +1739,17 @@ echo "PREVIOUS=$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/grounding_delivery.py" p
      screen. A part delivered before the difference sits unreferenced in storage and is found again by its hash.
    - No `CONSENT=` line, or `MISSING runner` / `GROUNDING_DELIVERY=BLOCKED`: nothing was delivered: run the contact hand-off (`stop_message.py contact --done`).
 
-3. **Upload the descriptions, then read the entries back.** The SDK prints one JSON
-   array of part entries on stdout; the script checks that the set it lists is the set of files on disk,
-   byte for byte, and prints it as the `added` argument. The previous package version is the one the last
-   delivery recorded, empty on the first.
+3. **Upload the descriptions, then read the entries back.** The SDK prints the part entries; the script checks
+   them against the files on disk, byte for byte, and prints the `added` argument. The previous package version is
+   the last delivery's, empty on the first. First the upload notice, in its own call; say it as in Step 3b:
+
+```bash
+cd "<agent-folder>"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-plurai-urls.sh"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/upload_notice.py" show --dir "$PLURAI_DIR" --backend "$SERVER_URL" \
+  plurai.config.yaml simulation_prd.md scenario_variables.yaml artifacts/scan_contract.json; echo "notice exit=$?"
+```
 
 ```bash
 cd "<agent-folder>"
@@ -1754,6 +1757,8 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"   # same call — the 
 PLURAI_BIN="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/resolve_plurai.py" --ask --require ingest-descriptions)" || { [ $? -eq 3 ] && exit 1; }   # 3 = the resolver stopped or asked: follow the lines it printed — never proceed on an empty PLURAI_BIN
 [ -n "$PLURAI_BIN" ] || { echo "MISSING runner plurai ingest-descriptions"; exit 0; }
 source "${CLAUDE_PLUGIN_ROOT}/scripts/assert-backend-identity.sh" "" || { echo "GROUNDING_DELIVERY=BLOCKED"; exit 0; }
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/upload_notice.py" check --dir "$PLURAI_DIR" --backend "$SERVER_URL" \
+  plurai.config.yaml simulation_prd.md scenario_variables.yaml artifacts/scan_contract.json || { echo "GROUNDING_DELIVERY=NOTICE_FIRST"; exit 0; }
 rm -f "$ART/part_entries.json"
 SC_ARGS=()
 [ -f "$ART/scan_contract.json" ] && SC_ARGS=(--scan-contract "$ART/scan_contract.json")   # the scan's claims travel with the descriptions
@@ -1764,17 +1769,16 @@ echo "PREVIOUS=$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/grounding_delivery.py" p
 echo "ADDED=$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/grounding_delivery.py" added --workdir "$WORKDIR" --entries "$ART/part_entries.json")"
 ```
 
-   - A `WARNING (disclosure: home_named)` line from `ingest-descriptions` is printed before any byte leaves:
-     relay it to the operator in that step's own message, naming the files it lists. It does not stop the
-     upload.
+   - A `WARNING (disclosure: home_named)` line from `ingest-descriptions`: relay it to the operator in that step's
+     message, naming the files it lists. It does not stop the upload.
+   - **`GROUNDING_DELIVERY=NOTICE_FIRST`:** nothing was sent; show the notice, say it, run the block again.
    - **`MISSING runner`, `GROUNDING_DELIVERY=BLOCKED` or `UPLOAD_FAILED`:** nothing was delivered and nothing
-     was recorded. A missing or too-old runner and a wrong-backend refusal: say in product terms that the setup is not recorded, with the one fix the line names; with no fix to name, run the contact hand-off (`stop_message.py contact --done`). An upload that
-     failed is retried once; a second failure: run the contact hand-off (`stop_message.py contact --done`).
-   - **An empty `ADDED=`** means the check failed and its reason is on stderr (a part the user was not shown,
-     or a file that changed after it was uploaded). Run this block once more; a second failure: run the contact hand-off (`stop_message.py contact --done`).
-   - `ADDED=` lists `scan_contract.json` (`$ART/scan_contract.json`), the scan's claims, whenever that file
-     exists: the block passes it to the SDK, which delivers it as one more description right after the
-     three descriptions, and the entry is passed on like the rest. A scan that wrote no contract delivers none.
+     was recorded. A missing or too-old runner and a wrong-backend refusal: say in product terms that the setup is not recorded, with the one fix the line names. With no fix to name, or when a failed upload's one retry fails too, run the contact
+     hand-off (`stop_message.py contact --done`).
+   - **An empty `ADDED=`**: the check failed (reason on stderr). Run this block once more; a second failure:
+     run the contact hand-off (`stop_message.py contact --done`).
+   - `ADDED=` also lists `scan_contract.json`, the scan's claims, when `$ART/scan_contract.json` exists, after
+     the descriptions; pass its entry on like the rest.
    - Never pass the SDK a file other than the descriptions and `$ART/scan_contract.json`, and never
      choose a model anywhere in this step: that is the backend's decision.
 

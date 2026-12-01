@@ -62,6 +62,8 @@ def _not_comparable(reason: object) -> str:
 # The ONE name parser for run.json's annotated name lists, owned beside the annotations it inverts.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_run_json import (  # noqa: E402
+    AGENT_DEFECT_NA_REASON,
+    reacted_reply_turn,
     measured_replays,
     REGRESSIONS_DETAIL_JSON,
     REGRESSIONS_DETAIL_SCHEMA,
@@ -581,9 +583,52 @@ def render_summary_svg(t: dict, floored: bool = False) -> str:
 
 
 def _conclusive(e: dict) -> tuple[int, int]:
-    """``(passed, conclusive)`` — the chart's denominator is decided verdicts, like the table's."""
+    """``(passed, conclusive)`` — the chart's denominator is decided verdicts, like the table's. A check added from what
+    this simulation found is measured on fresh conversations only (:func:`_minted_counts`)."""
+    if _is_minted(e):
+        failed, measured = _minted_counts(e, "fresh")
+        return measured - failed, measured
     passed, failed = eval_counts(e)[:2]
     return passed, passed + failed
+
+
+#: The label beside an eval whose run.json row has `provenance.kind == 'quality_loop'`: a check minted from a finding
+#: of this simulation, which counts toward neither the score nor the verdict.
+MINTED_LABEL = "New check, added from what this simulation found — advisory: not in the score or verdict"
+
+
+def _is_minted(e: dict) -> bool:
+    provenance = e.get("provenance")
+    return isinstance(provenance, dict) and provenance.get("kind") == "quality_loop"
+
+
+def _minted_counts(e: dict, key: str) -> tuple[int, int]:
+    """``(failed, measured)`` of a minted eval's `fresh` or `regression` split; ``(0, 0)`` when the row carries none."""
+    block = e.get(key)
+    if not isinstance(block, dict):
+        return 0, 0
+    try:
+        return int(block.get("failed") or 0), int(block.get("measured") or 0)
+    except (TypeError, ValueError):
+        return 0, 0
+
+
+def minted_measurement(e: dict) -> str:
+    """A minted eval's measurement: its fresh conversations, and apart from them the replays of the finding's own
+    conversation (those re-find the defect the check was added from, so they are no detection)."""
+    failed, measured = _minted_counts(e, "fresh")
+    text = f"{failed} of {measured} fresh conversations failed it" if measured else "no fresh conversation measured it"
+    replay_failed, replayed = _minted_counts(e, "regression")
+    if replayed:
+        text += f" · replays of the finding's own conversation: {replay_failed} of {replayed} failed"
+    return text
+
+
+def render_minted_md(spec: dict) -> list[str]:
+    """One line per eval added from what this simulation found, beside the pass-rate chart; empty when there is none."""
+    lines = [f'- `{_cell(str(e.get("id", "?")))}` — _{MINTED_LABEL}_. {minted_measurement(e)}.'
+             for e in spec.get("evals") or [] if isinstance(e, dict) and _is_minted(e)]
+    return [*lines, ""] if lines else []
 
 
 def render_evals_svg(evals: list[dict]) -> str:
@@ -929,7 +974,9 @@ def render_signal_md(spec: dict) -> list[str]:
          + ". Below that the row says how thin the sample was, and nothing about the eval._", "",
          "| Eval | Verdicts | Signal | Reading |", "|---|---|---|---|"]
     for e, label, note in sorted(rows, key=lambda r: (_SIGNAL_ORDER.get(r[1], 9), r[0].get("id", ""))):
-        L.append(f'| `{e.get("id", "?")}` | {_verdicts_cell(e)} | {_SIGNALS.get(label, "")} {label} | {note or "—"} |')
+        name = f'`{e.get("id", "?")}`' + (f" — _{MINTED_LABEL}_" if _is_minted(e) else "")
+        verdicts = minted_measurement(e) if _is_minted(e) else _verdicts_cell(e)
+        L.append(f'| {name} | {verdicts} | {_SIGNALS.get(label, "")} {label} | {note or "—"} |')
     # Three PARTITIONS of the same rows, each read by one footer line below, so no footer can
     # count something other than what its own sentence claims.
     thin = [r for r in rows if r[1] == _INSUFFICIENT]
@@ -1647,11 +1694,17 @@ def render_user_sim_fidelity_md(spec: dict) -> list[str]:
     delivery = usi.get("scripted_delivery")
     if not isinstance(delivery, dict) or not delivery:
         return []
+    # The ⛔ sentence explains a mark on the page, so it is written only when a row carries one: a run with no
+    # beat the agent's defect left unreached renders without it.
+    any_blocked = any(_blocked(b) for beats in delivery.values() if isinstance(beats, list) for b in beats if isinstance(b, dict))
+    blocked_legend = (" A ⛔ beat was not reached because the simulated user left after an agent defect "
+                      "(\"after turn N\" names the agent reply she left after): the agent's failure, charged once "
+                      "on its finding once attributed, and neither lost coverage nor a pass.") if any_blocked else ""
     L = ["## User-sim fidelity", "",
          "_Every planted beat, as `beat → turn`. A ⚠️ beat was never voiced, and the reason beside "
          "it says whether that is the scenario behaving correctly (a precondition the dialog never "
          "reached) or the run losing coverage it was supposed to have — which no eval edit "
-         "repairs._", "",
+         f"repairs.{blocked_legend}_", "",
          "| Scenario | Beats (beat → turn) | Undelivered — why | Verdict |", "|---|---|---|---|"]
     for name in sorted(delivery):
         beats = [b for b in (delivery.get(name) or []) if isinstance(b, dict)]
@@ -1669,7 +1722,32 @@ def _beat_cell(beat: dict) -> str:
     retrieval never exercised, a missing absence beat is a verified-absence probe never asked."""
     name = f'`{_cell(str(beat.get("beat")))}`' + (f' ({_cell(str(kind))})' if (kind := beat.get("kind")) else "")
     landed = beat.get("landed")
-    return f'{name} → `{_cell(str(landed))}`' if landed is not None else f'⚠️ {name} → never'
+    if landed is not None:
+        return f'{name} → `{_cell(str(landed))}`'
+    if _blocked(beat):
+        return f'⛔ {name} → not reached — agent defect{_blocked_tail(beat.get("blocked_by"))}'
+    return f'⚠️ {name} → never'
+
+
+def _blocked(beat: dict) -> bool:
+    """An uncredited row the run did not reach because the simulated user LEFT after a corroborated agent defect
+    (`unreached: blocked_by_agent_defect`, `build_run_json.scripted_delivery`): not undelivered coverage, never counted as it.
+    Any other `unreached` mark is not read as the agent's."""
+    return beat.get("landed") is None and beat.get("unreached") == AGENT_DEFECT_NA_REASON
+
+
+def _blocked_tail(blocked_by: object) -> str:
+    """` (<cause> after turn N, <finding>)` off a row's `blocked_by`, each part only when stated; `''` when none is.
+
+    N is the agent reply the user left after (`build_run_json.reacted_reply_turn`: `give_up_turn - 1`), the turn the
+    finding's evidence quotes — never the give-up's own turn count, which would put the two one turn apart on one page."""
+    said = blocked_by if isinstance(blocked_by, dict) else {}
+    cause, turn, finding = said.get("cause"), reacted_reply_turn(said.get("give_up_turn")), said.get("finding")
+    where = " ".join(part for part in (
+        _cell(str(cause)) if isinstance(cause, str) and cause else "",
+        f"after turn {turn}" if turn is not None else "") if part)
+    parts = [p for p in (where, f"`{_cell(finding)}`" if isinstance(finding, str) and finding else "") if p]
+    return f' ({", ".join(parts)})' if parts else ""
 
 
 #: What an uncredited beat reads as when the row names no reason — a stored run, whose ledger is
@@ -1683,8 +1761,9 @@ def _beat_reasons_cell(beats: list[dict]) -> str:
 
     The reason is the PRODUCER's token, rendered verbatim rather than translated through a table
     here: the vocabulary is the backend's and it grows, and a reason this side has not learned yet
-    must reach the page as itself rather than as no sentence at all."""
-    missing = [b for b in beats if b.get("landed") is None]
+    must reach the page as itself rather than as no sentence at all. A beat the agent's defect left
+    unreached (:func:`_blocked`) is not listed: its ⛔ cell says why, and run.json keeps its reason."""
+    missing = [b for b in beats if b.get("landed") is None and not _blocked(b)]
     return ", ".join(f'`{_cell(str(b.get("beat")))}`: `{_beat_reason(b)}`' for b in missing) or "—"
 
 
@@ -1704,10 +1783,17 @@ def _beat_verdict(beats: list[dict]) -> str:
     # seeing), but it renders as the unknown it is.
     if not beats:
         return "❔ no scripted beats recorded"
-    missing = [b for b in beats if b.get("landed") is None]
-    if not missing:
-        return f'✅ {len(beats)} beat(s) delivered, none undelivered'
-    return f'⚠️ {len(missing)} of {len(beats)} beat(s) undelivered ({_counted_reasons(missing)})'
+    # A beat the agent's defect left unreached is its own count, never in the undelivered one: the user left because
+    # of the agent, so it is not coverage the run lost.
+    blocked = [b for b in beats if _blocked(b)]
+    missing = [b for b in beats if b.get("landed") is None and not _blocked(b)]
+    tail = _blocked_tail(blocked[0].get("blocked_by")) if blocked else ""
+    if missing:
+        return (f'⚠️ {len(missing)} of {len(beats)} beat(s) undelivered ({_counted_reasons(missing)})'
+                + (f'; ⛔ {len(blocked)} not reached — agent defect{tail}' if blocked else ""))
+    if blocked:
+        return f'⛔ {len(blocked)} of {len(beats)} beat(s) not reached — agent defect{tail}, none undelivered'
+    return f'✅ {len(beats)} beat(s) delivered, none undelivered'
 
 
 def _counted_reasons(beats: list[dict]) -> str:
@@ -1730,11 +1816,14 @@ def _undelivered_pointer(delivery: object) -> str:
     """
     if not isinstance(delivery, dict) or not delivery:
         return " — no per-beat delivery ledger was published, so no beat is compared"
-    missing = [beat for beats in delivery.values() for beat in (beats if isinstance(beats, list) else [])
-               if isinstance(beat, dict) and beat.get("landed") is None]
+    rows = [beat for beats in delivery.values() for beat in (beats if isinstance(beats, list) else []) if isinstance(beat, dict)]
+    missing = [beat for beat in rows if beat.get("landed") is None and not _blocked(beat)]
+    # Never in the undelivered count: a beat the user left before because of an agent defect is the agent's, not lost coverage.
+    blocked = sum(1 for beat in rows if _blocked(beat))
+    tail = f"; {blocked} beat(s) not reached — agent defect (the user left after it; not lost coverage)" if blocked else ""
     if not missing:
-        return " — User-sim fidelity below has the per-beat ledger; no beat is recorded undelivered"
-    return f' — User-sim fidelity below: {len(missing)} beat(s) undelivered ({_counted_reasons(missing)})'
+        return " — User-sim fidelity below has the per-beat ledger; no beat is recorded undelivered" + tail
+    return f' — User-sim fidelity below: {len(missing)} beat(s) undelivered ({_counted_reasons(missing)})' + tail
 
 
 #: What would actually close the verb-surface gap, per `build_run_json.SURFACE_*` state. Six
@@ -2469,10 +2558,17 @@ def scored_failures(spec: dict) -> list[dict]:
     return [{**{k: v for k, v in hit.items() if k != "trials"}, "failed": len(hit["trials"])} for _key, hit in sorted(found.items())]
 
 
-def _issues(block: dict, owners: list[str], hits: list[dict]) -> list[dict]:
+def _minted_evals(spec: dict) -> dict[str, dict]:
+    """`{id: run.json eval row}` of the evals added from what this simulation found (:func:`_is_minted`)."""
+    return {str(e.get("id")): e for e in spec.get("evals") or [] if isinstance(e, dict) and _is_minted(e)}
+
+
+def _issues(block: dict, owners: list[str], hits: list[dict], minted: dict[str, dict] | None = None) -> list[dict]:
     """One entry per eval that failed on some trial, the goal's own evals aside: counts from `run.policies`,
     severity from the scores block (`hits`, :func:`scored_failures`), systematic where a scenario's cell is
-    :func:`_systematic`. Ranked by severity, then systematic, then failures."""
+    :func:`_systematic`. Ranked by severity, then systematic, then failures. An eval added from what this simulation
+    found (`minted`, :func:`_minted_evals`) is never an issue: :func:`render_minted_md` prints its measurement."""
+    minted = minted or {}
     run, rows = _mapping(block.get("run")), _mapping(block.get("scenarios"))
     severity: dict[str, str] = {}
     for hit in hits:
@@ -2482,6 +2578,8 @@ def _issues(block: dict, owners: list[str], hits: list[dict]) -> list[dict]:
     issues = []
     for name, total in sorted(_mapping(run.get("policies")).items()):
         if name in owners or not int(_mapping(total).get("failed") or 0):
+            continue
+        if name in minted:
             continue
         cells = {sid: _mapping(_mapping(row.get("policies")).get(name)) for sid, row in sorted(rows.items())
                  if isinstance(row, dict) and name in _mapping(row.get("policies"))}
@@ -2577,7 +2675,8 @@ def render_trials_md(spec: dict) -> list[str]:
     short = short_labels(sorted(rows))
     named = owners if (owners := _goal_owners(spec)) is not None else []
     scored_hits = scored_failures(spec)
-    issues = [] if run.get("withdrawn") else _issues(block, named, scored_hits)
+    minted = _minted_evals(spec)
+    issues = [] if run.get("withdrawn") else _issues(block, named, scored_hits, minted)
     trial_rows = _mapping(spec.get("trial_rows"))
     order = sorted(rows, key=lambda sid: (_WORST_FIRST.get(str(_mapping(_mapping(rows[sid]).get("goal")).get("label")), 2), sid))
     L = [f'## Trials — {n} independent trials per scenario', "", "### 1 · Verdict", ""]
@@ -2616,7 +2715,7 @@ def render_trials_md(spec: dict) -> list[str]:
             members = [sid for sid, row in standing.items() if _mapping(row.get("goal")).get("label") in labels]
             if members or labels != ("insufficient", "not_applicable"):
                 L.append(f'| {title} | {len(members)} of {len(standing)} scenarios' + (f': {", ".join(short[s] for s in members)}' if members else "") + " |")
-        ran = [name for name, total in _mapping(run.get("policies")).items() if name not in named
+        ran = [name for name, total in _mapping(run.get("policies")).items() if name not in named and name not in minted
                and any(int(_mapping(total).get(k) or 0) for k in ("passed", "failed", "inconclusive"))]
         severe = sum(1 for issue in issues if issue["severity"])
         L.append(f'| **Evals that failed on some trial** | {len(issues)} of {len(ran)} that ran — {severe} high or critical |')
@@ -3266,7 +3365,7 @@ def render_md(spec: dict) -> str:
     # on `any(_conclusive(...))` would make that branch unreachable: an all-inconclusive eval set
     # would skip the chart entirely instead of rendering the reason there is no bar to draw.
     if spec.get("evals"):
-        L += ["## Eval pass-rate", "", "![Eval pass-rate](charts/evals_passrate.svg)", ""]
+        L += ["## Eval pass-rate", "", "![Eval pass-rate](charts/evals_passrate.svg)", "", *render_minted_md(spec)]
     # BEFORE the per-scenario table on purpose: both sections say how to READ the rows below —
     # whether this run measured what it claims to, and which zeroed families nothing could have
     # passed. A reader who meets them after the table has already read the table wrong.

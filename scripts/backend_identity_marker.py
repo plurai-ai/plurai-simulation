@@ -137,7 +137,7 @@ def split(target_url: str, *, caller: str, workdir: str | Path | None = None) ->
     instance = record.get('instance_id')
     return (
         f'{caller}: SPLIT BACKENDS — refusing to call a backend this session is not bound to.\n'
-        f'  MCP server is bound to : {bound}   (recorded by this Claude Code process\'s latest verified '
+        f'  MCP server is bound to : {bound}   (recorded by this session\'s latest verified '
         f'backend_identity() check, at {record["server_url"]}'
         + (f' — instance_id {instance}' if instance else '')
         + ')\n'
@@ -145,7 +145,7 @@ def split(target_url: str, *, caller: str, workdir: str | Path | None = None) ->
         '  Everything generated through MCP lives on the FIRST; this call would run against the '
         'SECOND and get clean 404s that look like expired ids.\n'
         '  Fix: align PLURAI_URL with the backend the MCP server is bound to and retry. If '
-        'the MCP side is the wrong one, restart Claude Code with the intended '
+        'the MCP side is the wrong one, restart the session with the intended '
         'PLURAI_URL — it cannot be changed mid-session.\n'
         '  If the RECORD is the stale side, re-arm it: call backend_identity() and source '
         f'assert-backend-identity.sh with its object — a verified check rewrites {record["_path"]}.'

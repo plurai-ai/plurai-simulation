@@ -433,8 +433,47 @@ def _end_stale_wait(event: "Event") -> None:
         return
 
 
+def _stopped_flow(event: "Event") -> "Decision":
+    """The answer for a resumed session whose flow window still stands (``_open_flow``). Any other start (a new session,
+    a clear, a compaction) is not the session that left the window, or keeps its turn going. Never raises.
+
+    The resumed session takes the window over: this process is recorded as its owner once the answer is out, so a
+    session of another harness in the same workspace does not read the previous, dead process and call a live flow
+    stopped. A harness that tells the stopped flow at the prompt (``notice_on_prompt``) takes it over there instead,
+    after its own announcement, which reads the dead owner this would overwrite."""
+    from _harness import model  # noqa: PLC0415
+
+    try:
+        if event.raw.get("source") != "resume":
+            return model.none()
+        from _open_flow import _dead, _headless, _owner, record_owner, stopped_notice, window_marker  # noqa: PLC0415 - hooks/ is on sys.path at call time
+
+        own = _workdir.flow_dir({"session_id": event.session_id})
+        marker = window_marker(own)
+        answer = stopped_notice(own, event.harness, resumed=True, marker=marker)
+        if own is None or marker is None or event.notice_on_prompt:
+            return answer
+        # Not a take-over, as at the prompt (``_open_flow.prompt_notice``): a headless run driver resumes its own window
+        # every turn (``claude -p --resume``), and a recorded owner still alive keeps it. Rewriting the owner there would
+        # restart the flow's clock (``window_age``) on every turn of a long headless flow.
+        owner = _owner(own)
+        if _headless(own) or (owner is not None and not _dead(owner[0])):
+            return answer
+
+        def _take_over() -> None:
+            try:
+                record_owner(own, event.cwd or "", keep_recorded_cwd=not event.cwd, take_over=True)
+            except Exception:  # noqa: BLE001 - no record: the previous owner stands, as before this resume
+                pass
+
+        return answer.after(_take_over)
+    except Exception:  # noqa: BLE001 - the line is a courtesy; the pin is this hook's job
+        return model.none()
+
+
 def handle(event: "Event") -> "Decision":
-    """Pin the session at its start and drop the pin at its end. Never a decision, never an error."""
+    """Pin the session at its start and drop the pin at its end. Never an error; the only answers are the line for a
+    flow a resumed session left open and the notice that the pin could not be written."""
     from _harness import model  # noqa: PLC0415 - the module loads without the codec package beside it
 
     payload = {"session_id": _workdir.session_id({"session_id": event.session_id}), "cwd": event.cwd, "harness": event.harness}
@@ -444,6 +483,7 @@ def handle(event: "Event") -> "Decision":
             sweep()
             write(payload)
             write_interpreter(payload)
+            return _stopped_flow(event)
         elif event.kind == "session_end":
             remove(payload)
     except OSError as exc:

@@ -3,7 +3,7 @@
 
 The agent under test runs in a Salesforce org, so a simulation run has three parts:
 bring a rewired copy of the agent up against the mock env, run the suite, take the copy
-down again. This file is the whole sequence. Nothing here needs Claude Code.
+down again. This file is the whole sequence. A plain shell is enough for all of it.
 
 Every path below is relative to `<agent-root>`, the Agentforce project root. The
 simulation workdir is `<workdir>`.
@@ -29,9 +29,9 @@ none of them.
 
 | Value | Where it comes from | Where it lives |
 |---|---|---|
-| `SF_MY_DOMAIN_URL` | your org's My Domain, in Setup or from `sf org display` | `.env` at `<agent-root>`, or exported before Claude Code starts |
-| `SF_CLIENT_ID` | the consumer key of the External Client App that issues Agent API tokens | `.env` at `<agent-root>`, or exported before Claude Code starts |
-| `SF_CLIENT_SECRET` | that same app's consumer secret | `.env` at `<agent-root>`, or exported before Claude Code starts |
+| `SF_MY_DOMAIN_URL` | your org's My Domain, in Setup or from `sf org display` | `.env` at `<agent-root>`, or exported before the session starts |
+| `SF_CLIENT_ID` | the consumer key of the External Client App that issues Agent API tokens | `.env` at `<agent-root>`, or exported before the session starts |
+| `SF_CLIENT_SECRET` | that same app's consumer secret | `.env` at `<agent-root>`, or exported before the session starts |
 | `SF_AGENT_ID` | your own agent's Agent API id | nothing on this path reads it |
 | `SF_ORG_ALIAS` | the alias you gave `sf org login web` | this shell only |
 | `PLURAI_URL` | the Plurai server your other Plurai commands already speak to | this shell only |
@@ -73,7 +73,7 @@ export PLURAI_TOKEN=<Plurai backend token>
    `SF_ORG_ALIAS=<org-alias>` so every command below targets that org; unset, the `sf`
    CLI's own default target org is used.
 4. **Org connection settings for the harness**: `SF_MY_DOMAIN_URL`, `SF_CLIENT_ID`,
-   `SF_CLIENT_SECRET`, exported in the environment Claude Code passes to commands or set in
+   `SF_CLIENT_SECRET`, exported in this session's environment or set in
    `.env` at `<agent-root>` (or the file you named for them at the start); one place is enough. These are the connected app's
    client-credentials settings the harness opens Agent API sessions with. `.env` is
    gitignored; keep it that way.
@@ -109,9 +109,9 @@ cannot carry, instead of passing the value as JSON text.
 
 ## 2. Run the suite
 
-Through Claude Code, `/simulation-run` drives it and scores every eval.
+In a session with the plugin, `/simulation-run` drives it and scores every eval.
 
-Without Claude Code, the SDK's own runner is the same thing:
+From a plain shell, the SDK's own runner is the same thing:
 
 ```bash
 source <workdir>/resolve-plurai-urls.sh

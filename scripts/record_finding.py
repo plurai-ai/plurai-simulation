@@ -3,6 +3,7 @@
 
     record_finding.py <agent_findings.md> --id agent.<name> --status <status> --found-during <stage> --title "<title>"
                       [--severity <s>] [--subject complication:<name>|policy:<name>]... [--root-cause <id>]
+                      [--coverage policy:<name>|gap] [--doubt <surface>:<reason>]
                       [--run <run folder> [--scenario <id>]... [--evidence <item>:<turn>:<quote>]...] [--cause test_setup]
     record_finding.py <agent_findings.md> --id agent.<name> --fold-into agent.<other>   # one defect: shown as the other
     record_finding.py <agent_findings.md> --backfill     # rows for the sections whose status reads unambiguously
@@ -16,8 +17,8 @@ Recording an id again updates its row, so a status change is the same call. `pru
 decides a section by its row when one exists, and falls back to reading the section only for a
 finding no row covers. The overview page reads the rows too, and prefers them over the prose.
 
-Row: `{id, status, found_during, title, severity?, subjects?, root_cause?, source?: {run, scenarios?, recorded_at}, evidence?,
-run_stale?, cause?}`.
+Row: `{id, status, found_during, title, severity?, subjects?, root_cause?, coverage?, doubt?: {surface, reason},
+source?: {run, scenarios?, recorded_at}, evidence?, run_stale?, cause?}`.
 Nothing is defaulted: a value the writer did not give is absent, never guessed. `--scenario` (repeatable,
 needs `--run`) names the scenarios of that run the finding was read off, so `artifact_deps.py` dates the
 finding by those scenarios' verdicts alone; `recorded_at` is when the row was written, so a later rescore
@@ -45,6 +46,15 @@ subject is what `red_cells.py attribution` reads to file that policy's reds as t
 `--root-cause <id>` (`[a-z][a-z0-9_]*`) names the ONE agent defect behind the finding: findings one agent change would
 fix together share it, and the customer reads them as one (`scored_findings.py`). A typed key the writer states, never a
 text-similarity guess. A call that passes it replaces it; one that does not keeps it.
+
+`--coverage policy:<name>|gap` types what grades the finding in any scenario: the check, or `gap` (no check does). A
+`confirmed` row carries it (passed now, or kept from an earlier call); one with neither is recorded `gap` with a
+WARNING, so a missing value never reads as owned; a goal judge as its policy, or a malformed value, is recorded `gap` with a
+WARNING too. `regressions.py gap-receipt` reads it before
+the probe line. `--doubt <surface>:<reason>` types why the writer doubts the finding is the agent's, naming the
+non-agent surface (`harness`, `env`, `scenario`, `eval`, `backend`, `sdk`); the receipt lists an audited gap whose row
+carries one `contested`, never minted; a bad one is dropped with a WARNING. A call that passes either replaces it; one that does
+not keeps it. Neither ever refuses the row.
 
 `--fold-into agent.<other>` (with `--id` only) records that the finding IS another one's defect — the same act, typed by
 the writer: it sets the row's `root_cause` to the other's (`scored_findings.root_cause`), and that of every row that
@@ -94,6 +104,10 @@ RUN_FOUND_DURING = {'qualification': 'quality loop', 'final': 'run'}
 SEVERITIES = ('high', 'medium', 'low')
 #: What a `--subject` may name: a typical complication (the user move) or a policy (the eval that grades it).
 SUBJECT_KINDS = ('complication', 'policy')
+#: `--coverage`: the check that grades the finding in any scenario (`policy:<name>`), or `gap` when none does.
+COVERAGE_GAP = 'gap'
+#: `--doubt`: the non-agent surfaces a writer may suspect a finding's cause in.
+DOUBT_SURFACES = ('harness', 'env', 'scenario', 'eval', 'backend', 'sdk')
 _SUBJECT = re.compile(r'^(?P<kind>[a-z]+):(?P<name>[A-Za-z0-9_][\w.-]*)$')
 _ROOT_CAUSE = re.compile(r'^[a-z][a-z0-9_]*$')
 #: The field a section says why its behaviour may be the owner's choice in: a section that states one is a question for
@@ -272,7 +286,7 @@ def land_intended(findings: Path, fid: str, why: str) -> str:
         tmp.write_text(preamble + ''.join(sections), encoding='utf-8')
         tmp.replace(findings)
     return (f'WARN: {fid} recorded as potential: its section says why it might be intended ({why}). To confirm it, drop that '
-            'line and record it again.')
+            'line and record it again. A doubt that names a non-agent cause is typed: --doubt <surface>:<reason>.')
 
 
 def land_confirmed(findings: Path, fid: str) -> None:
@@ -461,7 +475,26 @@ def _record(args: argparse.Namespace) -> int:
         bad = [v for v, parsed in zip(args.subject, subjects) if parsed is None]
         print(f'record_finding: --subject takes `complication:<name>` or `policy:<name>`; got {", ".join(map(repr, bad))}', file=sys.stderr)
         return 2
-    goal_judges = sorted(set(target_graders_beside(args.findings)) & {s[len('policy:'):] for s in subjects if s.startswith('policy:')})
+    # A bad --coverage or --doubt is warned and recorded as a gap / no doubt, never a refused row.
+    coverage = args.coverage.strip() if args.coverage is not None else None
+    if coverage is not None and coverage != COVERAGE_GAP and (parse_subject(coverage) or '').partition(':')[0] != 'policy':
+        print(f'WARNING: record_finding: --coverage takes `policy:<name>` or `{COVERAGE_GAP}`, got {args.coverage!r}; recorded `{COVERAGE_GAP}`',
+              file=sys.stderr)
+        coverage = COVERAGE_GAP
+    graders = set(target_graders_beside(args.findings))
+    if coverage is not None and coverage != COVERAGE_GAP and coverage[len('policy:'):] in graders:
+        print(f'WARNING: record_finding: `{coverage[len("policy:"):]}` grades only its own scenario\'s target, so it never covers a finding; '
+              f'recorded `{COVERAGE_GAP}`', file=sys.stderr)
+        coverage = COVERAGE_GAP
+    doubt = None
+    if args.doubt is not None:
+        surface, _, reason = args.doubt.partition(':')
+        if surface.strip() not in DOUBT_SURFACES or not _REASON.search(reason):
+            print(f'WARNING: record_finding: --doubt takes `<surface>:<reason>` with a surface of {", ".join(DOUBT_SURFACES)}, got '
+                  f'{args.doubt!r}; recorded with no doubt', file=sys.stderr)
+        else:
+            doubt = {'surface': surface.strip(), 'reason': ' '.join(reason.split())}
+    goal_judges = sorted(graders & {s[len('policy:'):] for s in subjects if s.startswith('policy:')})
     if goal_judges:
         print(f'record_finding: `{"`, `".join(goal_judges)}` grades only its own scenario\'s target, so it can never reproduce this finding in '
               'another scenario. Name the check that grades the behaviour itself.', file=sys.stderr)
@@ -503,6 +536,14 @@ def _record(args: argparse.Namespace) -> int:
             row['subjects'] = sorted(set(subjects))
         if args.root_cause is not None:
             row['root_cause'] = args.root_cause.strip()
+        if coverage is not None:
+            row['coverage'] = coverage
+        if doubt is not None:
+            row['doubt'] = doubt
+        if status == 'confirmed' and not row.get('coverage'):
+            row['coverage'] = COVERAGE_GAP
+            print(f'WARNING: record_finding: {args.id} is confirmed with no --coverage, so it is recorded `{COVERAGE_GAP}`; pass '
+                  '--coverage policy:<the check that grades it in any scenario> when one does', file=sys.stderr)
         if args.cause:
             row['cause'] = args.cause
         if folder:
@@ -617,13 +658,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--run', help='the run folder the finding was seen in (`runs/<folder>`)')
     parser.add_argument('--scenario', action='append', help='a scenario of that run the finding was read off (repeatable)')
     parser.add_argument('--evidence', action='append', help='<item>:<turn_idx>:<verbatim quote> of that run\'s agent reply, checked (repeatable)')
+    parser.add_argument('--coverage', help=f'policy:<name> (the check that grades it in any scenario) or {COVERAGE_GAP}; a confirmed row with none is recorded {COVERAGE_GAP}, warned')
+    parser.add_argument('--doubt', help=f'<surface>:<reason> — why it may not be the agent ({", ".join(DOUBT_SURFACES)})')
     parser.add_argument('--cause', choices=CAUSES, help='test_setup: the cause is in plurai_sim (harness, mock, seed) — moved to the internal file')
     parser.add_argument('--fold-into', metavar='AGENT_ID', help='with --id only: the finding is this other finding\'s defect (the same act)')
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
-    rest = (args.status, args.found_during, args.title, args.severity, args.subject, args.root_cause, args.run, args.scenario, args.evidence, args.cause)
+    rest = (args.status, args.found_during, args.title, args.severity, args.subject, args.root_cause, args.run, args.scenario, args.evidence, args.cause,
+            args.coverage, args.doubt)
     if args.backfill or args.check:
         if args.id is not None or args.fold_into is not None or any(v is not None for v in rest):
             print('record_finding: --backfill / --check take the findings file only', file=sys.stderr)
