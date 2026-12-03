@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 #: Harness -> the reader module that parses its transcript. A harness without an entry has no reader.
-READERS = {"claude": "claude_transcript", "copilot": "copilot_transcript", "codex": "codex_transcript"}
+READERS = {"claude": "claude_transcript", "copilot": "copilot_transcript", "codex": "codex_transcript", "cursor": "cursor_transcript"}
 
 
 @dataclass(frozen=True)

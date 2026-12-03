@@ -154,6 +154,7 @@ POLICY_KEYS = frozenset({
     'defers_to', 'eval_metric_description', 'type', 'generate_graph', 'system_prompt', 'debate_config',
     'additional_params', 'expression', 'reasoning_expression', 'hybrid_module', 'hybrid_entrypoint', 'hybrid_subcalls',
     'backend_rule', 'reads_source_grounding', 'counts_calls', 'prompt_summary', 'rule', 'group',
+    'tag', 'failure_title',
 })
 #: The loader's closed sets for the optional enum fields it validates.
 CLOSED_FIELDS = {

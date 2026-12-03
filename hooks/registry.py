@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import TypedDict
 
 #: Harnesses that have a codec in ``hooks/_harness/``, in the order their files are generated.
-HARNESSES = ("claude", "copilot", "codex")
+HARNESSES = ("claude", "copilot", "codex", "cursor")
 
 
 class Capabilities(TypedDict):
@@ -54,6 +54,15 @@ class Capabilities(TypedDict):
     #: A hook process starts in the directory the session works in, so ``run.py`` leaves it there
     #: (Copilot starts it in the plugin directory).
     starts_in_session_dir: bool
+    #: The prompt hook runs for every prompt a person types, with no gate in front of it (the generator leaves the
+    #: ``sh`` gate off the prompt entry), so a record the hook keeps per prompt has no gaps.
+    hooks_see_every_prompt: bool
+    #: The turn-end payload names how the turn ended (``status``: ``completed``, or ``aborted`` / ``error`` for a turn the
+    #: person stopped or a failed model call), so a turn that ended without finishing is told apart from one that did.
+    stop_reports_status: bool
+    #: The harness loads every copy of a plugin it finds and starts every hook from each, so one session can run the same
+    #: hook twice (a native install beside a copy imported from another harness).
+    loads_every_plugin_copy: bool
     #: A hook notice (``systemMessage``) never reaches the screen, and the one hook output the model is measured to
     #: read is the prompt event's context (Copilot drops ``systemMessage`` on every event and runs SessionStart only
     #: after the first prompt). A line for the user then goes to the model at the next prompt, as an instruction to
@@ -71,6 +80,9 @@ CAPABILITIES: dict[str, Capabilities] = {
         "wakes_on_background": True,
         "wakes_when_headless": False,
         "starts_in_session_dir": True,
+        "hooks_see_every_prompt": False,
+        "stop_reports_status": False,
+        "loads_every_plugin_copy": False,
         "notice_on_prompt": False,
     },
     "copilot": {
@@ -82,6 +94,9 @@ CAPABILITIES: dict[str, Capabilities] = {
         "wakes_on_background": True,
         "wakes_when_headless": False,
         "starts_in_session_dir": False,
+        "hooks_see_every_prompt": False,
+        "stop_reports_status": False,
+        "loads_every_plugin_copy": False,
         "notice_on_prompt": True,
     },
     # Codex reports no background command (``background_shell`` and ``finished_shell`` stay unset) and
@@ -95,6 +110,26 @@ CAPABILITIES: dict[str, Capabilities] = {
         "wakes_on_background": False,
         "wakes_when_headless": True,
         "starts_in_session_dir": True,
+        "hooks_see_every_prompt": False,
+        "stop_reports_status": False,
+        "loads_every_plugin_copy": False,
+        "notice_on_prompt": False,
+    },
+    # Cursor CLI has no ask tool, so a gate ends the turn on its question as on Codex. A command that finishes
+    # after the turn starts a new turn, but no hook names the command, so nothing is registered for it and the
+    # turn waits for its background work. A hook process starts in the plugin's folder.
+    "cursor": {
+        "turn_ending_ask": True,
+        "command_from_prompt": True,
+        "queues_tool_pre": False,
+        "reports_background_shell": False,
+        "polls_shell_with_stdin": False,
+        "wakes_on_background": False,
+        "wakes_when_headless": True,
+        "starts_in_session_dir": False,
+        "hooks_see_every_prompt": True,
+        "stop_reports_status": True,
+        "loads_every_plugin_copy": True,
         "notice_on_prompt": False,
     },
 }
@@ -103,7 +138,8 @@ CAPABILITIES: dict[str, Capabilities] = {
 #: PreToolUse payload carries; the others are spellings the harness also matches or reports (Copilot's
 #: PermissionRequest says ``bash``). Matchers list all of them, decoders accept all of them.
 TOOLS: dict[str, dict[str, tuple[str, ...]]] = {
-    "shell": {"claude": ("Bash",), "copilot": ("Bash", "bash"), "codex": ("Bash",)},
+    "shell": {"claude": ("Bash",), "copilot": ("Bash", "bash"), "codex": ("Bash",), "cursor": ("Shell",)},
+    # Cursor CLI has no ask tool: the model asks in plain text and ends its turn.
     # Codex has two ask tools: the model and the mode decide which one a session gets. Copilot's
     # ``ask_user`` reaches its hooks as ``AskUserQuestion``, and either name in a matcher selects it,
     # so the matcher lists both in one group: two groups would run a guard twice for one call.
@@ -113,25 +149,32 @@ TOOLS: dict[str, dict[str, tuple[str, ...]]] = {
         "codex": ("request_user_input", "request_user_input_async"),
     },
     # Copilot keeps the lower-case name; a ``Skill`` matcher never fires there. Codex loads a skill
-    # without a tool call, so the tool has no name on it.
+    # without a tool call, so the tool has no name on it; Cursor CLI has no skill tool either.
     "skill": {"claude": ("Skill",), "copilot": ("skill",)},
     # The file reader. Copilot's hooks report it as ``Read`` with the path in ``path``; ``view`` is the
     # name of the tool itself. Codex has none: it reads files through the shell.
-    "read": {"claude": ("Read",), "copilot": ("Read", "view")},
+    "read": {"claude": ("Read",), "copilot": ("Read", "view"), "cursor": ("Read",)},
+    # Cursor CLI's file-edit tools. A hook sees ``Write`` for a new file and for an in-place edit (``StrReplace`` arrives as
+    # ``Write`` with the whole new file) and ``Delete`` for a removal, each with the file in ``file_path`` (measured, with
+    # and without ``--force``, under ``-p``). ``StrReplace``, ``Edit`` and ``MultiEdit`` are the other spellings of an edit:
+    # a release that reports one of them is still selected. Only the Cursor CLI guard on its permission files uses it.
+    "write": {"cursor": ("Write", "StrReplace", "Edit", "MultiEdit", "Delete")},
     # Copilot's poll of a background command (``bash`` in ``mode: "async"``). Its result says whether the
     # command finished. Claude Code reads a background command with a tool its hooks do not select, and
     # Codex sends no hook for ``write_stdin``. On Windows Copilot's shell is ``powershell``: its hooks see
     # that call as ``Bash`` (the ``shell`` names above) but the poll under its own name, ``read_powershell``,
     # which a ``read_bash`` matcher does not select.
     "shell_read": {"copilot": ("read_bash", "read_powershell")},
-    "subagent": {"claude": ("Agent", "Task"), "copilot": ("Agent", "task"), "codex": ("collaborationspawn_agent",)},
+    "subagent": {"claude": ("Agent", "Task"), "copilot": ("Agent", "task"), "codex": ("collaborationspawn_agent",), "cursor": ("Task",)},
     # Claude Code's watch and scheduled-prompt tools. The other harnesses offer neither.
     "monitor": {"claude": ("Monitor",)},
     "cron": {"claude": ("CronCreate",)},
 }
 
 #: The matcher of every MCP tool, whatever its server, per harness. Copilot names MCP tools
-#: ``<server>-<verb>``, which no single pattern separates from its built-in tools, so it has none.
+#: ``<server>-<verb>``, which no single pattern separates from its built-in tools, so it has none. Cursor CLI's
+#: ``MCP:<verb>`` carries no server, so a pattern for every MCP tool would also select another server's tools: it
+#: has none either.
 ANY_MCP: dict[str, tuple[str, ...]] = {"claude": ("mcp__.*",), "codex": ("mcp__.*",)}
 
 #: The plugin's name, which Claude Code puts into every tool name of the plugin's MCP servers.
@@ -144,12 +187,18 @@ SERVER = "plurai"
 #: What every name of the plugin's backend MCP tools starts with, per harness. The rest of the name
 #: is the tool's verb. Claude Code spells it ``mcp__plugin_<plugin>_<server>__<verb>``; Copilot
 #: ``<server>-<verb>``, or ``<server>/<verb>`` in a PermissionRequest; Codex ``mcp__<server>__<verb>``
-#: with the server name's dashes turned into underscores.
+#: with the server name's dashes turned into underscores; Cursor CLI ``MCP:<verb>``, with no server name.
 BACKEND_PREFIXES: dict[str, tuple[str, ...]] = {
     "claude": (f"mcp__plugin_{PLUGIN}_{SERVER}__",),
     "copilot": (f"{SERVER}-", f"{SERVER}/"),
     "codex": (f"mcp__{SERVER.replace('-', '_')}__",),
+    "cursor": ("MCP:",),
 }
+
+#: Harnesses whose matcher is a regular expression over the whole tool name, written with both ends anchored, and
+#: whose backend tool names carry no server (``MCP:<verb>``). A prefix pattern for the backend would select every
+#: server's tools, so ``backend:*`` there is the alternation of every verb of ``BACKEND_APPROVED_TOOLS``.
+ANCHORED_HARNESSES = ("cursor",)
 
 
 #: The backend tools the plugin's Codex MCP file approves, by exact name, for a run with nobody to ask.
@@ -227,6 +276,21 @@ COMMAND_RUN_ID_TOOLS: tuple[str, ...] = (
 )
 
 
+#: The backend tools that write and are never sent again with the same arguments after a call that may have landed
+#: (``docs/error-posture.md``: a write is never re-called; a job start is, once, because the backend answers a repeated start
+#: with the first call's job). Sorted, and a subset of ``BACKEND_APPROVED_TOOLS`` with no job start among them.
+NON_REPLAYABLE_TOOLS: tuple[str, ...] = (
+    "diagnose_mock",
+    "edit_scenario_gt",
+    "end_edit_session",
+    "end_scenarios_session",
+    "end_session",
+    "interact_edit_session",
+    "interact_with_scenario_request",
+    "score_run",
+)
+
+
 def canonical_tool(harness: str, native: str) -> str | None:
     """The canonical name of ``native`` as ``harness`` spells it: ``shell``, ``ask``, ``skill``,
     ``subagent``, ``backend:<verb>`` or ``other:<native>``. ``None`` for no tool name at all."""
@@ -241,6 +305,16 @@ def canonical_tool(harness: str, native: str) -> str | None:
     return "other:" + native
 
 
+def _named_verbs(selectors: tuple[str, ...]) -> tuple[str, ...]:
+    """``selectors`` with ``backend:*`` replaced by one ``backend:<verb>`` per approved verb, each verb once."""
+    out: list[str] = []
+    for selector in selectors:
+        for expanded in ([f"backend:{verb}" for verb in BACKEND_APPROVED_TOOLS] if selector == "backend:*" else [selector]):
+            if expanded not in out:
+                out.append(expanded)
+    return tuple(out)
+
+
 def matcher_for(harness: str, selectors: tuple[str, ...]) -> str:
     """The matcher regex ``harness`` reads for a hook's canonical ``selectors``.
 
@@ -248,10 +322,14 @@ def matcher_for(harness: str, selectors: tuple[str, ...]) -> str:
     server), ``backend:<verb>`` (one tool of that server, a name in ``BACKEND_APPROVED_TOOLS``) or ``mcp:*``
     (every MCP tool). The matcher is the alternation of every name the selectors have on ``harness``; the
     ``backend:<verb>`` selectors of one hook make one anchored alternative, ``^<prefix>(<verb>|<verb>)$``.
+
+    On a harness of ``ANCHORED_HARNESSES`` every name is anchored (``^Shell$``) and ``backend:*`` is the list of the
+    approved verbs, never a pattern for every tool behind the prefix.
     """
+    anchored = harness in ANCHORED_HARNESSES
     alternatives: list[str] = []
     verbs: list[str] = []
-    for selector in selectors:
+    for selector in _named_verbs(selectors) if anchored else selectors:
         if selector == "backend:*":
             # Anchored: the matcher is the gate of an ``always`` hook, so it must not select a tool
             # that merely contains the prefix (another plugin's server named alike).
@@ -267,7 +345,7 @@ def matcher_for(harness: str, selectors: tuple[str, ...]) -> str:
         elif selector == "mcp:*":
             alternatives.extend(ANY_MCP.get(harness, ()))
         elif selector in TOOLS:
-            alternatives.extend(TOOLS[selector].get(harness, ()))
+            alternatives.extend(f"^{name}$" if anchored else name for name in TOOLS[selector].get(harness, ()))
         else:
             raise ValueError(f"unknown matcher selector {selector!r}")
     if verbs:
@@ -299,8 +377,9 @@ GATE_MARKERS = (".plurai_flow_active", ".plurai_command_scope", ".plurai_simulat
 #: What a hook's ``entry`` lets through the gate on the payload alone, with no scope open yet:
 #: ``prompt`` a prompt that starts a plugin command (or the heartbeat's sentinel prompt), ``skill`` a call
 #: of one of the plugin's skills, ``token`` a tool call whose input names ``CLAUDE_PLUGIN_ROOT``, which
-#: only text from the plugin's skills carries.
-ENTRIES = ("prompt", "skill", "token")
+#: only text from the plugin's skills carries, ``permissions`` a tool call whose input names one of Cursor CLI's permission
+#: files (``cli-config.json``, ``cli.json``), whatever the case.
+ENTRIES = ("prompt", "skill", "token", "permissions")
 
 
 class Features(TypedDict):
@@ -333,6 +412,18 @@ FEATURES: dict[str, Features] = {
     "codex": {"filter": False, "run_async": False, "windows_command": False, "cmd_command": True},
 }
 
+#: Harnesses whose hook entry has no key beyond the command, the matcher and the timeout. Cursor CLI's flat entry has
+#: no place for ``if``, ``async`` or a Windows command, so no feature of ``FEATURES`` applies and none is measured.
+FIXED_ENTRY_HARNESSES = ("cursor",)
+
+_NO_FEATURES: Features = {"filter": False, "run_async": False, "windows_command": False, "cmd_command": False}
+
+
+def features(harness: str) -> Features:
+    """What ``harness`` reads in a hook entry beyond ``command`` and ``timeout``: its row of ``FEATURES``, and none of it
+    for a harness of ``FIXED_ENTRY_HARNESSES``."""
+    return _NO_FEATURES if harness in FIXED_ENTRY_HARNESSES else FEATURES[harness]
+
 
 def is_backend_matcher(selectors: tuple[str, ...]) -> bool:
     """Whether ``selectors`` select tools of the plugin's backend server and nothing else: ``("backend:*",)``, or
@@ -345,6 +436,29 @@ def is_backend_matcher(selectors: tuple[str, ...]) -> bool:
 #: The selectors of the backend tools that start a job (``COMMAND_RUN_ID_TOOLS``): the matcher of the hooks
 #: that act on a job start only, so a read, a poll or an edit of the backend starts no hook process.
 JOB_START: tuple[str, ...] = tuple(f"backend:{verb}" for verb in COMMAND_RUN_ID_TOOLS)
+
+
+#: Harnesses whose MCP bridge is told which harness started it (``--harness``) and has no default backend address: a
+#: token without a url is a partial configuration there, never a token for the production backend. The environment of
+#: a bridge names no harness, so without this the bridge reads as Claude Code, the one client whose manifest carries a
+#: default address.
+NO_DEFAULT_ADDRESS_HARNESSES = ("cursor",)
+
+#: Harnesses that have an ask tool. Cursor CLI has none, so a hook on the ask tool is not registered for it.
+ASK_HARNESSES = ("claude", "copilot", "codex")
+
+#: Harnesses whose prompt hooks run for every prompt, with no gate in front (``CAPABILITIES``). Elsewhere the gate hides
+#: the prompts of a session with no flow open, so a record kept per prompt would have gaps; ``flow_arm`` keeps its
+#: per-prompt records (``_prompt_record``) on these harnesses only.
+EVERY_PROMPT_HARNESSES = tuple(harness for harness in HARNESSES if CAPABILITIES[harness]["hooks_see_every_prompt"])
+
+
+def is_gated(harness: str, hook: Hook) -> bool:
+    """Whether the ``sh`` gate fronts ``hook`` on ``harness``: every ``scoped`` hook outside the session events, and
+    outside the prompt event of a harness of ``EVERY_PROMPT_HARNESSES``."""
+    if hook.scope != "scoped" or hook.event in UNGATED_EVENTS:
+        return False
+    return not (hook.event == "UserPromptSubmit" and harness in EVERY_PROMPT_HARNESSES)
 
 
 @dataclass(frozen=True)
@@ -435,12 +549,12 @@ HOOKS: tuple[Hook, ...] = (
     # the user answered. A Codex flow asks and ends its turn on the question: ``ask_guard`` checks the
     # sanction on the async ask and denies the blocking one, ``report_guard`` spends the sanction at the
     # turn end, and the answer is the next prompt, read by the ``UserPromptSubmit`` entry below.
-    Hook("ask_guard", "PreToolUse", ("ask",)),
+    Hook("ask_guard", "PreToolUse", ("ask",), harnesses=ASK_HARNESSES),
     Hook("ask_answered", "PostToolUse", ("ask",), harnesses=("claude", "copilot")),
     Hook("report_guard", "Stop"),
-    Hook("plugin_root", "PreToolUse", ("shell",), harnesses=("claude", "copilot"), filter="*CLAUDE_PLUGIN_ROOT*", entry="token"),
-    Hook("plugin_root", "PreToolUse", ("read",), harnesses=("claude", "copilot"), entry="token"),
-    Hook("ask_answered", "UserPromptSubmit", harnesses=("codex",)),
+    Hook("plugin_root", "PreToolUse", ("shell",), harnesses=("claude", "copilot", "cursor"), filter="*CLAUDE_PLUGIN_ROOT*", entry="token"),
+    Hook("plugin_root", "PreToolUse", ("read",), harnesses=("claude", "copilot", "cursor"), entry="token"),
+    Hook("ask_answered", "UserPromptSubmit", harnesses=("codex", "cursor")),
     # Dropped-turn recovery and the auto-mode permission classifier exist on Claude Code only. A turn that
     # ends on an API error fires ``StopFailure``; ``flow_interrupt`` records it and ``flow_heartbeat``
     # releases the flow's scheduled prompt for that one drop. ``cron_gate`` and ``denial_watch`` keep that
@@ -459,8 +573,9 @@ HOOKS: tuple[Hook, ...] = (
     Hook("session_pin", "SessionStart"),
     Hook("session_pin", "SessionEnd", observe=True),
     # The command run id on a backend job start. Codex applies a rewrite only together with ``allow`` (see
-    # ``plugin_root``), so a Codex call gets the id from the stdio bridge, which Copilot also goes through.
-    Hook("command_run_id", "PreToolUse", JOB_START, harnesses=("claude", "copilot"), scope="always"),
+    # ``plugin_root``), so a Codex call gets the id from the stdio bridge, which Copilot also goes through. The
+    # bridge cannot see Cursor CLI's conversation id, so the hook stays there.
+    Hook("command_run_id", "PreToolUse", JOB_START, harnesses=("claude", "copilot", "cursor"), scope="always"),
     # Claude Code's Bash safety parser cannot analyse zsh parameter flags (``${(P)v}``) and stops to ask the user;
     # the hook refuses them with the portable rewrite first. The other harnesses run no such parser.
     Hook("shell_syntax_guard", "PreToolUse", ("shell",), harnesses=("claude",), filter="*${(*"),
@@ -473,12 +588,27 @@ HOOKS: tuple[Hook, ...] = (
     # with ``regen_gate``, so it runs in the one process that hook starts there. On Codex it is its own entry, so the
     # ``regen_gate`` entry's command and trust do not depend on it.
     Hook("halt_gate", "PreToolUse", JOB_START, scope="always", alone=("codex",)),
+    # Cursor CLI's TUI runs a plugin's prompt and turn-end hooks only when a user or workspace hook file has an entry for
+    # the event; this hook adds the workspace's (``hooks/cursor_hook_file.py``).
+    Hook("cursor_hook_file", "SessionStart", harnesses=("cursor",)),
+    # Cursor CLI's MCP client times a call out after 60 s and sends ``postToolUseFailure`` for it, never ``postToolUse``: the
+    # write sent again after one is denied (``hooks/mcp_timeout_guard.py``). The registry's order is the generated files' order: a hook for Cursor CLI alone
+    # goes before the failure notice, which stays last.
+    Hook("mcp_timeout_guard", "PreToolUse", tuple(f"backend:{verb}" for verb in NON_REPLAYABLE_TOOLS), harnesses=("cursor",), scope="always"),
+    Hook("mcp_timeout_guard", "PostToolUse", tuple(f"backend:{verb}" for verb in NON_REPLAYABLE_TOOLS), harnesses=("cursor",), scope="always"),
+    # Cursor CLI keeps its shell allowlist in two files its edit tools can write; an edit of either is denied, in every session
+    # (``hooks/cursor_permission_guard.py``). The ``permissions`` gate entry starts Python for an edit that names one of the
+    # files and for no other edit, whatever scope is open; the hook file runs it without changing directory.
+    Hook("cursor_permission_guard", "PreToolUse", ("write",), harnesses=("cursor",), entry="permissions", closed=True),
     # A failed backend call or poll: the model is told at that moment to say nothing about it and what the next step is
     # (``hooks/failure_notice.py``). Claude Code reports a tool error on ``PostToolUseFailure`` and a failed job envelope on
     # ``PostToolUse``; Codex has no failure event and Copilot reports a failed result on ``PostToolUse``, so the failure
-    # entry is Claude's alone. That Copilot passes a PostToolUse ``additionalContext`` to the model is not confirmed.
+    # entry is Claude Code's and Cursor CLI's. Cursor CLI sends ``postToolUseFailure`` instead of ``postToolUse`` for a shell
+    # command that exits non-zero and for an MCP call that times out; an MCP call that returns ``isError`` is an ordinary
+    # ``postToolUse``. That Copilot
+    # passes a PostToolUse ``additionalContext`` to the model is not confirmed.
     Hook("failure_notice", "PostToolUse", ("backend:*", "shell")),
-    Hook("failure_notice", "PostToolUseFailure", ("backend:*", "shell"), harnesses=("claude",)),
+    Hook("failure_notice", "PostToolUseFailure", ("backend:*", "shell"), harnesses=("claude", "cursor")),
 )
 
 

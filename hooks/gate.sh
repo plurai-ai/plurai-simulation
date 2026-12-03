@@ -1,7 +1,7 @@
 #!/bin/sh
 # The gate in front of every hook that only matters while a Plurai flow or command is open.
 #
-#   sh gate.sh [prompt|skill|token] -- COMMAND [ARG...]
+#   sh gate.sh [prompt|skill|token|permissions] -- COMMAND [ARG...]
 #
 # Reads the event payload from stdin. When the session has an open scope it runs COMMAND with the payload
 # on its stdin, byte for byte, and exits with the command's status. Otherwise it exits 0 with no output,
@@ -19,16 +19,21 @@
 #     session's flow directory holds a Stop reason waiting for the prompt that re-injects its note;
 #   - `skill`: the tool call invokes a skill of this plugin;
 #   - `token`: the tool call's input names CLAUDE_PLUGIN_ROOT, which only text from the plugin's skills
-#     carries (the hook that fills the variable in must run for a skill that opened no scope).
-# When the session id or HOME cannot be read, the gate cannot tell and runs COMMAND: a missed scope would
-# switch the guards off, a needless start costs one process.
+#     carries (the hook that fills the variable in must run for a skill that opened no scope);
+#   - `permissions`: the tool call's input names one of Cursor CLI's permission files, `cli-config.json` or `cli.json`, in
+#     any case (the file systems it runs on may not tell them apart). The guard that refuses an edit of those files must
+#     run in every session, and this keeps it from starting Python for an edit of any other file.
+# The `permissions` entry decides on the payload alone, before any scope check and whatever the working directory,
+# session id or HOME: its hook is fail-closed, so a start for an edit of another file could refuse that edit.
+# For every other entry, when the session id or HOME cannot be read, the gate cannot tell and runs COMMAND: a missed
+# scope would switch the guards off, a needless start costs one process.
 #
 # Not for hooks on the plugin's own MCP server (their matcher is their gate) and not for SessionStart or
 # SessionEnd (one Python start each keeps the session pin and the readiness marker). The marker names
 # below are the registry's GATE_MARKERS; a test pins the two together.
 
 entry=
-case ${1-} in prompt | skill | token) entry=$1; shift ;; esac
+case ${1-} in prompt | skill | token | permissions) entry=$1; shift ;; esac
 [ "${1-}" = -- ] && shift
 [ "$#" -gt 0 ] || exit 64
 
@@ -168,6 +173,13 @@ skill_call_names_ours() {
 }
 
 # --- the decision ----------------------------------------------------------------------------------------
+
+if [ "$entry" = permissions ]; then
+  case $payload in
+    *[Cc][Ll][Ii].[Jj][Ss][Oo][Nn]* | *[Cc][Ll][Ii]-[Cc][Oo][Nn][Ff][Ii][Gg].[Jj][Ss][Oo][Nn]*) run "$@" ;;
+  esac
+  exit 0
+fi
 
 session=
 json_short session_id || json_short sessionId && session=$REPLY

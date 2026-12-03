@@ -31,7 +31,7 @@ FLAG = '--allow-outside-workdir'
 #: Directories (and files) whose contents a tool executes without being asked: hooks, settings, MCP
 #: servers, editor tasks, shell environments and an interpreter's `.pth` files. A list of names cannot
 #: be complete; it covers the places this product's own tools read, and the flag covers the rest.
-CODE_DIRECTORIES = frozenset({'.git', '.claude', '.codex', '.husky', '.vscode', '.mcp.json', '.envrc', 'site-packages'})
+CODE_DIRECTORIES = frozenset({'.git', '.claude', '.codex', '.cursor', '.husky', '.vscode', '.mcp.json', '.envrc', 'site-packages'})
 
 
 def add_flag(parser: argparse.ArgumentParser) -> None:

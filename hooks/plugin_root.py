@@ -2,11 +2,12 @@
 
 Claude Code substitutes the token in a SKILL.md body only; in a ``references/*.md`` file, and on
 Copilot everywhere, it stays literal and the shell does not export it. This PreToolUse hook replaces
-the token in a shell command (``command``) and in a file reader's path (Claude Code's ``Read``
+the token in a shell command (``command``) and in a file reader's path (Claude Code's and Cursor CLI's ``Read``
 ``file_path``, Copilot's ``Read`` or ``view`` ``path``) with the plugin root the hook itself lives in.
 
 The rewrite never decides permission: the harness's own approval flow still shows and reviews the
-rewritten command. It is registered for Claude Code and Copilot only. Codex applies ``updatedInput``
+rewritten command. It is registered for Claude Code, Copilot and Cursor CLI (``Shell`` and ``Read``; its rewrite
+is ``updated_input`` with no ``permission``, and it exports ``CLAUDE_PLUGIN_ROOT`` to its hooks). Codex applies ``updatedInput``
 solely together with ``allow``, and an approved command still acts on its arguments, its working
 directory and the workspace's binaries, so no check of the command can make ``allow`` safe; Codex
 gets the root from the session glossary instead (``session_glossary.py``).
@@ -95,6 +96,11 @@ def shell_path(path: object) -> str:
 def _plugin_root() -> str:
     """The directory this hook lives in, resolved: ``<root>/hooks/plugin_root.py``."""
     return os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def real_root() -> str:
+    """The folder this copy of the plugin runs from, resolved: two copies of one plugin differ here whatever they are called."""
+    return _plugin_root()
 
 
 def spelled_root() -> str:

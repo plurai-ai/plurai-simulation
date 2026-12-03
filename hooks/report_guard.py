@@ -2671,6 +2671,15 @@ def _workspace_roots(event: Event) -> tuple[Path, ...]:
     return tuple(roots)
 
 
+def _cut_short(event: Event) -> bool:
+    """Whether the turn ended without finishing, on a harness whose Stop payload names how each turn ended
+    (``Event.stop_reports_status``): ``status`` is ``completed``, or ``aborted`` / ``error`` for a turn the person
+    stopped or a failed model call. The turn has no final message to judge, and a follow-up would answer the
+    person's own stop."""
+    status = event.raw.get("status")
+    return event.stop_reports_status and event.kind == "stop" and isinstance(status, str) and status != "completed"
+
+
 def handle(event: Event) -> Decision:
     """Judge the turn that is ending: block it with the re-render instructions, or let it end.
 
@@ -2678,6 +2687,9 @@ def handle(event: Event) -> Decision:
     on stderr: the style gate must never wedge a session.
     """
     from _workdir import find_marker, find_markers, marker_dirs  # noqa: PLC0415
+
+    if _cut_short(event):
+        return model.none()
 
     # None: the harness sent no message and its transcript supplied none. That is not an empty
     # message (nothing was said) but an unjudgeable one, so it is checked against the window below.

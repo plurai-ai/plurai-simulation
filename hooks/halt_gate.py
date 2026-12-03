@@ -19,7 +19,8 @@ re-injected block reason or a flow command):
 
 A `proof` halt (a stage's own file lifts it) or an untyped one gates nothing: the work that lifts it can be a job.
 
-Open: a plan this hook cannot read decides nothing.
+Open: a plan this hook cannot read decides nothing, and neither does a session that has no prompt hook (the Cursor CLI
+session that wrote the workspace's hook file): no message could be recorded there, so nothing would ever lift the gate.
 """
 
 from __future__ import annotations
@@ -40,9 +41,12 @@ def handle(event: Event) -> Decision:
     try:
         import _run_driver  # noqa: PLC0415 - a sibling module
         import simulate_continue  # noqa: PLC0415
-        from _workdir import marker_dirs  # noqa: PLC0415
+        from _workdir import first_session_without_prompt_hook, marker_dirs  # noqa: PLC0415
 
-        plan = _run_driver.read_plan(_run_driver.find_plan(marker_dirs({"session_id": event.session_id})))
+        bases = marker_dirs({"session_id": event.session_id})
+        if first_session_without_prompt_hook(bases):
+            return model.none()
+        plan = _run_driver.read_plan(_run_driver.find_plan(bases))
         kind = None if plan is None or plan.get("finished") is True else simulate_continue.halt_kind(plan)
         if plan is None or kind not in (_run_driver.STOP_CONTACT, *simulate_continue.LIFTABLE):
             return model.none()

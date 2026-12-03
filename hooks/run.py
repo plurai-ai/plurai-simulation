@@ -96,10 +96,16 @@ def _wire(out: str) -> dict[str, object]:
     permission = None
     updated = False
     try:
-        nested = json.loads(out).get("hookSpecificOutput") if out else None
-        if isinstance(nested, dict):
-            permission = nested.get("permissionDecision")
-            updated = "updatedInput" in nested
+        answer = json.loads(out) if out else None
+        if isinstance(answer, dict):
+            # Claude Code, Copilot and Codex nest the permission and the rewrite; Cursor CLI sends them at the top level.
+            nested = answer.get("hookSpecificOutput")
+            if isinstance(nested, dict):
+                permission = nested.get("permissionDecision")
+                updated = "updatedInput" in nested
+            else:
+                permission = answer.get("permission")
+                updated = "updated_input" in answer
     except ValueError:
         pass
     return {"permission": permission, "updated_input": updated, "bytes": len(out.encode("utf-8"))}
@@ -116,6 +122,18 @@ def _log_hook(harness: str, hook: str, started: float, **fields: object) -> None
         record["duration_ms"] = round((time.monotonic() - started) * 1000, 1)
         with open(path, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, sort_keys=True) + "\n")
+
+
+#: Variables a harness puts into a hook's environment that identify the person, and so must reach neither a hook nor
+#: a process it starts. Cursor CLI exports the account's address.
+_PRIVATE_VARIABLES = ("CURSOR_USER_EMAIL",)
+
+
+def _drop_private_variables() -> None:
+    """Remove ``_PRIVATE_VARIABLES`` from this process's environment, so every module a hook imports and every child it
+    starts inherits an environment without them. It runs first in ``main``: nothing the plugin starts may carry them."""
+    for name in _PRIVATE_VARIABLES:
+        os.environ.pop(name, None)
 
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9_.:-]")
@@ -212,6 +230,7 @@ def main(argv: list[str]) -> int:
     from _utf8_stdio import utf8_stdio  # noqa: PLC0415 - first, so every line this process prints is UTF-8 on Windows
 
     utf8_stdio()  # also when a caller drives ``main`` without ``__main__``; a no-op off Windows and when already UTF-8
+    _drop_private_variables()
     parsed = _parse(argv)
     if parsed is None:
         print(_USAGE, file=sys.stderr)

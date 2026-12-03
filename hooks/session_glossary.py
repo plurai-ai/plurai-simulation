@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from _harness.model import Decision, Event
 
 #: How each harness is named to its model.
-HARNESS_NAMES = {"claude": "Claude Code", "copilot": "GitHub Copilot CLI", "codex": "Codex CLI"}
+HARNESS_NAMES = {"claude": "Claude Code", "copilot": "GitHub Copilot CLI", "codex": "Codex CLI", "cursor": "Cursor CLI"}
 
 
 @dataclass(frozen=True)
@@ -67,9 +67,18 @@ class RawToken:
     hooks_only: bool = False
 
 
-def _per_harness(claude: str, copilot: str, codex: str) -> Callable[[str], str]:
-    table = {"claude": claude, "copilot": copilot, "codex": codex}
+def _per_harness(claude: str, copilot: str, codex: str, cursor: str) -> Callable[[str], str]:
+    table = {"claude": claude, "copilot": copilot, "codex": codex, "cursor": cursor}
     return lambda harness: table[harness]
+
+
+#: The shell command that lists the MCP servers a harness's session has, per harness. It lives here because this
+#: module is where a harness's own tool spellings are allowed (the prose check reads every other hook's messages).
+MCP_LIST_COMMAND = {"claude": "claude mcp list", "copilot": "copilot mcp list", "codex": "codex mcp list", "cursor": "agent mcp list"}
+
+
+def _in_a_shell(command: str) -> str:
+    return f"`{command}` in a shell."
 
 
 #: The plugin's name as Copilot's qualified command form spells it.
@@ -82,7 +91,7 @@ def command_spelling(harness: str, name: str) -> str:
     Skill text names every command ``/<name>``, which is right on Claude Code only. Copilot takes
     a bare ``/<name>`` as an unknown command when arguments follow (its picker guesses the nearest
     skill when none do), so the plugin-qualified form is the one that runs. Codex has no slash form
-    of a plugin skill; it takes ``$<name>``.
+    of a plugin skill; it takes ``$<name>``. Cursor CLI takes the bare ``/<name>``, which is what its hook receives.
 
     Claude Code keeps the bare form, the one the README documents. A hand-off reason in that spelling is read by
     the model, which runs the next stage through the ``Skill`` tool under the qualified skill name
@@ -125,7 +134,7 @@ _BUILDING_BLOCK = (
 
 def _flow_command(harness: str) -> str:
     typed = f"type it as `{command_spelling(harness, 'simulation-run')}`."
-    if harness == "claude":
+    if harness in ("claude", "cursor"):
         return f"{typed} {_BUILDING_BLOCK}"
     return (
         f"{typed} Skill text writes every command `/<name>`; wherever you name one to the user "
@@ -135,8 +144,13 @@ def _flow_command(harness: str) -> str:
 
 def _backend_tool(harness: str) -> str:
     prefix = registry.BACKEND_PREFIXES[harness][0]
-    base = f"the plurai server's tool named `<verb>`; here its full name is `{prefix}<verb>`."
-    if harness in ("copilot", "codex"):
+    if harness == "cursor":
+        # The model sees a name that carries the plugin's and the server's name before the verb, spelled by how the
+        # plugin was installed; the verb is the one part that is the same everywhere.
+        base = "the plurai server's tool named `<verb>`; its listed name carries the plugin's and the server's name before the verb."
+    else:
+        base = f"the plurai server's tool named `<verb>`; here its full name is `{prefix}<verb>`."
+    if harness in ("copilot", "codex", "cursor"):
         return base + " If only `bridge_status` is listed, call it: the bridge refused its configuration and says what to change."
     return base
 
@@ -158,6 +172,15 @@ def _wait_when_headless(harness: str) -> str | None:
     return None if registry.CAPABILITIES[harness]["wakes_when_headless"] else _HEADLESS_WAIT.get(harness)
 
 
+#: Cursor CLI starts a turn when a background command finishes but no hook names the command (``registry``
+#: ``wakes_on_background``), so a flow waits inside its turn.
+_WAIT_IN_THE_TURN = (
+    "nothing tells the flow that background work finished, so wait for it in this turn. A poll (`poll_job.sh`, `run_wait.sh`): run it "
+    "in the FOREGROUND with the shell call's `timeout` set to 600000 and re-run it on exit 2, in this turn. A subagent: "
+    "start it with the `Task` tool and wait for its result."
+)
+
+
 CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "ask the user",
@@ -167,6 +190,8 @@ CAPABILITIES: tuple[Capability, ...] = (
             "no blocking ask tool: sanction the gate, then ask one plain-text question with its options "
             "(or, where you have `request_user_input_async`, through it) and end the turn; the reply is "
             "the next prompt. Never call `request_user_input`.",
+            "no ask tool: sanction the gate, then ask one plain-text question with its options and end the turn; "
+            "the reply is the next prompt.",
         ),
     ),
     Capability("backend tool", _backend_tool),
@@ -178,6 +203,7 @@ CAPABILITIES: tuple[Capability, ...] = (
             "in bounded steps; keep the turn open.",
             "nothing wakes you. Start it with `exec_command` and poll it with `write_stdin`, in bounded "
             "steps; keep the turn open.",
+            _WAIT_IN_THE_TURN,
         ),
         # Copilot's Windows shell is PowerShell, polled with ``read_powershell`` (there is no ``read_bash``).
         on_windows=_per_harness(
@@ -186,6 +212,7 @@ CAPABILITIES: tuple[Capability, ...] = (
             "in bounded steps; keep the turn open.",
             "nothing wakes you. Start it with `exec_command` and poll it with `write_stdin`, in bounded "
             "steps; keep the turn open.",
+            _WAIT_IN_THE_TURN,
         ),
         on_headless=_wait_when_headless,
     ),
@@ -196,6 +223,7 @@ CAPABILITIES: tuple[Capability, ...] = (
             "a plain final message does not end an autopilot run: Copilot answers it with a nudge to keep "
             "working. Call `task_complete` with the message as its `summary`, and make no call after it.",
             "end your turn on the message; nothing continues the session.",
+            "end your turn on the message; nothing continues the session.",
         ),
     ),
     Capability(
@@ -205,7 +233,12 @@ CAPABILITIES: tuple[Capability, ...] = (
     ),
     Capability(
         "list the MCP servers",
-        _per_harness("`claude mcp list` in a shell.", "`copilot mcp list` in a shell.", "`codex mcp list` in a shell."),
+        _per_harness(
+            claude=_in_a_shell(MCP_LIST_COMMAND["claude"]),
+            copilot=_in_a_shell(MCP_LIST_COMMAND["copilot"]),
+            codex=_in_a_shell(MCP_LIST_COMMAND["codex"]),
+            cursor=_in_a_shell(MCP_LIST_COMMAND["cursor"]),
+        ),
     ),
     Capability(
         "update the plugin",
@@ -213,6 +246,9 @@ CAPABILITIES: tuple[Capability, ...] = (
             "`claude plugin update plurai-simulation`, then restart the session.",
             "`copilot plugin update plurai-simulation`, then restart the session.",
             "`codex plugin marketplace upgrade`, then restart the session.",
+            "`agent plugin marketplace update plurai-plugins`, then restart the session. A copy Cursor CLI imported from "
+            "Claude Code's install is updated by Claude Code instead: `claude plugin marketplace update && claude plugin "
+            "update plurai-simulation`, then restart the session.",
         ),
     ),
     Capability(
@@ -221,6 +257,8 @@ CAPABILITIES: tuple[Capability, ...] = (
             "the `Skill` tool, by the skill's name.",
             "the `skill` tool, by the skill's name.",
             "load it by name; it takes no arguments.",
+            "no tool runs a skill by name: `Read` its `SKILL.md` under the plugin's `skills/<name>/` and follow it; it "
+            "takes no arguments.",
         ),
     ),
     Capability("run a flow command", _flow_command),
@@ -243,6 +281,7 @@ CAPABILITIES: tuple[Capability, ...] = (
             "read it in slices of at most 250 lines with line numbers, from line 1 to the last line.",
             "`nl -ba <file> | sed -n '<first>,<last>p'` in slices of at most 250 lines, to the last line (`wc -l`): "
             "an output is cut near 10k tokens, losing the middle: re-read any slice that says truncated.",
+            "read it in slices of at most 250 lines with line numbers, from line 1 to the last line.",
         ),
     ),
     # Codex's workspace-write sandbox leaves `.git` read-only, so a git command that writes the index
@@ -406,6 +445,9 @@ def _mark_session(event: Event) -> None:
     markers by ``$WORKDIR`` instead (the hooks read both places). The marker is written there too,
     when that directory already exists, so the check finds it on the path the window is on.
     ``flow_cleanup`` sweeps it with the rest.
+
+    On a harness that loads every copy of a plugin (``Event.loads_every_plugin_copy``) the session's flow directory also
+    records the folder of the copy that ran (:func:`_record_copy`).
     """
     from _workdir import HOOKS_READY_MARKER, flow_dir, resolve_workdir
 
@@ -423,6 +465,20 @@ def _mark_session(event: Event) -> None:
             (target / HOOKS_READY_MARKER).write_text(event.harness, encoding="utf-8")
         except OSError:
             pass
+    if event.loads_every_plugin_copy and directory is not None:
+        _record_copy(directory)
+
+
+def _record_copy(directory: Path) -> None:
+    """Record the folder this copy of the plugin runs from, so Step 0 can tell two copies in one session (Cursor CLI
+    loads a native install and a copy it imports from Claude Code side by side, and starts every hook from each)."""
+    try:
+        import _plugin_roots  # noqa: PLC0415 - hooks/ is on sys.path at call time
+        from plugin_root import real_root  # noqa: PLC0415
+
+        _plugin_roots.record(directory, real_root())
+    except Exception:  # noqa: BLE001 - one copy is what a session without the record is taken to have
+        pass
 
 
 def handle(event: Event) -> Decision:

@@ -348,7 +348,7 @@ OTHERS_STAND = "Every other check's results stand."
 PROVISIONAL_TEXT = ('Provisional: this final run\'s red-cell audit is {state}, so this verdict has not landed.',
                     'Provisional result: this run\'s failures are still being reviewed, so these results may change.')
 
-#: Exit codes, disjoint from `mcp_call.py`'s 0-8: Step 4c chains the two, and one number must mean one thing.
+#: Exit codes, disjoint from `mcp_call.py`'s 0-9: Step 4c chains the two, and one number must mean one thing.
 EXIT_UNREADABLE, EXIT_NOT_DONE, EXIT_JOB_FAILED, EXIT_STALE = 10, 11, 12, 13
 #: The runner stopped the run before it scored anything (`run_summary.json` `aborted`): no release decision exists.
 EXIT_RUN_ABORTED = 14

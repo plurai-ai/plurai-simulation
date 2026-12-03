@@ -1,9 +1,9 @@
 """The decoder and encoder shared by every codec, and the table of how the harnesses differ.
 
-Claude Code and Codex send the same payload shape (snake_case, one ``hook_event_name``), and all three
-harnesses answer in the same few JSON objects. ``SHAPES`` holds what differs; ``claude.py`` and
-``codex.py`` bind ``decode`` and ``encode`` to their row, and ``copilot.py`` reads the shared ``encode``
-and decodes its own payloads.
+Claude Code and Codex send the same payload shape (snake_case, one ``hook_event_name``), and the first
+three harnesses answer in the same few JSON objects. ``SHAPES`` holds what differs; ``claude.py`` and
+``codex.py`` bind ``decode`` and ``encode`` to their row, and ``copilot.py`` and ``cursor.py`` read the
+shared ``encode`` and decode their own payloads. Cursor CLI answers in fields of its own (``flat_output``).
 
 Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooks/_hookfail.py``
 explains the floor).
@@ -18,7 +18,7 @@ from typing import Any
 
 import registry
 
-from _harness import answers, stop_reason, wire
+from _harness import answers, reinject, stop_reason, wire
 from _harness.model import Decision, Event
 
 
@@ -50,9 +50,15 @@ class Shape:
     #: shows that as feedback, not as an error, and the model acts on it. Copilot and Codex have no measured channel
     #: of that kind at Stop, so their corrections stay blocks.
     stop_feedback_as_context: bool = False
+    #: Whether the harness reads its answer from top-level fields of its own (Cursor CLI: ``permission``,
+    #: ``user_message``, ``agent_message``, ``updated_input``, ``followup_message``, ``additional_context``) and not from
+    #: the Claude Code objects the other harnesses accept. It has no field for a notice, so a notice is dropped.
+    flat_output: bool = False
     #: The text a stop block carries, from ``(session_id, reason)``, on a harness that returns the block's reason as the
     #: prompt of a new turn and shows that prompt as the user's message (Copilot): ``stop_reason.render_for`` shows a
-    #: note there and keeps the reason for the prompt that comes back. None: the block carries the reason as it is.
+    #: note there and keeps the reason for the prompt that comes back. Cursor CLI sends no flag on the stop that follows
+    #: a block, so ``reinject.kept`` records the reason, which its decoder reads to know that stop is a retry, and carries
+    #: it as it is. None: the block carries the reason as it is.
     block_stop_text: Callable[[str, str], str] | None = None
 
 
@@ -66,6 +72,7 @@ SHAPES: dict[str, Shape] = {
         applies_rewrite=False,
         notice_is_context=True,
     ),
+    "cursor": Shape(flat_output=True, block_stop_text=reinject.kept),
 }
 
 
@@ -113,6 +120,23 @@ def _context(shape: Shape, event: Event, text: str) -> dict[str, Any]:
     return {"hookSpecificOutput": {"hookEventName": wire.pascal(event.kind), "additionalContext": text}}
 
 
+def _encode_flat(shape: Shape, decision: Decision, event: Event) -> str:
+    """``decision`` in Cursor CLI's fields. A rewrite carries no ``permission``, so Cursor CLI applies the input and leaves
+    its approval flow alone; a deny names its reason for the user and for the model; a notice has no field. A stop block
+    is a follow-up message, whether it reports a fault or corrects the turn: Cursor CLI has no other channel at a stop."""
+    out: dict[str, Any] = {}
+    if decision.kind == "deny":
+        out = {"permission": "deny", "user_message": decision.text, "agent_message": decision.text}
+    elif decision.kind == "rewrite":
+        out = {"updated_input": decision.tool_input}
+    elif decision.kind == "block_stop":
+        text = shape.block_stop_text(event.session_id, decision.text) if shape.block_stop_text else decision.text
+        out = {"followup_message": text}
+    elif decision.kind == "context":
+        out = {"additional_context": decision.text}
+    return json.dumps(out) if out else ""
+
+
 def encode(harness: str, decision: Decision, event: Event) -> str:
     """The stdout for ``decision``: one JSON object, or the empty string for "no opinion".
 
@@ -120,6 +144,8 @@ def encode(harness: str, decision: Decision, event: Event) -> str:
     rewrite carries no ``permissionDecision``: the harness applies it and leaves its permission flow alone.
     """
     shape = _shape(harness)
+    if shape.flat_output:
+        return _encode_flat(shape, decision, event)
     out: dict[str, Any] = {}
     if decision.kind == "deny":
         out["hookSpecificOutput"] = {

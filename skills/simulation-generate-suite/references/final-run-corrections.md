@@ -144,7 +144,8 @@ The one thing that crosses is the suite's `$ART/audit_patterns.json`: a hint to 
       with the row's own `--id`, `--title`, `--status`, `--found-during` and `--severity`, plus `--coverage policy:<the minted check>`
       (a `disputed` on the recorded reply also `--doubt "eval:<the delta audit's reason>"`).
    7. **Record the revision** the session left (unrecorded, every verdict rescored at it reads `eval-revision-moved`):
-      `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" phase record --phase final_evals --status landed --eval-revision "<end_edit_session(...).eval_revision>"`.
+      `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" phase record --phase final_evals --status landed --by-run-mint --eval-revision "<end_edit_session(...).eval_revision>"`
+      (`--by-run-mint` marks the record as this step's: on a run after the suite's hand-off it keeps the suite finished, and a build's own `final_evals` carries no such mark).
 
    A non-zero exit anywhere here is one loop-log note (`append_loop_log.py --kind note --lane eval --finding "mint: <why>"`),
    never a block. The hand-off says "added N advisory checks for the next run". Advisory means a minted check never

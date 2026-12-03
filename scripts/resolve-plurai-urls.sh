@@ -159,7 +159,7 @@ _plurai_in_session() {  # <x|""> <file> <args...>
   local py="" present="$1" file="$2"
   shift 2
   py="$(_plurai_guard_python)" || return 1
-  /usr/bin/env -i "HOME=${HOME:-}" "PLURAI_URL=${PLURAI_URL:-}" "PLURAI_TOKEN=$present" "PLURAI_COMMAND_RUN_ID=${PLURAI_COMMAND_RUN_ID:-}" "COPILOT_AGENT_SESSION_ID=${COPILOT_AGENT_SESSION_ID:-}" "CODEX_SESSION_ID=${CODEX_SESSION_ID:-}" "CODEX_THREAD_ID=${CODEX_THREAD_ID:-}" "CLAUDE_CODE_SESSION_ID=${CLAUDE_CODE_SESSION_ID:-}" "$py" -I "$file" "$@" 2>/dev/null
+  /usr/bin/env -i "HOME=${HOME:-}" "PLURAI_URL=${PLURAI_URL:-}" "PLURAI_TOKEN=$present" "PLURAI_COMMAND_RUN_ID=${PLURAI_COMMAND_RUN_ID:-}" "COPILOT_AGENT_SESSION_ID=${COPILOT_AGENT_SESSION_ID:-}" "CODEX_SESSION_ID=${CODEX_SESSION_ID:-}" "CODEX_THREAD_ID=${CODEX_THREAD_ID:-}" "CURSOR_CONVERSATION_ID=${CURSOR_CONVERSATION_ID:-}" "CLAUDE_CODE_SESSION_ID=${CLAUDE_CODE_SESSION_ID:-}" "$py" -I "$file" "$@" 2>/dev/null
 }
 # The id of the command in progress (`_command_run.py current`), printed, or nothing. No bearer reaches it.
 _plurai_command_run_id() {

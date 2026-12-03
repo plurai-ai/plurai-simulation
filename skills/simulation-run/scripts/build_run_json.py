@@ -6734,7 +6734,8 @@ RUN_STAGES = ('qualification', 'final', 'verify', 'repeat')
 
 #: The suffix `git describe --dirty` puts on a version whose checkout has tracked changes.
 DIRTY_SUFFIX = '-dirty'
-#: Tracked files the plugin itself edits in the agent's repository, outside the simulation dir.
+#: Tracked files the plugin itself edits in the agent's repository, outside the simulation dir. The Cursor CLI hook file is
+#: the customer's with the plugin's entries added, so it is judged by what it holds (`plugin_owned.is_plugins_edit`), not by its name.
 SIMULATION_EDITS = ('.gitignore',)
 
 
@@ -6749,6 +6750,8 @@ def agent_source(version: str | None, workdir: Path | None) -> dict | None:
         return None
     import subprocess  # noqa: PLC0415 - only a dirty version asks git
 
+    import plugin_owned  # noqa: PLC0415 - sibling script under scripts/, already on sys.path for plurai_contracts
+
     changed: list[str] | None = None
     if workdir is not None and workdir.is_dir():
         try:
@@ -6758,7 +6761,7 @@ def agent_source(version: str | None, workdir: Path | None) -> dict | None:
                                     timeout=20, check=True).stdout
             sim = workdir.resolve().relative_to(top.resolve()).parts
             paths = [line[3:].split(' -> ')[-1].strip('"') for line in status.splitlines() if len(line) > 3]
-            changed = sorted(p for p in paths if p not in SIMULATION_EDITS and Path(p).parts[:len(sim)] != sim)
+            changed = sorted(p for p in paths if p not in SIMULATION_EDITS and Path(p).parts[:len(sim)] != sim and not plugin_owned.is_plugins_edit(top, p, in_work_tree=True))
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             print(f'note: the agent checkout could not be read ({type(exc).__name__}) — agent_source.reproducible unknown', file=sys.stderr)
     return {'version': version, 'commit': version[:-len(DIRTY_SUFFIX)], 'changed_outside_simulation': changed,

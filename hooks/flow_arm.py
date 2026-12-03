@@ -294,6 +294,25 @@ def _marker_dirs(event: Event) -> list[Path]:
         return []
 
 
+def _keep_prompt_records(event: Event) -> None:
+    """Stamp the prompt marker and the typed turn's time, and forget the last block reason, on a harness whose prompt
+    hook runs for every prompt (``Event.hooks_see_every_prompt``): a prompt event there is a person typing (a block reason it hands back arrives with no prompt
+    event). Never raises."""
+    try:
+        if not event.hooks_see_every_prompt:
+            return
+        import _prompt_record  # noqa: PLC0415
+        from _harness import reinject  # noqa: PLC0415
+
+        _prompt_record.stamp(event.session_id, event.harness, str(event.raw.get("generation_id") or ""))
+        reinject.clear(event.session_id)
+        import mcp_timeout_guard  # noqa: PLC0415
+
+        mcp_timeout_guard.forget(event.session_id)
+    except Exception:  # noqa: BLE001 - the records are best-effort; the prompt goes on
+        pass
+
+
 def handle(event: Event) -> Decision:
     """Arm the window for a typed flow command. Never a decision, never an error."""
     # Imported here so the tables above stay importable without the codec package beside them.
@@ -301,6 +320,7 @@ def handle(event: Event) -> Decision:
 
     if event.kind == "reinjected":
         return _block_detail(event)
+    _keep_prompt_records(event)
     lifted = None
     notice = model.none()
     try:

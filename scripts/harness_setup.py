@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print the exact configuration a harness needs before the simulation flows run on it.
 
-    python3 harness_setup.py [claude|copilot|codex]
+    python3 harness_setup.py [claude|copilot|codex|cursor]
 
 Without a harness name it takes the one the session variables name. The backend to configure is ``$PLURAI_URL``,
 else the url of the saved login, else a placeholder: the same rule the SDK's ``plurai login`` follows, so the command
@@ -28,7 +28,7 @@ import _workdir
 from plugin_root import shell_path
 from session_glossary import HARNESS_NAMES
 
-USAGE = "usage: harness_setup.py [claude|copilot|codex]"
+USAGE = "usage: harness_setup.py [claude|copilot|codex|cursor]"
 TOKEN = "    export PLURAI_TOKEN=<your token>"
 PLACEHOLDER = "<backend url>"
 
@@ -145,6 +145,33 @@ def _copilot_headless() -> list[str]:
             f"--add-dir {shell_path(ROOT)} --add-dir {home}"]
 
 
+def _cursor(url: str) -> list[str]:
+    return [
+        "The hooks and the MCP server load with the plugin install. Cursor CLI asks you to trust the workspace once, when it",
+        "starts.",
+        "",
+        "Give the plugin the backend in one of two ways. Cursor CLI hands the url and the token to the plugin's server from the",
+        "environment that launched it, so a variable exported after launch does not reach it.",
+        "",
+        *_token_ways("Cursor CLI", url),
+        "",
+        "Start `agent` with `--approve-mcps` so the plugin's server loads and its tools are available. The flag does not answer the",
+        "per-call prompt: without `--force`, Cursor CLI still asks before each Plurai tool call and before each shell command that",
+        "is not on its allowlist (`docs/install-cursor-cli.md`, \"Approval prompts\"). The upload gate shows every upload before it",
+        "leaves your machine. The launch line:",
+        "",
+        "    agent --approve-mcps",
+        "",
+        "For a headless run (nobody at the terminal), declare it. Under `agent -p` Cursor CLI sends no prompt hook and no",
+        "turn-end hook, so no turn-end check judges the final report:",
+        "",
+        '    PLURAI_SIM_NONINTERACTIVE=1 agent -p --force --approve-mcps --trust "<the flow to run, in words>"',
+        "",
+        "`--force` runs every shell command without asking, except what Cursor CLI's own deny list refuses, so use it only in a CI",
+        "checkout you trust. It is needed because under `-p` nobody can approve a shell command, and the flow runs `bash` and `python3`.",
+    ]
+
+
 def _codex(url: str) -> list[str]:
     config = str(_readiness.codex_config_path(os.environ))
     lines = [
@@ -214,6 +241,8 @@ def render(harness: str, url: str = "", env: Mapping[str, str] | None = None) ->
         body = _claude(url)
     elif harness == "copilot":
         body = _copilot(url)
+    elif harness == "cursor":
+        body = _cursor(url)
     else:
         body = _codex(url)
     status = _token_status(HARNESS_NAMES[harness])
@@ -231,7 +260,7 @@ def main(argv: list[str]) -> int:
     if not harness and _readiness.session_var(os.environ):
         harness = _workdir.harness(os.environ)
     if not harness:
-        print(f"{USAGE}\nno harness named, and no session variable names one: pass claude|copilot|codex", file=sys.stderr)
+        print(f"{USAGE}\nno harness named, and no session variable names one: pass claude|copilot|codex|cursor", file=sys.stderr)
         return 64
     sys.stdout.write(render(harness, url))
     return 0

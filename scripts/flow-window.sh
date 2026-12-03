@@ -67,6 +67,11 @@
 #   user has, the start call), a gate outside the armed flow's budget and a run with no live plan are sanctioned as
 #   above; a declared headless run driver keeps its own dispatch.
 #
+#   Where no hook can file the user's answer (a harness whose ask ends the turn, in the session whose start hook wrote the
+#   workspace's hook file and which has no prompt hook: ``hooks/_readiness.py no-prompt-hook``), SANCTION dispatches at this
+#   step as a declared headless run driver does: nothing is sanctioned, the gate's default is applied (or the typed stop
+#   filed), and the row carries `why: first-session`. A session whose prompt hook runs still asks.
+#
 # UNSANCTION revokes an unspent sanction (no argument). For the caller who wrote one and then
 #   did not ask — the marker would otherwise silently authorize the next unrelated ask in the
 #   window, including a DRIVER's. Revoking a marker that is not there is a no-op, not an error.
@@ -94,7 +99,7 @@
 #
 # UNASKED is for a session with NO AskUserQuestion tool (`claude -p`, CI): it revokes the sanction,
 #   applies the gate's SAFE default (hooks/_run_driver.safe_default), appends one
-#   `run_driver_default_applied` row with `why: no-ask-tool` to $ART/.run_driver_findings.jsonl (never
+#   `run_driver_default_applied` row with `why: no-ask-tool` (`headless` or `first-session` where `sanction` dispatched it itself) to $ART/.run_driver_findings.jsonl (never
 #   creating $WORKDIR for it), and exits 0 — the flow continues, never blocks. The rows outlive the
 #   arm sweep; a new build retires its rows, a resumed build keeps them (scripts/open_epoch.py).
 #
@@ -109,7 +114,8 @@
 #   also prints a WARN line for the user and records `.hooks_degraded`, the key the limited-mode branches below read.
 #
 # HANDOFF is limited mode's stand-in for the Stop hook, run right after a hand-off: a NO-OP (silent) unless the session
-#   is in limited mode (`_limited`: Claude Code, `.hooks_degraded` in $FLOWDIR, no `.hooks_ready` in $FLOWDIR).
+#   is in limited mode (`_limited`: Claude Code with `.hooks_degraded` and no `.hooks_ready` in $FLOWDIR, or the Cursor CLI
+#   session that has no Stop hook because its start hook wrote the workspace's `stop` entry).
 #   There it closes the window when it holds <command>, and, when this session holds a /simulate plan whose next stage
 #   is <command>'s (or <command> is simulate), records that stage done (exit 3 with the missing-file line when it did
 #   not land) and prints how the run goes on, which the model does in the same turn. Any other command ran on its own
@@ -209,6 +215,8 @@ _harness_name() {
     printf '%s' copilot
   elif [ -n "${CODEX_SESSION_ID:-}" ] || [ -n "${CODEX_THREAD_ID:-}" ]; then
     printf '%s' codex
+  elif [ -n "${CURSOR_CONVERSATION_ID:-}" ]; then
+    printf '%s' cursor
   else
     printf '%s' claude
   fi
@@ -269,8 +277,9 @@ _fw_yaml_python() {
 }
 # The one dispatch for a gate nobody can answer: drop any sanction, apply the gate's SAFE default (or file
 # the typed stop) through `_run_driver.py unasked`, and print the line to show. `unasked` calls it bare;
-# a Codex `sanction` under a declared headless run driver calls it with `headless <where it was declared>`,
-# because a plain-text ask never reaches ask_guard there. The python half never creates $WORKDIR for a
+# a `sanction` under a declared headless run driver, on a harness whose ask ends the turn, calls it with `headless <where it was declared>`,
+# because a plain-text ask never reaches ask_guard there, and one in the session that wrote the workspace's hook file calls it with
+# `first-session`, because no prompt hook runs there to file the user's answer. The python half never creates $WORKDIR for a
 # record (unresolved, $ART is under /dev/null).
 _fw_unasked() {
   local why="${1:-}" applied lead lost
@@ -279,6 +288,9 @@ _fw_unasked() {
   if [ "$why" = "headless" ]; then
     lead="run driver headless (${2:-}) — nobody answers an ask."
     lost="run driver headless — nobody answers an ask for '$ARG', and the record could NOT be written"
+  elif [ "$why" = "first-session" ]; then
+    lead="first session — no hook can file an answer in this session."
+    lost="first session — no hook can file an answer for '$ARG' in this session, and the record could NOT be written"
   else
     lead=""
     lost="no ask possible for '$ARG' and the record could NOT be written"
@@ -378,11 +390,17 @@ _hooks_marked() {
   [ -e "$FLOWDIR/.hooks_ready" ]
 }
 
-# Limited mode (hooks/_workdir.py `limited_mode`): Claude Code, Step 0's `.hooks_degraded` in $FLOWDIR, and no SessionStart
-# marker there (`_hooks_marked`). The positive key, never a missing marker alone: only `ready` writes the record, and only
-# when it found no marker.
+# Limited mode (hooks/_workdir.py `limited_mode`): no Stop hook runs, so the flow closes its own window and continues a
+# /simulate run at its hand-off. Claude Code: Step 0's `.hooks_degraded` in $FLOWDIR, and no SessionStart marker there
+# (`_hooks_marked`); the positive key, never a missing marker alone: only `ready` writes the record, and only when it found
+# no marker. Cursor CLI: the session whose start hook wrote the workspace's `stop` entry, which the harness reads only at the
+# next start; hooks/_readiness.py `no-stop-hook` answers, the one rule `limited_mode` and the first-session notice share.
 _limited() {
-  [ "$(_harness_name)" = "claude" ] && [ -e "$FLOWDIR/.hooks_degraded" ] && ! _hooks_marked
+  case "$(_harness_name)" in
+    claude) [ -e "$FLOWDIR/.hooks_degraded" ] && ! _hooks_marked ;;
+    cursor) _fw_python "$_here/../hooks/_readiness.py" no-stop-hook "$FLOWDIR" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
 }
 
 # CLOSE's body: the window named $1 (the caller checked it is the one armed) and its residue, everywhere.
@@ -539,8 +557,9 @@ case "$ACTION" in
     fi
     _harness="$(_harness_name)"
     _mode="$(_fw_yaml_python "$_here/../hooks/_run_driver.py" mode 2>/dev/null)" || _mode=""
-    if [ "$_harness" = "codex" ] && [ "${_mode%% *}" = "headless" ]; then
-      # A Codex ask is plain text or the async tool, and neither reaches the ask guard in a form that
+    if [ "${_mode%% *}" = "headless" ] && _fw_yaml_python "$_here/../hooks/_run_driver.py" turn-ending-ask "$_harness" 2>/dev/null; then
+      # Where a gate is held by ending the turn on the question (registry.CAPABILITIES `turn_ending_ask`), the ask is
+      # plain text or the async tool, and neither reaches the ask guard in a form that
       # could dispatch it, so a declared headless run driver is dispatched at THIS step: nothing is
       # sanctioned, the gate's default is applied and recorded (or the typed stop filed).
       _fw_unasked headless "${_mode#* }"
@@ -559,6 +578,13 @@ case "$ACTION" in
         echo "flow-window: $_applied"
         exit 0
       }
+    fi
+    if _fw_yaml_python "$_here/../hooks/_run_driver.py" turn-ending-ask "$_harness" 2>/dev/null \
+      && _fw_python "$_here/../hooks/_readiness.py" no-prompt-hook "$FLOWDIR" 2>/dev/null; then
+      # The session that wrote the workspace's hook file has no prompt hook, so a question put here is never filed as answered
+      # (`ask_answered` runs from the prompt hook, and a scope approval rests on its row): the gate takes its default.
+      _fw_unasked first-session
+      exit 0
     fi
     if ! printf '%s' "$ARG" > "$FLOWDIR/.ask_sanctioned"; then
       echo "flow-window: could not write $FLOWDIR/.ask_sanctioned" >&2

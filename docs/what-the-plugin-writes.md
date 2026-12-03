@@ -2,12 +2,14 @@
 
 Installing the plugin writes nothing outside its own install folder. Its session-start hook creates the session's
 folder under `~/.plurai/flow/`; everything else appears only when you run a flow. These are all the files and folders
-the plugin writes, and `/plurai-uninstall` removes each of them after you confirm.
+the plugin writes. `/plurai-uninstall` removes each of them after you confirm, except the workspace hook file that Cursor CLI
+sessions get, which can hold your own hooks.
 
 | Where | Path | What |
 | --- | --- | --- |
 | Inside the project | `plurai_sim/` | The working folder beside the agent module (for `src/app/agent.py`, `src/app/plurai_sim/`): `simulate.py`, `plurai.config.yaml`, `simulation_prd.md`, the mocks, scenarios, evals, artifacts and runs. Everything the flows generate lives here. With several agents in one repository each has its own `plurai_sim/`: run a flow from the agent's folder, and `plurai diagnose` reads the run written last unless `--workdir` names an agent's folder. |
 | Inside the project | `.gitignore` | One managed block between `# BEGIN plurai-simulation` and `# END plurai-simulation`, so customer data in that folder is never committed. No other line. |
+| Inside the project | `.cursor/hooks.json` | Cursor CLI only, written at session start: a no-op entry (`true`) for `beforeSubmitPrompt` and `stop`, added to an event that has none, so Cursor CLI runs the plugin's prompt and turn-end hooks from the next session. Nothing else in the file changes; see [the workspace hook file](install-cursor-cli.md#the-workspace-hook-file). |
 | Inside the project | `generated/` | Agentforce agents only: the rewired copy of the agent and its generated Apex, under the package folder, and the smoke script and manifests under the DX root. |
 | Inside the project | `.plurai/` | Upload previews, the upload audit log (`.plurai/uploads/audit.log`) and gate files. Add it to your `.gitignore`. |
 | Outside the project | `~/.plurai/credentials.json` | The backend url and API key saved by the browser login or by `plurai_login.py` (mode 0600). |
@@ -34,6 +36,7 @@ Outside the plugin's reach, and left alone by `/plurai-uninstall`:
 - A non-Python agent's bridge installs its pinned runtime under `plurai_sim/bridge/runtime/` (part of the
   working folder) and fills npm's own cache under `~/.npm`.
 - Your own files: the agent's source, its `.env`, and Codex hook trust in `~/.codex/config.toml`.
+- `.cursor/hooks.json` in a Cursor CLI workspace: it can hold your own hooks next to the plugin's entries, so the uninstall does not edit it. Delete the `true` entries yourself if you want them gone.
 - Data you uploaded to the Plurai backend (corpora, runs, mock environments), which the dashboard manages.
 - The plugin's install folder, including its per-session backend pins, which `claude plugin uninstall` removes.
 

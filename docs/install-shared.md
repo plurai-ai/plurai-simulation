@@ -1,13 +1,14 @@
-# Install on Copilot CLI and Codex CLI: what is the same
+# Install on Copilot CLI, Codex CLI and Cursor CLI: what is the same
 
-[install-copilot-cli.md](install-copilot-cli.md) and [install-codex-cli.md](install-codex-cli.md) link here for
-the parts of the install that do not depend on the harness. A line labelled `Copilot:` or `Codex:` is the one
-place the two differ inside a shared rule. "The harness" below is the CLI you installed the plugin into.
+[install-copilot-cli.md](install-copilot-cli.md), [install-codex-cli.md](install-codex-cli.md) and
+[install-cursor-cli.md](install-cursor-cli.md) link here for the parts of the install that do not depend on the
+harness. A line labelled `Copilot:`, `Codex:` or `Cursor CLI:` is the one place they differ inside a shared rule.
+"The harness" below is the CLI you installed the plugin into.
 
 ## The backend token
 
 The plugin needs a Plurai backend address and token. Claude Code connects to Plurai's production backend unless `PLURAI_URL`
-names another; Codex and Copilot have no default address. The first Plurai command logs in
+names another; Codex, Copilot and Cursor CLI have no default address. The first Plurai command logs in
 through the browser and needs no key. To use a key created in the Plurai dashboard, give the plugin the backend in one of
 two ways:
 
@@ -17,7 +18,9 @@ python3 <plugin root>/scripts/plurai_login.py --url <backend url>   # once, in a
 ```
 
 The two variables are one pair: setting only one of them is an error that names the other, not a fallback to the
-saved login. Without either, the first Plurai command signs you in.
+saved login. The one exception is a `PLURAI_URL` that is the saved login's own url: it takes the saved token. On
+Cursor CLI a lone `PLURAI_TOKEN` is never sent to a default backend, because the bridge has none. Without
+either variable, the first Plurai command signs you in.
 
 The login command asks for the token with the echo off and saves it with the url in `~/.plurai/credentials.json`
 (mode 0600), so no variable has to be exported. `--url` is required, and it must be `https` under `*.plurai.ai`
@@ -40,6 +43,8 @@ safe as the commands you approve. Rotate it when a session went wrong.
 
 - `Codex:` the page's "Who can read the token" section measures what each form exposes and the one setting
   that hides the exported variable from the shell.
+- `Cursor CLI:` the bridge gets `PLURAI_URL` and `PLURAI_TOKEN` from the environment that launched `agent`, through the
+  plugin's own server entry; a variable exported after launch does not reach it. The saved login needs neither.
 
 ## A non-default backend
 
@@ -87,6 +92,9 @@ print, because setup cannot help until the session restarts.
     `--trust-folder`, or trust the folder once in an interactive session
     ([Headless runs](install-copilot-cli.md#headless-runs)). In any other session the fix is to check that the
     plugin is installed, then restart the session.
+  - `Cursor CLI:` the fix is to trust the workspace when `agent` asks, check that the plugin is installed (the `/plugins`
+    page of the TUI), then restart the session. A flow also stops when two copies of the plugin run in one session
+    (an imported Claude Code copy and a native install): remove one.
   - `Codex:` every hook the plugin registers must also be trusted in `config.toml` and not switched off. The
     fix is "Trust all and continue" in Codex's startup dialog. A newer Codex also pins the plugin's files: after a
     plugin update the same hooks need approving again in `/hooks`, and Step 0 says "plugin files changed" until then.
@@ -94,6 +102,8 @@ print, because setup cannot help until the session restarts.
   call it: the bridge refused its configuration (no token, a url that is not https) and says what to change.
   - `Copilot:` a missing tool means `python3` is not on the PATH that launched Copilot, or the plugin is not
     enabled or the server is not connected (`copilot mcp list`). Fix it, then restart.
+  - `Cursor CLI:` a missing tool means the bridge did not start (the system `python3` is missing or older than 3.9) or
+    the server is not approved: launch with `agent --approve-mcps`, or approve the tool at its prompt.
   - `Codex:` a missing tool means the bridge did not start (`python3` not on the PATH that launched Codex) or
     the server is off. A user-level `[mcp_servers.plurai]` with `enabled = false` also hides the
     tools.
@@ -105,6 +115,8 @@ print, because setup cannot help until the session restarts.
 - `one backend`: the url MCP calls use equals the one the shell side uses. On Claude Code that is the
   exported `PLURAI_URL`, and the line names the `export PLURAI_URL=…` that matches a saved login.
 - `window`: the flow's guard window is armed.
+- `Cursor CLI:` `hook file`: the workspace's `.cursor/hooks.json` cannot be read (it has comments or is not valid JSON), cannot be written, or has entries and no usable `version`, so Cursor CLI
+  starts no prompt or turn-end hook; the line shows the entries to add ([the workspace hook file](install-cursor-cli.md#the-workspace-hook-file)).
 - `Codex:` `network`: the shell has network access (`CODEX_SANDBOX_NETWORK_DISABLED` is unset).
 
 ## For admins: managed settings
@@ -173,7 +185,7 @@ SYSTEM and Administrators). A script that finds the pin unusable says so ("the s
 
 ## Headless runs
 
-`copilot -p` and `codex exec` have no ask tool, and they decline every MCP form request. A flow that reaches a
+`copilot -p` and `codex exec` have no ask tool, and they decline every MCP form request; `agent -p` is declared the same way. A flow that reaches a
 gate there has nobody to ask. Declare that nobody is there, with either of:
 
 - `PLURAI_SIM_NONINTERACTIVE=1` in the environment, or
@@ -185,6 +197,8 @@ run target), records a typed finding and stops. A headless run that does not dec
 question with nobody to answer.
 
 - `Codex:` `codex exec` also runs no hook that is not trusted yet, so trust the hooks first.
+- `Cursor CLI:` `agent -p` runs the session and tool hooks but no prompt hook and no turn-end hook, so no turn-end check
+  runs; declare the run as above. The launch line is in [Headless runs](install-cursor-cli.md#headless-runs).
 - `Copilot:` the full unattended launch line (autopilot, the folders to allow) is in
   [Headless runs](install-copilot-cli.md#headless-runs).
 - `Claude Code:` a `claude -p` run ends with its turn, and the work it started in the background dies with it.
@@ -206,24 +220,29 @@ Its exit code says which:
 
 ## A turn that dies
 
-Neither harness has a hook for a turn that ends on an API error, and neither has a cron tool, so the plugin's
-dropped-turn heartbeat does not run. A turn that dies on an API error is not re-driven. Re-invoke the same
-command; it resumes. For the same reason a flow waits on a long job by polling in short steps and keeps the
+Copilot CLI and Codex CLI have no hook for a turn that ends on an API error, and neither has a cron tool, so the
+plugin's dropped-turn heartbeat does not run. The heartbeat does not run on Cursor CLI either. A turn that dies on
+an API error is not re-driven. Re-invoke the same command; it resumes. For the same reason a flow waits on a long job by polling in short steps and keeps the
 turn open; nothing wakes it in the background.
 
 ## The overview page
 
-The overview page is a file, not a link. There is no Artifact tool on either harness, so each hand-off names
-the page's path in your work folder (open it in a browser). It has no web URL; each
-hand-off rewrites the file. A link to a local report in a hand-off is a `file://` URL, because the
-terminal opens a link target as a URL. While the scored run plays, the run's own call refills the file within a
+The overview page is a file, not a link. There is no Artifact tool on any of these harnesses, so the page has no web URL.
+`Copilot:` and `Codex:` each hand-off names the page's path in your work folder (open it in a browser) and rewrites the
+file; the plugin opens no browser. `Cursor CLI:` at the start of `/simulate` the plugin opens the run's live copy (a file
+under `~/.plurai/flow/<session>/`) in your default browser once and names its path in the first hand-off; the run's end
+names the page in your work folder. If nobody is watching, or the browser does not open, the start only names the path
+(open it in a browser). Nobody is watching when `PLURAI_NO_PAGE_OPEN` is set, in a `CI` run, over SSH, on a Linux host with
+no display, or under a declared headless run driver; `PLURAI_REPORT_PAGE=0` turns the page off. A command run on its own
+opens no browser on any of them: its hand-off names the page in your work folder, and each hand-off rewrites the file. A
+link to a local report in a hand-off is a `file://` URL, because the terminal opens a link target as a URL. While the scored run plays, the run's own call refills the file within a
 few seconds of each finished conversation, and an open copy picks the new data up in place (it never reloads, so
 your scroll position and an open conversation stay put): the page counts the finished conversations without any
 step from the model.
 
 ## Privacy
 
-The plugin sends no client-side telemetry on either harness. The only thing that leaves your machine is what
+The plugin sends no client-side telemetry on any of these harnesses. The only thing that leaves your machine is what
 you approve: the backend calls and the uploads previewed under `.plurai/uploads/`.
 
 - `Codex:` a gate's reply is an ordinary prompt; the plugin records only that the gate was answered, never

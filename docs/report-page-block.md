@@ -37,7 +37,8 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 It prints one JSON line. When `flow_continues` is true, leave out this hand-off's "Next" line and any offer to
 run another command, and end the turn on this hand-off: the flow continues by itself. In limited mode (Step 0 printed
 `ready, limited`) it continues through the `flow-window.sh handoff` line Step 0 names instead: run it right after
-this hand-off and do what it prints in the same turn. When `run_end` is true this is the run's one publish: when
+this hand-off and do what it prints in the same turn; a `first session` line that names `handoff` works the same way.
+When `run_end` is true this is the run's one publish: when
 `retry` is true, repair it once the way the next sentence repairs a hand-off (`fill_refused` or `garbled`: nothing to
 rewrite) and fill again; when `retry` is false, never fill again, whatever `skip` says. Otherwise, when `skip` is
 `internal_text`, rewrite each line `internal_text` names the same way, then fill again; when `skip` is `numbers`,
@@ -66,7 +67,8 @@ fallback.
 
 A /simulate run publishes the page ONCE, at its end (`publish_report.py`, ONE PUBLISH PER RUN). While its plan runs, every
 fill but the end skips `live_page`: the page, its `report.data.js` sidecar and `flow_progress.json` are written, the
-run's live local copy (`<flowdir>/report.html`, which the start opens in the browser and names) is refreshed, and
+run's live local copy (`<flowdir>/report.html`, which the start opens in the browser and names on Claude Code and Cursor CLI)
+is refreshed, and
 nothing is published or said. The end is the hand-off of a stage that did not land or after which no stage is left (the
 fill's `run_end`), or, with no hand-off to carry it, the `end` step that `simulate end` (the user's stop while a stage
 is left) and a limited-mode halt (`simulate next`) print. A command run on its own publishes at its own hand-off. The
@@ -74,6 +76,12 @@ is left) and a limited-mode halt (`simulate next`) print. A command run on its o
 inside the folder Claude Code was started in; otherwise the fill skips `outside_cwd` and its `say` names the local page
 and says to start Claude Code from the agent's folder. A copy that cannot be written skips `no_copy`: the page still
 moves, and `say` names it.
+
+Copilot CLI, Codex CLI and Cursor CLI have no Artifact tool, so a run publishes nothing there (`publish` false, `skip`
+`local_only`) and `done` never runs. On Copilot CLI and Codex CLI every hand-off's `say` names the workdir's page by its
+path (a milestone says nothing) and no browser opens. On Cursor CLI the run keeps the live copy: the start opens it in the
+browser once and names it in `say` (or only names it with nobody watching, or when the open fails), the stage hand-offs and
+milestones in the run say nothing, and the end's `say` names the workdir's page by its path.
 
 A stage that runs long refreshes the local page mid-stage at **milestone** steps (`publish_report.PUBLISH_POINTS` entries
 with `milestone: True`; today `scan-map`, called from `skills/simulation-scan-agent/SKILL.md` Step 2b once the map is

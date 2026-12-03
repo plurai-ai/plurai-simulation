@@ -36,13 +36,16 @@ marker, so the next clean fill republishes in place, while ``done`` and ``report
 out no link as this step's. A hand-off's line gains ``say``, which the hand-off ends with: ``NOT_UPDATED_LINE``, or
 ``NO_PAGE_LINE`` when there is no page yet.
 
-LOCAL-ONLY HARNESSES. Copilot CLI and Codex CLI have no Artifact tool. Under them (named by the session
+LOCAL-ONLY HARNESSES. Copilot CLI, Codex CLI and Cursor CLI have no Artifact tool. Under them (named by the session
 variable the harness exports, ``hooks/_workdir.SESSION_VARS``) ``fill`` still writes the page, then returns
 ``publish`` false, ``skip`` ``local_only``, ``report`` and ``page`` null, and two more keys: ``local_page``,
 the page's absolute path, and ``say``, the lines the hand-off relays (the integrity line, then one sentence
 naming the path). The path is told only when the file sits inside the work folder and reads as one line; a
-milestone says nothing, and so does a never-scanned start, whose page lives in the flow dir. No URL is ever
-claimed and nothing leaves the machine. Claude Code, and a shell no harness owns, get the line above unchanged.
+milestone says nothing, and so does a never-scanned start, whose page lives in the flow dir. Under Copilot CLI and
+Codex CLI that is the whole behaviour, inside a /simulate run too: every hand-off names the workdir's page and no browser
+opens. Under Cursor CLI the run's live page takes the place of that sentence inside a /simulate run: the start's ``say``
+is the live page's line (below) and the hand-offs after it say ``[]``, while the run's end keeps the sentence. No URL is
+ever claimed and nothing leaves the machine. Claude Code, and a shell no harness owns, get the line above unchanged.
 
 A project with no ``artifacts/`` yet fills ``start`` from an empty seed into ``<flowdir>/report.html`` and creates
 nothing under the workdir. That page is outside the session's folder and is never published (skip ``live_page`` in a
@@ -93,7 +96,7 @@ THE LIVE PAGE. Every fill also writes ``report.data.js`` beside the page (the ve
 page open from the file polls it every 2 s and swaps the data in place when its stamp changes, so a local page stays live
 with no reload. The fill happens in a private sibling dir; the page is moved over ``report.html`` first and the sidecar
 after it, so a reader never finds the page missing nor a stamp ahead of its page. While a Run plays, ``run_tick.sh
---loop`` (Claude Code) and ``run_stage.sh`` (Copilot, Codex) fill within a few seconds of a new or rewritten file in the run dir;
+--loop`` (Claude Code) and ``run_stage.sh`` (the harnesses with no Artifact tool) fill within a few seconds of a new or rewritten file in the run dir;
 ``refill`` catches the page up after a plan transition rewrote ``flow_progress.json``. Between the model's calls
 ``page_watch.py`` refills within a few seconds of a new or rewritten file under ``artifacts/`` that is not dot-named: one
 process per flow dir, from a run's start or a flow entry while its plan is live until that plan ends or goes 24 h unwritten,
@@ -104,8 +107,12 @@ or its session's process is gone, running through a halt or a pause. While a run
 THE LIVE LOCAL PAGE. A /simulate run keeps ONE local page for its whole length: ``<flowdir>/report.html``. Every workdir
 fill (``fill``, ``fill --local``, ``refill``) of this session's run, in any state, for this workdir copies the
 workdir's current page, then its sidecar, there (:func:`_mirror_live_page`; best-effort, never removing the sidecar).
-The start of the run opens it in the browser (:func:`_start_live_page`) and ``say`` names it; with nobody at a browser
-(below, plus an SSH login, a remote session or a Unix host with no display, :func:`no_display`) it is only named.
+The start of the run opens it in the browser and ``say`` names it, on Claude Code (:func:`_start_live_page`) and on Cursor
+CLI (:func:`_start_live_page_local`); Copilot CLI and Codex CLI have no live page and open nothing. With nobody watching
+(:func:`_nobody_watching`: an SSH login, a remote session, a Unix host with no display, :func:`no_display`, and the switches
+below) it is only named. Cursor CLI also names it, instead of calling it open, when the browser does not take it
+(:func:`_open_and_confirm`), and treats a ``CI`` runner as nobody watching; it opens the page once per session, and a
+second start says it is open without a second tab.
 It stays across a session's end, so a tab open through a pause and a resume keeps polling it and a tab open on a finished run
 still refreshes; a ``/clear`` during the run and the TTL prune sweep it (``hooks/flow_cleanup.py``), so the closing names the workdir's page instead. ``anchor`` is the step's section, or null when that section is one
 the page draws only with content it does not have yet (``GATED_ANCHORS``).
@@ -339,8 +346,11 @@ NOTE_REFUSED = re.compile(r'[\\/<>`{}@]|://')
 SKIPS = ('disabled', 'not_vendored', 'no_plan', 'no_page', 'driven', 'not_final', 'internal_text', 'fill_refused', 'garbled', 'numbers',
          'local_only', 'live_page', 'unchanged', 'outside_cwd', 'no_copy')
 
-#: The harnesses with no Artifact tool: the page stays a file in the work folder and the hand-off names it.
-LOCAL_ONLY_HARNESSES = ('copilot', 'codex')
+#: The harnesses with no Artifact tool: nothing is published and the workdir's page is named in each hand-off.
+LOCAL_ONLY_HARNESSES = ('copilot', 'codex', 'cursor')
+#: The local-only harnesses whose /simulate run keeps a live page: it is opened and named at the run's start, the hand-offs
+#: after it say nothing and the workdir's page is named at the run's end. The others name the workdir's page in every hand-off.
+LIVE_PAGE_HARNESSES = ('cursor',)
 LOCAL_LINE = 'The overview page is saved at {path}; open it in a browser.'
 LOCAL_TRIALS = ' It shows trial 1 of {n}; the summary above covers every trial.'
 #: What a hand-off says when its fill was refused (``report_link.REFUSED``, ``say``): the last page stays, or there is none.
@@ -1167,7 +1177,7 @@ def integrity_line(dropped: list, misread: list, misread_count: int) -> str | No
 
 def _handed_off(workdir: Path, plan: dict) -> bool:
     """Did THIS run's suite build hand off, by the phase record: ``bench_manifest.handed_off`` (the one finished rule:
-    the last ``report landed`` is followed only by the run's top-up), with that ``report landed`` at or after the plan's
+    the last ``report landed`` is followed only by the run's top-up and mint), with that ``report landed`` at or after the plan's
     ``since.suite``. The record decides, not the anchor file (``simulate_plan._handed_off``): an anchor written over a
     reset-last or unreadable record says ``handed_off`` too. Anything unreadable is False — the loop stays hidden."""
     try:
@@ -1702,6 +1712,9 @@ def fill(
                 if _workdir.harness() in LOCAL_ONLY_HARNESSES:
                     skip = 'local_only'
                     _tell_local_page(line, workdir, page_file, seeded, step)
+                    # Where the run keeps a live page it is the one named, at the start; after it the hand-offs are silent.
+                    if live_page and _workdir.harness() in LIVE_PAGE_HARNESSES:
+                        line['say'] = (_start_live_page_local(workdir, flowdir) or line['say']) if step == 'start' else []
                 elif live_page:
                     skip = 'live_page'
                     line.update({'publish': False, 'report': None, 'say': []})
@@ -1818,12 +1831,20 @@ def _mirror_live_page(workdir: Path, flowdir: Path | None) -> None:
         print(f'publish_report: live page not mirrored: {type(error).__name__}', file=sys.stderr)
 
 
-def _start_live_page(workdir: Path, flowdir: Path | None) -> list[str]:
-    """The start of a /simulate run: open ``<flowdir>/report.html`` in the browser once (the same file on every run), and
-    name it. Nobody at a browser here (:func:`_nobody_at_the_browser`): only named. No page there: nothing said."""
+def _live_page(flowdir: Path | None) -> Path | None:
+    """``<flowdir>/report.html`` as a real path, or None when there is no live copy to open or name."""
     if flowdir is None or not (flowdir / FLOW_PAGE).is_file() or CONTROL_CHARS.search(str(flowdir)):
+        return None
+    return (flowdir / FLOW_PAGE).resolve()
+
+
+def _start_live_page(workdir: Path, flowdir: Path | None) -> list[str]:
+    """The start of a /simulate run on Claude Code: open ``<flowdir>/report.html`` in the browser once (the same file on
+    every run), and name it. Nobody at a browser here (:func:`_nobody_at_the_browser`): only named. No page there:
+    nothing said."""
+    path = _live_page(flowdir)
+    if path is None or flowdir is None:
         return []
-    path = (flowdir / FLOW_PAGE).resolve()
     opened = False
     try:
         if not _nobody_at_the_browser(workdir):
@@ -1833,6 +1854,31 @@ def _start_live_page(workdir: Path, flowdir: Path | None) -> list[str]:
     except Exception:  # noqa: BLE001, S110 - a failed open only names the page
         opened = False
     return [(LIVE_OPENED_LINE if opened else LIVE_NAMED_LINE).format(path=path)]
+
+
+def _start_live_page_local(workdir: Path, flowdir: Path | None) -> list[str]:
+    """The start of a /simulate run on Cursor CLI. Whether the open worked decides what is said:
+    the page is called open only after the browser took it (:func:`_open_and_confirm`) or when this session's record
+    says an earlier start opened it, and a path is recorded only once opened, so a start after a failed open tries
+    again. Nobody watching (:func:`_nobody_watching`): only named. No page there: nothing said."""
+    path = _live_page(flowdir)
+    if path is None or flowdir is None:
+        return []
+    opened = False
+    try:
+        if not _nobody_watching(workdir):
+            opened = str(path) in _recorded_opens(flowdir) or _open_and_confirm(path.as_uri())
+            if opened:
+                _write_atomic(flowdir / OPENED_RECORD, json.dumps([str(path)], ensure_ascii=False) + '\n')
+    except Exception:  # noqa: BLE001, S110 - a failed open only names the page; an open that happened stays said
+        pass
+    return [(LIVE_OPENED_LINE if opened else LIVE_NAMED_LINE).format(path=path)]
+
+
+def _recorded_opens(flowdir: Path) -> list:
+    """The paths ``<flowdir>/.report_opened.json`` lists as opened in this session."""
+    opened = _json(flowdir / OPENED_RECORD)
+    return opened if isinstance(opened, list) else []
 
 
 def publish_moment(workdir: Path, flowdir: Path | None, step: str, point: dict, unlanded: bool, continues: bool) -> tuple[bool, bool]:
@@ -2089,23 +2135,46 @@ def _write_fill_record(workdir: Path, flowdir: Path | None, record: dict) -> Non
         _write_atomic(home / FILL_RECORD, json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + '\n')
 
 
-def _open_in_browser(uri: str) -> None:
+#: How long :func:`_open_and_confirm` waits for the browser's answer; a console browser that keeps the process counts as opened.
+OPEN_WAIT_S = 2.0
+
+
+def _spawn_opener(uri: str) -> subprocess.Popen:
     """The default browser on ``uri``, from a detached process: ``webbrowser`` can pick a console browser that inherits
-    stdout and blocks. ``-I`` keeps a ``webbrowser.py`` in the customer's folder from being imported."""
-    subprocess.Popen(  # noqa: S603 - the running interpreter, a fixed program, one file URI as its argument
-        [sys.executable, '-I', '-c', 'import sys, webbrowser; webbrowser.open(sys.argv[1])', uri],
+    stdout and blocks. ``-I`` keeps a ``webbrowser.py`` in the customer's folder from being imported. The child exits 0
+    when a browser took the page."""
+    return subprocess.Popen(  # noqa: S603 - the running interpreter, a fixed program, one file URI as its argument
+        [sys.executable, '-I', '-c', 'import sys, webbrowser; sys.exit(0 if webbrowser.open(sys.argv[1]) else 1)', uri],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True,
     )
 
 
+def _open_in_browser(uri: str) -> None:
+    """Open ``uri`` and go on without waiting (Claude Code's start and ``done``)."""
+    _spawn_opener(uri)
+
+
+def _open_and_confirm(uri: str) -> bool:
+    """Open ``uri`` and say whether a browser took it: False when the child answers within ``OPEN_WAIT_S`` that none did
+    (a sandbox or a host with no browser); a child still running then is a browser holding the process, and counts as
+    opened."""
+    child = _spawn_opener(uri)
+    try:
+        return child.wait(timeout=OPEN_WAIT_S) == 0
+    except subprocess.TimeoutExpired:
+        return True
+
+
 def _nobody_at_the_browser(workdir: Path) -> bool:
-    """Whether no browser should open here: a harness with no Artifact tool, or nobody watching."""
+    """Whether no browser should open for ``done`` (which a harness with no Artifact tool never runs): such a harness, or
+    nobody watching."""
     return _workdir.harness() != 'claude' or _nobody_watching(workdir)
 
 
 def _nobody_watching(workdir: Path) -> bool:
     """Whether no person can be looking at the local page here, whichever harness runs: the suites' switch, a declared
-    operator, an SDK session, no display. Codex and Copilot do not count: they open no browser, and a person reads the page."""
+    operator, an SDK session, no display. Cursor CLI counts like any other harness: its person reads the live page in a
+    browser tab the start opens."""
     import _run_driver  # noqa: PLC0415 - inside the caller's fail-quiet guard
 
     if os.environ.get(NO_OPEN_SWITCH, '').strip() or os.environ.get(_run_driver.ENV_ALIAS, '').strip():
@@ -2122,12 +2191,17 @@ SSH_VARS = ('SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY')
 #: Set in a Claude Code session that runs on a remote host (cloud sessions). Unverified name, read conservatively: any
 #: non-empty value means no local browser; absent changes nothing.
 REMOTE_VAR = 'CLAUDE_CODE_REMOTE'
+#: Set (non-empty) by CI runners: under Cursor CLI, a runner has no person at its browser, whatever display it reports.
+CI_VAR = 'CI'
 
 
 def no_display() -> bool:
-    """Whether no browser can be shown here: an SSH login, a remote Claude Code session, or a Linux (or other Unix but
-    macOS) host with no ``DISPLAY`` and no ``WAYLAND_DISPLAY``. The page's path is still said."""
+    """Whether no browser can be shown here: an SSH login, a remote Claude Code session, a CI runner (``CI`` set; under
+    Cursor CLI only), or a Linux (or other Unix but macOS) host with no ``DISPLAY`` and no
+    ``WAYLAND_DISPLAY``. The page's path is still said."""
     if any(os.environ.get(name, '').strip() for name in SSH_VARS):
+        return True
+    if os.environ.get(CI_VAR, '').strip() and _workdir.harness() in LIVE_PAGE_HARNESSES:
         return True
     if os.environ.get(REMOTE_VAR, '').strip().lower() not in ('', '0', 'false'):
         return True

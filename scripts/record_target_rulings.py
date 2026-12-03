@@ -62,7 +62,6 @@ import argparse
 import hashlib
 import importlib.util
 import json
-import os
 import re
 import subprocess
 import sys
@@ -412,7 +411,7 @@ def _record_overrules(art: Path, overrules: list[gate_ledger.Overrule], held: li
         try:
             gate_ledger.append_overrule(
                 gate_ledger.ledger_path(art), overrule, finding=f.as_dict(), at=gate_ledger._now(),  # noqa: SLF001
-                plugin_version=gate_ledger._plugin_version(), session=os.environ.get('CLAUDE_CODE_SESSION_ID', '').strip(),  # noqa: SLF001
+                plugin_version=gate_ledger._plugin_version(), session=gate_ledger.session_id(),  # noqa: SLF001
             )
         except (gate_ledger.OverruleRefused, OSError) as exc:
             print(f'record_target_rulings: WARNING the rulings are written but the overrule did not reach the ledger ({exc}).', file=sys.stderr)

@@ -55,14 +55,14 @@ def host_of(url: str) -> str:
 def binding() -> str:
     """The key the record is armed and read under — `_abi_binding` in the shell guard, ported.
 
-    The innermost harness decides. Copilot and Codex export a session id and no process id, so
+    The innermost harness decides. Copilot, Codex and Cursor CLI export a session id and no process id, so
     their key is `session:<id>`. Claude Code keys on its PROCESS (`$CLAUDE_PID`), because that is
     what expanded plugin.json and so what the MCP binding lives as long as; `claude -c` /
     `--resume` keep the conversation id across a relaunch that re-binds. Its session id is the
     fallback where no pid is exported, and with no key at all the answer is '' — unarmed, never a
     key every session-less run would share.
     """
-    for var in ('COPILOT_AGENT_SESSION_ID', 'CODEX_SESSION_ID', 'CODEX_THREAD_ID'):
+    for var in ('COPILOT_AGENT_SESSION_ID', 'CODEX_SESSION_ID', 'CODEX_THREAD_ID', 'CURSOR_CONVERSATION_ID'):
         session = (os.environ.get(var) or '').strip()
         if session:
             return f'session:{session}'

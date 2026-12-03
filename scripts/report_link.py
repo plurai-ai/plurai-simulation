@@ -54,7 +54,7 @@ sys.path.insert(0, str(HOOKS))
 import _workdir as session  # noqa: E402 - which harness owns the shell
 
 #: The harnesses whose terminals open a link target as a URL.
-FILE_URL_HARNESSES = ('copilot', 'codex')
+FILE_URL_HARNESSES = ('copilot', 'codex', 'cursor')
 
 #: Reports still linked during a running /simulate run: the fix plan, which the overview page does not render — and
 #: the overview page itself, whose Stages (e.g. `#gaps`) a hand-off links.

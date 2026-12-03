@@ -332,6 +332,9 @@ WHY_NO_ASK_TOOL = "no-ask-tool"
 #: Why ``flow-window.sh sanction`` applied a gate's default itself: the run driver is declared headless, so the
 #: ask would reach nobody, and on a harness that asks in plain text no hook sees the ask to dispatch it.
 WHY_HEADLESS = "headless"
+#: Why ``flow-window.sh sanction`` applied a gate's default itself in the session whose start hook wrote the workspace's hook file:
+#: no prompt hook runs there, so nothing files the user's answer to the ask.
+WHY_FIRST_SESSION = "first-session"
 
 #: The gates whose question carries a SCOPE — the inputs, switches and tools the simulation proposes to leave out,
 #: typed in ``<workdir>/artifacts/scope_proposal.json`` (``scripts/scope_proposal.py`` writes it before the gate) —
@@ -1167,6 +1170,21 @@ def resolve(
     return Resolution(DEFAULT_MODE, SOURCE_DEFAULT)
 
 
+def declared_headless(env: dict[str, str] | None = None, *, start: Path | None = None) -> bool:
+    """Whether the run driver is declared headless (``PLURAI_SIM_NONINTERACTIVE`` or ``workspace.run_driver``), resolved from
+    ``start`` (the working directory when None).
+
+    A declaration that cannot be read is not a declaration: callers that write or refuse on it choose the interactive reading, so
+    a person who is there is never treated as a pipeline. Every caller that asks the question goes through here, so a hook that
+    writes and a check that reports resolve the same workdir the same way."""
+    try:
+        from _workdir import resolve_workdir  # noqa: PLC0415 - hooks/ is on sys.path for hooks
+
+        return resolve(workdir=resolve_workdir(start), env=dict(env if env is not None else os.environ)).headless
+    except Exception:  # noqa: BLE001 - see above
+        return False
+
+
 def nobody_answers(*, workdir: Path | None = None, env: dict[str, str] | None = None) -> bool:
     """Whether a question or a missing record would reach no person: the run driver is headless, or cannot be read.
 
@@ -1457,9 +1475,10 @@ def _main(argv: list[str]) -> int:
       stamp <dir>         -> stamps <dir> with the resolved mode, prints it
       findings [<dir>...] -> one JSON object per typed finding (nothing when there are none)
       unasked <gate> <flowdir> <art> [why] -> files the SAFE default row (``why`` is ``no-ask-tool`` unless
-                          ``flow-window.sh sanction`` passes ``headless``), prints the line to show
+                          ``flow-window.sh sanction`` passes ``headless`` or ``first-session``), prints the line to show
       autonomous <gate> <flowdir> <art> -> a live /simulate run's answer to <gate>, filed; exit 3 when the run still asks
       retire <art> <command>          -> drops <command>'s earlier durable rows (a fresh arm)
+      turn-ending-ask <harness>       -> prints nothing; exit 0 when <harness>'s ask ends the turn (``registry.CAPABILITIES``), 1 when not
     """
     action = argv[0] if argv else "mode"
     if action in ("mode", "stamp"):
@@ -1482,6 +1501,13 @@ def _main(argv: list[str]) -> int:
             return 64
         retire_durable(Path(argv[1]), argv[2], None)
         return 0
+    if action == "turn-ending-ask":
+        if len(argv) != 2:
+            print(f"usage: {Path(__file__).name} turn-ending-ask <harness>", file=sys.stderr)
+            return 64
+        import registry  # noqa: PLC0415 - hooks/ is on sys.path when run as a script
+
+        return 0 if registry.CAPABILITIES.get(argv[1], {}).get("turn_ending_ask") else 1
     if action == "autonomous":
         # autonomous <gate> <flowdir> <art>: `flow-window.sh sanction` inside a live /simulate run. Exit 0 with the line to
         # show when the run answered the gate (decision filed, nothing to ask); exit 3 with no output when it still
@@ -1513,7 +1539,7 @@ def _main(argv: list[str]) -> int:
         shaped = len(argv) in (4, 5)
         art = (Path(argv[3]) if argv[3] else None) if shaped else None  # unresolved: never a record under the cwd
         disposition = gate_disposition(argv[1], art=art) if shaped else None
-        why = argv[4] if len(argv) == 5 and argv[4] in (WHY_NO_ASK_TOOL, WHY_HEADLESS) else WHY_NO_ASK_TOOL
+        why = argv[4] if len(argv) == 5 and argv[4] in (WHY_NO_ASK_TOOL, WHY_HEADLESS, WHY_FIRST_SESSION) else WHY_NO_ASK_TOOL
         if disposition is None:
             print(f"usage: {Path(__file__).name} unasked <known gate> <flowdir> <art>", file=sys.stderr)
             return 64
@@ -1558,7 +1584,7 @@ def _main(argv: list[str]) -> int:
     # spelling is only the in-hook `import _run_driver` alias), and both real
     # callers — `scripts/flow-window.sh` and `simulation-setup/SKILL.md` — invoke this file. An
     # run driver who copies a usage line naming a file that does not exist runs nothing.
-    print(f"usage: {Path(__file__).name} mode|stamp <dir>|findings [<dir>...]|unasked <gate> <flowdir> <art>|autonomous <gate> <flowdir> <art>|retire <art> <command>  (got {action!r})",
+    print(f"usage: {Path(__file__).name} mode|stamp <dir>|findings [<dir>...]|unasked <gate> <flowdir> <art>|autonomous <gate> <flowdir> <art>|retire <art> <command>|turn-ending-ask <harness>  (got {action!r})",
           file=sys.stderr)
     return 64
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.2]
+
+- A finding has one severity, judged by one rubric: the harm one occurrence does to the end customer or to security, never how many scenarios or checks failed. The rubric is in `scripts/severity_rubric.py`; `/simulation-generate-suite` writes this agent's own examples of each level to `artifacts/severity_rubric.md`, each naming its source. The reader of a scored run states each finding's severity with one line of why, an impact line and the check that best describes it, and merges replies that share a root behavior into one finding. `record_finding.py` takes the same as `--severity-why`, `--impact` and `--primary-eval`. A title or an impact line off its rule (`scripts/gap_copy.py`) is a warning, never a refusal.
+- The findings and the fix plan are listed in one fix order: severity, then the kind of check that failed (Security, Policy violation, Hallucination, Wrong action, Customer experience), then how often it was seen. `/simulation-fixes` applies the chosen fixes in that order, and every agent issue in the plan has a recorded finding. The report's data carries new optional fields for it: `impact`, `primary_eval`, `tags`, `priority`, `fix_first` and `severity_why` on a finding, `tag` and `failure_title` on a check, and `probe_labels` on a scenario card. A project built before this change fills and opens as before.
+- The plugin has a listing icon and names its privacy policy in `plugin.json` (`privacyPolicyUrl`). The README shows its banner with Markdown image syntax, and the report walkthrough image plays at 5 frames per second, which keeps it under 5 MiB.
+- Cursor CLI is supported as a beta harness on macOS and Linux. `docs/install-cursor-cli.md` covers the install and what differs from Claude Code: the approval prompts, the first session in a workspace and longer runs.
+- A `/simulation-run` after the suite's hand-off is no longer refused with "The test suite build has not finished yet" once an earlier official run minted advisory checks. The mint's `final_evals landed` record carries a `--by-run-mint` mark and belongs to the build handed off, so `/simulate` still offers "Rerun the current suite" and the run proceeds. A build's own `final_evals landed`, with or without a revision, has no mark: a resumed build that stops before `report` is still unfinished.
+
 ## [1.1.1]
 
 - The plugin installs SDK 1.1.1: every upload disclosure links the data-handling page, and the SDK accepts a crashed turn's tool calls from a harness that hands them over (the harnesses the plugin generates do not hand them over yet; the judges are told a turn cut short may have acted). A project on SDK 1.1.0 is offered the update the next time a command needs the SDK.

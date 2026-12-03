@@ -329,6 +329,7 @@ Step 0 has three steps, run in this order. A line that lets the flow go on ends 
 - A `NOT READY` line names something only the user can change (the plugin's hooks not running, the flow window not armed, no shell network, MCP and the shell on different backends), with its fix. Close the window with `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" close run`, tell the user in plain words what the line says to fix, and stop; the flow must not start. The command's exit status is 0 whatever it prints, so a `NOT READY` line stops the flow all the same.
 - A `SETUP` line names something the `harness-setup` skill fixes in this session (no Plurai login, or Plurai not connected). Close the window the same way, then run the `harness-setup` skill `from /simulation-run` (where the harness takes no arguments: "you run it for /simulation-run"). Add nothing of your own, and show the user nothing from the `SETUP` line. The window stays closed during setup, so the ask and report guards do not block its install question or the turn that waits for the login. When the skill reports Plurai set up, run the `arm` line and the `ready` line above again and go on from here; when it stops, stop. If the same `SETUP` line comes back after the skill reported Plurai set up, do not run the skill again: tell the user `Setup could not finish. Run /plurai-diagnose and share its output with Plurai support.` and stop.
 - A `ready, limited` line means the plugin's hooks are off in this session, and the flow runs without them. When a `WARN (hooks)` line follows it, show the user its text once, verbatim, and go on to step 2. Follow `${CLAUDE_PLUGIN_ROOT}/docs/limited-mode.md` for the rest of the flow. Right after this flow's hand-off, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" handoff run` and do what it prints in the same turn, also where a step says to end the turn because the flow continues by itself.
+- Cursor CLI only: a `first session` or `headless run` line: do what it says once and go on. A `WARN (cursor build)` line: say it in one sentence and go on. A Step 0 shell command its allowlist rejects prints no line: edit no permission file, do not retry, stop, and name the setting in one line (`--force` headless; Run Everything or the allowlist interactive). A heartbeat call keeps its rule above.
 
 **2. Check the backend.** Step 1 ends on `ready` or `ready, limited` (a `NOT READY` or `SETUP` line ends it first). Before you look at your tool list, run `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/backend_check.py" --close run`. It needs no backend tool. A plugin the backend refuses has none. On a refusal (exit 7 or 8) the same call closes the window, so no close step follows it.
 
@@ -1043,13 +1044,14 @@ with `kill "$(cat "$OUT/.runner_pid")"`. The block run again with the same flags
 with other flags it refuses and starts nothing.
 
 **`run_start.py` plays the runner through `scripts/run_stage.sh`**, which gives back the runner's exit code (in
-`$OUT/.runner_exit`) and, where the overview page is a local file (Copilot and Codex have no Artifact tool), refills
+`$OUT/.runner_exit`) and, where the overview page is a local file (Copilot CLI, Codex CLI and Cursor CLI have no Artifact tool), refills
 the page while the run plays, with nothing for you to arm; it never prints a line for you to follow.
 
-**The live page — nothing to arm.** On Claude Code `run_stage.sh` starts `run_tick.sh --loop` beside the runner: it
-refreshes `flow_progress.json` and the local page within seconds of each new conversation, with no model in the chain,
-and stops itself when the run ends. The page is published at the hand-off alone (inside /simulate, once, at the run's
-end), so arm no tick: a `run_tick.sh` armed without `--loop` only says to arm no more ticks. Say nothing about it.
+**The live page — nothing to arm.** The run's own process, `run_stage.sh`, refreshes the page on every harness, with no
+model in the chain, and stops itself when the run ends. On Claude Code it starts `run_tick.sh --loop` beside the runner,
+which refreshes `flow_progress.json` and the local page within seconds of each new conversation; on the other
+harnesses its own sidecar does the same. The page is published at the hand-off alone (inside /simulate, once, at the
+run's end, where there is an Artifact tool), so arm no tick: a `run_tick.sh` armed without `--loop` only says to arm no more ticks. Say nothing about it.
 
 You know every value at authoring time (the ids came from Step 2), so **write the command
 with LITERAL flags — no runtime shell expansion.** Do NOT stuff ids into a variable and
@@ -2632,7 +2634,8 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 It prints one JSON line. When `flow_continues` is true, leave out this hand-off's "Next" line and any offer to
 run another command, and end the turn on this hand-off: the flow continues by itself. In limited mode (Step 0 printed
 `ready, limited`) it continues through the `flow-window.sh handoff` line Step 0 names instead: run it right after
-this hand-off and do what it prints in the same turn. When `run_end` is true this is the run's one publish: when
+this hand-off and do what it prints in the same turn; a `first session` line that names `handoff` works the same way.
+When `run_end` is true this is the run's one publish: when
 `retry` is true, repair it once the way the next sentence repairs a hand-off (`fill_refused` or `garbled`: nothing to
 rewrite) and fill again; when `retry` is false, never fill again, whatever `skip` says. Otherwise, when `skip` is
 `internal_text`, rewrite each line `internal_text` names the same way, then fill again; when `skip` is `numbers`,

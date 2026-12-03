@@ -243,9 +243,9 @@ FLOWDIR="${_AMBIGUOUS_ROOT:-${WORKDIR:-$PWD}}"
 # ran. The nearest Claude process above this shell names the real session; it wins, and is exported
 # so every script later in the same call agrees. Only a value naming ANOTHER running session is
 # replaced; an id no session record knows (a test's, an older Claude Code's) stands as it is.
-# It applies only when Claude Code is the innermost harness (neither Copilot's nor Codex's variable
-# is set), the same precedence as the session id below.
-if [ -z "${COPILOT_AGENT_SESSION_ID:-}${CODEX_THREAD_ID:-}" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}${CLAUDE_PID:-}" ] && [ -f "${CLAUDE_PLUGIN_ROOT:-}/hooks/_workdir.py" ]; then
+# It applies only when Claude Code is the innermost harness (none of Copilot's, Codex's and Cursor CLI's
+# variables is set), the same precedence as the session id below.
+if [ -z "${COPILOT_AGENT_SESSION_ID:-}${CODEX_THREAD_ID:-}${CURSOR_CONVERSATION_ID:-}" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}${CLAUDE_PID:-}" ] && [ -f "${CLAUDE_PLUGIN_ROOT:-}/hooks/_workdir.py" ]; then
   # Prints "<pid> <session id>", each field empty unless that variable was inherited from another session.
   _fix="$(python3 "${CLAUDE_PLUGIN_ROOT}/hooks/_workdir.py" corrected 2>/dev/null)" || _fix=""
   _fix_pid="${_fix%% *}"; _fix_sid="${_fix#* }"
@@ -254,19 +254,21 @@ if [ -z "${COPILOT_AGENT_SESSION_ID:-}${CODEX_THREAD_ID:-}" ] && [ -n "${CLAUDE_
   [ -n "$_fix_pid" ] && export CLAUDE_PID="$_fix_pid"
   unset _fix _fix_pid _fix_sid
 fi
-# The session id is the innermost harness's: Copilot's variable, then Codex's, then Claude Code's.
+# The session id is the innermost harness's: Copilot's variable, then Codex's, then Cursor CLI's, then Claude Code's.
 # Each harness exports its own fresh, and a child process inherits every ancestor's, so Copilot
 # started from a Claude Code shell sees both and the first one set is the harness actually running.
 # Keep in lockstep with hooks/_workdir.py SESSION_VARS.
 # Codex's session variable comes before its thread variable: a sub-agent's shell has the thread of its own
 # and the session its hooks carry, and the markers are keyed under the session.
-_session_id="${COPILOT_AGENT_SESSION_ID:-${CODEX_SESSION_ID:-${CODEX_THREAD_ID:-${CLAUDE_CODE_SESSION_ID:-}}}}"
+_session_id="${COPILOT_AGENT_SESSION_ID:-${CODEX_SESSION_ID:-${CODEX_THREAD_ID:-${CURSOR_CONVERSATION_ID:-${CLAUDE_CODE_SESSION_ID:-}}}}}"
 # The same variables name the harness (hooks/_workdir.py `harness`); flow-window.sh reads it, empty when no
 # harness exports a session id.
 if [ -n "${COPILOT_AGENT_SESSION_ID:-}" ]; then
   PLURAI_HARNESS=copilot
 elif [ -n "${CODEX_SESSION_ID:-}${CODEX_THREAD_ID:-}" ]; then
   PLURAI_HARNESS=codex
+elif [ -n "${CURSOR_CONVERSATION_ID:-}" ]; then
+  PLURAI_HARNESS=cursor
 elif [ -n "$_session_id" ]; then
   PLURAI_HARNESS=claude
 else

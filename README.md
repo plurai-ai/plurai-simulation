@@ -1,6 +1,4 @@
-<h1 align="center">
-  <img alt="Plurai Simulation Plugin. The recursive self-improvement layer for AI agents." src="docs/images/plurai-simulation-banner.png">
-</h1>
+![Plurai Simulation Plugin. The recursive self-improvement layer for AI agents.](docs/images/plurai-simulation-banner.png)
 
 <div align="center">
 
@@ -45,7 +43,7 @@ Claude Code asks before reading the plugin's own files, because they are install
 For an unattended or CI run, see [Unattended and CI runs](docs/unattended-runs.md).
 
 Using another coding agent or Windows? See the [Copilot CLI](docs/install-copilot-cli.md) (beta),
-[Codex CLI](docs/install-codex-cli.md) (beta) or [Windows](docs/install-windows.md) guide.
+[Codex CLI](docs/install-codex-cli.md) (beta), [Cursor CLI](docs/install-cursor-cli.md) (beta) or [Windows](docs/install-windows.md) guide.
 
 ## Quickstart
 
@@ -66,7 +64,7 @@ Using another coding agent or Windows? See the [Copilot CLI](docs/install-copilo
 
 ## Supported environments
 
-- **Coding agents.** Claude Code. Codex CLI (beta). Copilot CLI (beta).
+- **Coding agents.** Claude Code. Codex CLI (beta). Copilot CLI (beta). Cursor CLI (beta).
 - **Operating systems.** macOS and Linux. Windows (PowerShell, no WSL) is supported with Git for Windows and a
   python.org Python; [docs/install-windows.md](docs/install-windows.md) is the install guide. Agents that need the Node
   bridge are not supported on Windows. Codex on Windows follows Codex's documented hook shell (`cmd.exe`) and is not run in

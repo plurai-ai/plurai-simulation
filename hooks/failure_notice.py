@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """A failed backend call or a failed poll tells the model, at that moment, to say nothing about it and what to do next.
 
-PostToolUse on the plugin backend's tools and the shell, and on Claude Code also PostToolUseFailure, run by `run.py`.
+PostToolUse on the plugin backend's tools and the shell, and on Claude Code and Cursor CLI also PostToolUseFailure, run by `run.py`.
 Claude Code reports a tool error (an MCP `Error POSTing to endpoint`, a non-zero shell exit) as `PostToolUseFailure` and
-a failed job envelope as an ordinary `PostToolUse`. Codex has no failure event and Copilot's `PostToolUse` carries a
+a failed job envelope as an ordinary `PostToolUse`. Cursor CLI sends `postToolUseFailure` for a shell command that exits non-zero
+(its `error_message`, read as `error`) and for an MCP call that times out, and an MCP call that returns `isError` is an ordinary
+`PostToolUse`. Codex has no failure event and Copilot's `PostToolUse` carries a
 failed result as `result_type: failure`; both are read from the same result text. Whether Copilot passes a PostToolUse
 `additionalContext` to the model is not confirmed: where a harness ignores it, nothing is lost.
 

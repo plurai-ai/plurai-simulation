@@ -38,6 +38,12 @@ from typing import TYPE_CHECKING
 
 from _harness.reinject import DETAIL as _LAST_BLOCK_DETAIL
 from _harness.reinject import RECORD as _LAST_BLOCK_REASON
+from _plugin_roots import RECORD as _PLUGIN_ROOTS
+from cursor_hook_file import BUILD_RECORD as _CURSOR_BUILD
+from cursor_hook_file import BUILD_SAID as _CURSOR_BUILD_SAID
+from cursor_hook_file import RECORD as _HOOK_FILE_RECORD
+from mcp_timeout_guard import RECORD as _MCP_UNFINISHED
+from _prompt_record import PROMPT_MARKER, TURN_TIMES
 from _workdir import HOOKS_DEGRADED_MARKER, HOOKS_READY_MARKER
 
 if TYPE_CHECKING:
@@ -86,6 +92,18 @@ _MARKERS = (
     # The Stop block reason a harness may hand back as a prompt, and the full reason behind a note (_harness/reinject.py).
     _LAST_BLOCK_REASON,
     _LAST_BLOCK_DETAIL,
+    # The backend writes whose call never finished on Cursor CLI (hooks/mcp_timeout_guard.py).
+    _MCP_UNFINISHED,
+    # The prompt marker and the typed turns' times (hooks/_prompt_record.py): what the prompt hook saw of this process's run.
+    PROMPT_MARKER,
+    TURN_TIMES,
+    # The folders of the copies of the plugin that started the session (hooks/_plugin_roots.py), which Step 0 reads.
+    _PLUGIN_ROOTS,
+    # What the Cursor CLI hook-file writer did at session start (hooks/cursor_hook_file.py), which Step 0 reads.
+    _HOOK_FILE_RECORD,
+    # The Cursor CLI build the session started on, and that Step 0 said it differs from the measured one (hooks/cursor_hook_file.py).
+    _CURSOR_BUILD,
+    _CURSOR_BUILD_SAID,
     # A /simulate run's plan (hooks/simulate_continue.py) and the overview page's URL waiting for the
     # scan to adopt it (scripts/publish_report.py). Session-scoped flow state like the window: kept
     # with it on a resume (_FLOW_OWNED), swept otherwise — unlisted, they kept the directory non-empty.

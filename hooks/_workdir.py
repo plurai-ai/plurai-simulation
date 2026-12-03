@@ -83,21 +83,25 @@ HOOKS_DEGRADED_MARKER = ".hooks_degraded"
 #: session sets neither of the others, so the first one set belongs to the innermost harness. Keep in
 #: lockstep with ``scripts/resolve-workdir.sh``.
 #:
-#: Codex exports two. ``CODEX_SESSION_ID`` is the id its hooks carry in every payload, a sub-agent's
+#: Codex exports two. ``CODEX_SESSION_ID`` is the id its hooks carry in every payload, a subagent's
 #: included. ``CODEX_THREAD_ID`` is the id of the thread the shell runs in, which for a sub-agent is its
 #: own thread and not the session its hooks key their markers and pin under. So the session variable
 #: leads, and the thread variable answers only where a build does not export the first.
 #:
+#: Cursor CLI's ``CURSOR_CONVERSATION_ID`` is the conversation id its hooks carry as ``session_id``, a subagent's
+#: included. It sits before Claude Code's variable, which a child shell inherits from an outer Claude Code session.
+#:
 #: Copilot's variable is the shell's own id. In a sub-agent that is neither the id the sub-agent's hooks
 #: carry nor its parent's, so a sub-agent's shell finds no markers and no pin, and every reader of the
 #: pin then allows loopback only.
-SESSION_VARS = ("COPILOT_AGENT_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
+SESSION_VARS = ("COPILOT_AGENT_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "CURSOR_CONVERSATION_ID", "CLAUDE_CODE_SESSION_ID")
 
 #: The harness each variable of ``SESSION_VARS`` belongs to.
 HARNESS_OF_SESSION_VAR = {
     "COPILOT_AGENT_SESSION_ID": "copilot",
     "CODEX_SESSION_ID": "codex",
     "CODEX_THREAD_ID": "codex",
+    "CURSOR_CONVERSATION_ID": "cursor",
     "CLAUDE_CODE_SESSION_ID": "claude",
 }
 
@@ -112,10 +116,10 @@ def harness(env: Mapping[str, str] | None = None) -> str:
     return "claude"
 
 
-def limited_mode(bases: list[Path], env: Mapping[str, str] | None = None) -> bool:
-    """Whether this session runs in limited mode (``docs/limited-mode.md``): Claude Code, the readiness check's
-    :data:`HOOKS_DEGRADED_MARKER` in the flow directory (``bases[0]``), and no :data:`HOOKS_READY_MARKER` beside it.
-    Never raises; anything unreadable is "no", so every limited-mode branch stays closed.
+def hooks_off(bases: list[Path], env: Mapping[str, str] | None = None) -> bool:
+    """Whether the plugin's hooks do not run in this session: Claude Code, the readiness check's :data:`HOOKS_DEGRADED_MARKER`
+    in the flow directory (``bases[0]``), and no :data:`HOOKS_READY_MARKER` beside it. Never raises; anything unreadable is
+    "no".
 
     Only the flow directory's ``.hooks_ready`` counts, the one rule the readiness check and ``flow-window.sh``
     (``_hooks_marked``) read too: the SessionStart hook writes its marker there, and a shell that exports no session id
@@ -126,8 +130,39 @@ def limited_mode(bases: list[Path], env: Mapping[str, str] | None = None) -> boo
         if harness(env) != "claude" or not bases or not (bases[0] / HOOKS_DEGRADED_MARKER).is_file():
             return False
         return not (bases[0] / HOOKS_READY_MARKER).is_file()
-    except Exception:  # noqa: BLE001 - not limited
+    except Exception:  # noqa: BLE001 - not off
         return False
+
+
+def _hook_missing(query: str, bases: list[Path], env: Mapping[str, str] | None) -> bool:
+    """The answer of ``_readiness.MISSING_HOOK_QUERY[query]`` for a Cursor CLI session whose flow directory is ``bases[0]``. The
+    module is imported only there (it is heavy and no other harness asks), and any failure to ask is "no", so a session is never
+    treated as lacking a hook on a guess."""
+    try:
+        env = os.environ if env is None else env
+        if not bases or harness(env) != "cursor":
+            return False
+        import _readiness  # noqa: PLC0415 - not at module level: _readiness imports this module
+
+        return bool(_readiness.MISSING_HOOK_QUERY[query]("cursor", bases[0], env))
+    except Exception:  # noqa: BLE001 - not known to lack the hook
+        return False
+
+
+def first_session_without_prompt_hook(bases: list[Path], env: Mapping[str, str] | None = None) -> bool:
+    """Whether this is the Cursor CLI session that wrote the workspace's hook file and no prompt hook has run in it. The prompt
+    hook records the message a person typed, so what that message lifts (a halt, the refusal of ``simulate end``) could never be
+    lifted here and stands down."""
+    return _hook_missing("no-prompt-hook", bases, env)
+
+
+def limited_mode(bases: list[Path], env: Mapping[str, str] | None = None) -> bool:
+    """Whether this session runs in limited mode (``docs/limited-mode.md``): no Stop hook runs, so the flow does at its hand-off
+    what the Stop hook would (``flow-window.sh handoff``). Claude Code with its hooks off (:func:`hooks_off`), or the Cursor CLI
+    session whose start hook wrote the workspace's ``stop`` entry, which the harness reads only at the next start
+    (``_readiness.first_session_without_stop_hook``, the one rule ``flow-window.sh`` asks too).
+    Never raises; anything unreadable is "no", so every limited-mode branch stays closed."""
+    return hooks_off(bases, env) or _hook_missing("no-stop-hook", bases, env)
 
 
 _MAX_ANCESTORS = 12
@@ -331,7 +366,8 @@ def page_may_wait(bases: list[Path]) -> bool:
     return False
 
 
-def _git_toplevel(start: Path) -> Path:
+def git_toplevel(start: Path) -> Path:
+    """The git root of ``start``, or ``start`` itself outside a repository."""
     try:
         out = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
@@ -413,7 +449,7 @@ def _plurai_root(start: Path) -> Path:
             if scoped and not _within(candidate, scope):
                 break
             return candidate
-    top = _git_toplevel(start)
+    top = git_toplevel(start)
     try:
         # Depths 1-3, matching resolve-workdir.sh's `find -maxdepth 3` exactly — a depth
         # divergence changes the AMBIGUITY verdict (which root wins when several exist).

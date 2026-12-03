@@ -23,7 +23,7 @@ never call the Skill tool for `simulate` itself. The Skill tool is for the step 
   (Step 0 printed `ready, limited`; `${CLAUDE_PLUGIN_ROOT}/docs/limited-mode.md`), where nothing checks a hand-off when
   the turn ends: right after each hand-off run the `flow-window.sh handoff` line its skill's Step 0 names, after any
   other step that ends the turn for the run to go on (`simulate begin`, `skip`, `rewind`, `resume`) run
-  `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" simulate next`, and do what it prints in the same turn.
+  `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" simulate next`, and do what it prints in the same turn. A `first session` line that names `handoff` puts the run in this mode too.
 - **Never rescan unless the user picked Rescan.** The scan always runs with `--force`.
 - **No approvals after the start call.** Gates take their defaults, which the end lists, or the answer the user
   gave at the start (the personal-data posture, the org access) — the rescan's change approval and the corpus extraction
@@ -329,6 +329,7 @@ Step 0 has three steps, run in this order. A line that lets the flow go on ends 
 - A `NOT READY` line names something only the user can change (the plugin's hooks not running, the flow window not armed, no shell network, MCP and the shell on different backends), with its fix. Close the window with `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" close simulate`, tell the user in plain words what the line says to fix, and stop; the flow must not start. The command's exit status is 0 whatever it prints, so a `NOT READY` line stops the flow all the same.
 - A `SETUP` line names something the `harness-setup` skill fixes in this session (no Plurai login, or Plurai not connected). Close the window the same way, then run the `harness-setup` skill `from /simulate` (where the harness takes no arguments: "you run it for /simulate"). Add nothing of your own, and show the user nothing from the `SETUP` line. The window stays closed during setup, so the ask and report guards do not block its install question or the turn that waits for the login. When the skill reports Plurai set up, run the `arm` line and the `ready` line above again and go on from here; when it stops, stop. If the same `SETUP` line comes back after the skill reported Plurai set up, do not run the skill again: tell the user `Setup could not finish. Run /plurai-diagnose and share its output with Plurai support.` and stop.
 - A `ready, limited` line means the plugin's hooks are off in this session, and the flow runs without them. When a `WARN (hooks)` line follows it, show the user its text once, verbatim, and go on to step 2. Follow `${CLAUDE_PLUGIN_ROOT}/docs/limited-mode.md` for the rest of the flow. Right after this flow's hand-off, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" handoff simulate` and do what it prints in the same turn, also where a step says to end the turn because the flow continues by itself.
+- Cursor CLI only: a `first session` or `headless run` line: do what it says once and go on. A `WARN (cursor build)` line: say it in one sentence and go on. A Step 0 shell command its allowlist rejects prints no line: edit no permission file, do not retry, stop, and name the setting in one line (`--force` headless; Run Everything or the allowlist interactive). A heartbeat call keeps its rule above.
 
 **2. Check the backend.** Step 1 ends on `ready` or `ready, limited` (a `NOT READY` or `SETUP` line ends it first). Before you look at your tool list, run `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/backend_check.py" --close simulate`. It needs no backend tool. A plugin the backend refuses has none. On a refusal (exit 7 or 8) the same call closes the window, so no close step follows it.
 
@@ -410,7 +411,8 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 It prints one JSON line. When `flow_continues` is true, leave out this hand-off's "Next" line and any offer to
 run another command, and end the turn on this hand-off: the flow continues by itself. In limited mode (Step 0 printed
 `ready, limited`) it continues through the `flow-window.sh handoff` line Step 0 names instead: run it right after
-this hand-off and do what it prints in the same turn. When `run_end` is true this is the run's one publish: when
+this hand-off and do what it prints in the same turn; a `first session` line that names `handoff` works the same way.
+When `run_end` is true this is the run's one publish: when
 `retry` is true, repair it once the way the next sentence repairs a hand-off (`fill_refused` or `garbled`: nothing to
 rewrite) and fill again; when `retry` is false, never fill again, whatever `skip` says. Otherwise, when `skip` is
 `internal_text`, rewrite each line `internal_text` names the same way, then fill again; when `skip` is `numbers`,

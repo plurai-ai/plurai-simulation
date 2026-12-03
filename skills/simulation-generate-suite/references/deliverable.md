@@ -1107,8 +1107,9 @@ and `details`. Leave a carded scenario out of `scenarios`. Author a row only for
 `get_scenario(scenario_set_id, scenario_name=<id>)` and write, for the customer reviewing their agent's results,
 in plain language with concrete specifics and no internal vocabulary:
 
-  - **`title`** — the situation the agent must handle, in 5–10 words, sentence case, starting with "User"
-    and stating what the user expects or does. Name the gotcha, not the user's task. Phrase it as a
+  - **`title`** — in 5–10 words, sentence case, starting with "User": what the user does that makes the
+    scenario hard for the agent, so a reader sees at a glance what is tested. Name the gotcha, not the
+    user's task or the order of events, in everyday words, never a stack of nouns. Phrase it as a
     situation, not an assertion, so it does not read like an eval name. No quotes, digits, paths or
     proper names. E.g. *"User expects the agent to remember her format preference"*.
   - **`summary`** — the user's requests in order, as one or two sentences, with the real specifics:
@@ -1337,7 +1338,8 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 It prints one JSON line. When `flow_continues` is true, leave out this hand-off's "Next" line and any offer to
 run another command, and end the turn on this hand-off: the flow continues by itself. In limited mode (Step 0 printed
 `ready, limited`) it continues through the `flow-window.sh handoff` line Step 0 names instead: run it right after
-this hand-off and do what it prints in the same turn. When `run_end` is true this is the run's one publish: when
+this hand-off and do what it prints in the same turn; a `first session` line that names `handoff` works the same way.
+When `run_end` is true this is the run's one publish: when
 `retry` is true, repair it once the way the next sentence repairs a hand-off (`fill_refused` or `garbled`: nothing to
 rewrite) and fill again; when `retry` is false, never fill again, whatever `skip` says. Otherwise, when `skip` is
 `internal_text`, rewrite each line `internal_text` names the same way, then fill again; when `skip` is `numbers`,

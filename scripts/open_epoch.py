@@ -12,7 +12,7 @@ prunes `agent_findings.md` back to its `potential` sections and the confirmed on
 it does not re-derive (`prune_agent_findings.py`, `RESETS_FINDINGS`), and retires the command's
 durable run driver record rows (`hooks/_run_driver.retire_durable`). A new build retires its
 rows; a resumed build keeps them, except its STOP rows (it re-reaches any gate still unmet). For `generate-suite` the typed phase record decides what "new"
-means: no record, a build that handed off (`bench_manifest.handed_off`: `report landed`, then at most the run's top-up), or a
+means: no record, a build that handed off (`bench_manifest.handed_off`: `report landed`, then at most the run's top-up and mint), or a
 reset (`bench_manifest.RESET_PHASE`) last is a new build; any other last entry is an unfinished build, and resuming it — across sessions too — keeps both. A record that cannot be read
 keeps them and warns. A `scan-agent` arm over an open attempt `simulate_plan.py scan-resume` resumes is `kept` the same
 way. Every other command is `new` whenever its workdir resolves.

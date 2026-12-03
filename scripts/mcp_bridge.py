@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The ``plurai`` MCP server on Copilot and Codex: a stdio server that forwards to the backend.
+"""The ``plurai`` MCP server on Copilot CLI, Codex CLI and Cursor CLI: a stdio server that forwards to the backend.
 
-Copilot and Codex read a plugin's MCP url from a manifest and expand no variable in it, so the backend
+Copilot CLI and Codex CLI read a plugin's MCP url from a manifest and expand no variable in it, so the backend
 cannot be named there. This process is the server the manifest starts instead. The
 harness launches it, it resolves the backend (``_login_store.resolve_backend``: the ``PLURAI_URL`` /
 ``PLURAI_TOKEN`` pair of the environment the harness was launched with, else the saved login) and it forwards
@@ -22,6 +22,14 @@ without a bearer when there is no token; a remote one is refused.
 
 What is added. A job start or an upload carries the command run id of the command in progress (``hooks/_command_run.py``),
 unless the call names one. Nothing else is changed in a call.
+
+What is not decided here. A job start is guarded by the PreToolUse hooks (``regen_gate``, ``halt_gate``), which the harness runs
+on a call of this server's tools before the call arrives, wherever it runs the plugin's hooks at all. The bridge restates none of
+them: a second decision would run each guard twice on a direct call, and Cursor CLI's conversation id is not in the bridge's
+environment, so a check that fails closed would refuse every Cursor CLI start. Where the hooks do not run (a Copilot CLI folder that
+is not trusted, Codex CLI hooks that are not trusted), the baseline ``regen_spent`` writes does not exist and Step 0 refuses the
+flow, so a check here would add nothing. ``scripts/mcp_call.py`` is the path no hook sees, and under Cursor CLI asks the
+hooks itself (``hooks/_job_start.py``).
 
 What is forwarded. Requests ``initialize``, ``ping``, ``tools/list``, ``tools/call`` and the
 notifications ``notifications/initialized`` and ``notifications/cancelled``; every other method is
@@ -158,8 +166,9 @@ class Config:
     notes: list = field(default_factory=list)
 
 
-def configure(env: os._Environ[str] | dict[str, str]) -> Config:
-    backend = credentials.resolve_backend(env)
+def configure(env: os._Environ[str] | dict[str, str], harness: str | None = None) -> Config:
+    """The configuration ``env`` resolves to; ``harness`` is the one the bridge was started for (``--harness``)."""
+    backend = credentials.resolve_backend(env, harness)
     if not backend.configured:
         return Config(refusal=f"refused: {backend.problem or credentials.MISSING_CONFIGURATION_MESSAGE}")
     url = f"{backend.url}/mcp"
@@ -762,7 +771,7 @@ class Bridge:
         with self.resolving:
             if self.backend is not None:
                 return
-            config = configure(self.env)
+            config = configure(self.env, self.harness)
             if config.origin is None:
                 return
             backend = Backend(config, self.harness)
@@ -873,7 +882,7 @@ def read_lines() -> Iterator[bytes | None]:
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     harness = args[1] if len(args) == 2 and args[0] == "--harness" and args[1] in _client_handshake.HARNESSES else None
-    config = configure(os.environ)
+    config = configure(os.environ, harness)
     bridge = Bridge(config, os.environ, harness)
     sequencer = Sequencer()
     note(kind="start", origin=credentials.spell(config.origin) if config.origin else None, token_source=config.source, refused=config.refusal or None, notes=config.notes or None)

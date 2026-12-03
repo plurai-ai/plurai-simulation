@@ -11,6 +11,9 @@ plus one structural rule: fixes.md lists agent fixes only — a section homed to
 headed as a test-setup follow-up belongs in `fixes_md.internal_file`. A kind with no `path` (the final chat message) is
 read only from the text handed to `text_violations` (`hooks/report_guard.py` hands it the hand-off).
 
+`check` also prints ADVICE on fixes.md's copy, one `WARN <path> — …` line each, which never changes the exit code
+(`copy_warnings`: an issue title or an impact line off its rule in `gap_copy`, an agent issue with no filed finding).
+
 Exit 0: nothing internal. Exit 4: one `INTERNAL <path>:<line> [<term>/<class>] "<excerpt>" — <rewrite>` line per
 hit, so the flow rewrites that text (or moves it to the internal file) and checks again. Exit 2: usage.
 
@@ -386,6 +389,34 @@ def violations(workdir: Path, texts: Mapping[str, str] | None = None, data: Mapp
     return out
 
 
+def copy_warnings(workdir: Path, data: Mapping | None = None, *, unfiled: bool = True) -> list[str]:
+    """Advice on the `fixes_md` artifact's copy, as the customer reads its issues (`gap_copy.fixes_warnings`: each title
+    against the title rule, each agent issue's filed finding and its impact line; `unfiled` off gives an issue that
+    names no filed finding no advice). Never a violation: nothing here refuses a page. `[]` when there is no
+    fix plan, or when it or the findings store cannot be read. `deliverables.py check fixes` prints it as its advice."""
+    data = load() if data is None else data
+    spec = (data.get('artifacts') or {}).get('fixes_md') or {}
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import gap_copy  # noqa: PLC0415 - sibling, stdlib only: THE title and impact rules
+
+    rows: dict[str, dict] = {}
+    try:
+        for line in (workdir / 'artifacts' / 'agent_findings.jsonl').read_text(encoding='utf-8').splitlines():
+            row = json.loads(line) if line.strip() else None
+            if isinstance(row, dict) and isinstance(row.get('id'), str):
+                rows[row['id']] = row
+    except (OSError, ValueError):
+        rows = {}
+    out: list[str] = []
+    for path in _artifact_paths(workdir, spec):
+        try:
+            text = path.read_text(encoding='utf-8')
+        except (OSError, UnicodeDecodeError):
+            continue
+        out += gap_copy.fixes_warnings(text, rows, gap_copy.tool_names(workdir), unfiled=unfiled)
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -403,6 +434,8 @@ def main(argv: list[str] | None = None) -> int:
     found = violations(Path(workdir))
     for violation in found:
         print(violation)
+    for warning in copy_warnings(Path(workdir)):
+        print(f'WARN artifacts/fixes.md — {warning}')
     if found:
         return EXIT_INTERNAL
     print('customer_text_guard: no internal text on a customer artifact')

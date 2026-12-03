@@ -17,7 +17,7 @@
 # checked before every fill (so a fill is never cut off half-way): the run wrote `run_summary.json` or
 # `.runner_exit`, process <pid> (`run_stage.sh` itself) is gone, RUN_TICK_MAX_SECONDS (default 43200) have passed, or
 # the plan is no longer live. It prints nothing. With no live /simulate plan, where the page is a local file
-# (Copilot and Codex: `run_stage.sh` refills it itself), or under a declared headless operator
+# (Copilot CLI, Codex CLI and Cursor CLI: `run_stage.sh` refills it itself), or under a declared headless operator
 # (`hooks/_run_driver.py mode`), it does nothing.
 #
 # The fill is best-effort: a failed fill never stops the loop.

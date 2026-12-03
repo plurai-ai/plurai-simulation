@@ -25,7 +25,8 @@ a later trial. It is a candidate when all of these hold:
 4. its run's audit (``red_cell_audit.path``) has a row ruling it ``TRUE RED``. Nothing shows before the audit.
 
 ROW. One per eval: ``{id: agent.qual.<eval>, status, found_during: 'quality loop', eval, severity, seen_in:
-[{scenario, turn}], of_scenarios, in_progress, excerpt?}``. ``severity`` is the eval's own bucket (``catastrophic`` |
+[{scenario, turn}], of_scenarios, in_progress, excerpt?, primary_eval?, tags?}``. ``primary_eval`` (the eval) and
+``tags`` (its one tag) are there when ``suite.json`` tags the eval (``gap_copy.eval_tags``). ``severity`` is the eval's own bucket (``catastrophic`` |
 ``high``), not a calibrated one. ``seen_in`` holds the scenario ordinal and its first red turn (null when the verdict
 names none); no run or folder is named. ``excerpt`` is the judge's one-line ``why`` (absent for a code eval). The key
 is never ``evidence_pending`` (the status says so) and never a string ``source`` (``record_finding`` rows carry an
@@ -98,7 +99,7 @@ def _json(path: Path) -> Any:
 
 def build_sets(phases: Iterable[Any]) -> set[str]:
     """The scenario sets the CURRENT build recorded: every ``ids.scenario_set`` after the last reset, and after the
-    last hand-off unless only the run's top-up follows it (``bench_manifest.handed_off``'s rule)."""
+    last hand-off unless only the run's top-up and mint follow it (``bench_manifest.handed_off``'s rule)."""
     import bench_manifest  # noqa: PLC0415 - the one build-boundary rule, read lazily
 
     records = [p for p in phases if isinstance(p, dict)]
@@ -109,7 +110,7 @@ def build_sets(phases: Iterable[Any]) -> set[str]:
             start, closed_at = i + 1, None
         elif (phase, record.get('status')) == (bench_manifest.HANDOFF_PHASE, 'landed'):
             closed_at = i
-        elif closed_at is not None and phase not in bench_manifest.SAME_BUILD_AFTER_HANDOFF:
+        elif closed_at is not None and not bench_manifest.continues_handoff(record):
             start, closed_at = i, None  # a later build began after that hand-off
     ids = (r.get('ids') for r in records[start:])
     return {str(i['scenario_set']) for i in ids if isinstance(i, dict) and i.get('scenario_set')}
@@ -270,6 +271,9 @@ def rows(workdir: Path, *, suite_open: bool) -> list[dict[str, Any]]:
     if not found:
         return []
     cited = citations(workdir, evals)
+    import gap_copy  # noqa: PLC0415 - sibling, stdlib only: THE eval tags reading
+
+    tagged = gap_copy.eval_tags(workdir)
     by_eval: dict[str, list[dict[str, Any]]] = {}
     for unit in found:
         by_eval.setdefault(unit['eval'], []).append(unit)
@@ -287,6 +291,8 @@ def rows(workdir: Path, *, suite_open: bool) -> list[dict[str, Any]]:
             'seen_in': [{'scenario': ordinal[name], 'turn': first[name]['turn']} for name in sorted(first, key=ordinal.__getitem__)],
             'of_scenarios': of_scenarios, 'in_progress': suite_open,
         }
+        if policy in tagged:  # a tagged check's row names it as its primary check, with that one tag
+            row.update({'primary_eval': policy, 'tags': [tagged[policy]]})
         excerpt = next((u['why'] for u in sorted(shown, key=lambda u: u['item']) if u['why']), None)
         if excerpt:
             row['excerpt'] = excerpt

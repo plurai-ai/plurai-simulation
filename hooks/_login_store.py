@@ -57,6 +57,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _platform
 import _private_files
 import _winsec
+import registry
 import session_pin
 
 #: The shortest bearer accepted, the SDK's own minimum (``plurai.credentials.MIN_TOKEN_LENGTH``): a shorter value would
@@ -585,7 +586,7 @@ def _partial(have: str, lack: str, extra: str = "") -> Backend:
     return Backend(problem=f"Plurai is partly configured: {have} is set but {lack} is not.{extra} {_PARTIAL_TAIL}")
 
 
-def resolve_backend(env: Mapping[str, str] | None = None) -> Backend:
+def resolve_backend(env: Mapping[str, str] | None = None, harness: str | None = None) -> Backend:
     """The one answer to "which backend, with which bearer": the environment pair, else the saved pair.
 
     * both variables set: the environment's pair (any https origin, or loopback);
@@ -595,6 +596,10 @@ def resolve_backend(env: Mapping[str, str] | None = None) -> Backend:
     * ``PLURAI_TOKEN`` alone: an error that names the saved login it will not be combined with.
 
     A url from one source and a token from the other is never a pair.
+
+    ``harness`` is the harness a bridge was started for, when its environment does not name one. A harness of
+    ``registry.NO_DEFAULT_ADDRESS_HARNESSES`` has no default address, so a lone token is the partial configuration
+    above there; for any other value the environment alone decides, as it does for ``None``.
     """
     source = _env(env)
     named = (source.get(URL_VARIABLE) or "").strip()
@@ -621,7 +626,8 @@ def resolve_backend(env: Mapping[str, str] | None = None) -> Backend:
         # unsetting the url, and the message names no variable.
         return Backend(problem=MISSING_CONFIGURATION_MESSAGE, login_fixes=True)
     if token:
-        default = api_root(MANIFEST_DEFAULT_URL) if _claude_code(source) else ""
+        has_default = harness not in registry.NO_DEFAULT_ADDRESS_HARNESSES and _claude_code(source)
+        default = api_root(MANIFEST_DEFAULT_URL) if has_default else ""
         if default:
             return Backend(url=default, token=token, source="env")
         saved = _saved(source)

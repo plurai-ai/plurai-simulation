@@ -82,8 +82,16 @@ def _copilot(plugin: str, root: Path, env: Mapping[str, str]) -> _Found:
     return names, [name for name in names if _inside(root, installed / name / plugin)]
 
 
+def _cursor(plugin: str, root: Path, env: Mapping[str, str]) -> _Found:
+    """Cursor CLI keeps no install record the plugin can read; the copy it imports from Claude Code is recorded in Claude
+    Code's. The running copy is that one when its root sits at a Claude Code install path, and then the record's marketplaces
+    are its own. A folder load or a copy Cursor CLI installed itself is nowhere in that record, so it has none."""
+    names, running = _claude(plugin, root, env)
+    return (names, running) if running else (set(), [])
+
+
 #: The reader of each harness, keyed by the names ``_client_handshake.HARNESSES`` lists.
-READERS: Dict[str, Callable[[str, Path, Mapping[str, str]], _Found]] = {"claude": _claude, "codex": _codex, "copilot": _copilot}
+READERS: Dict[str, Callable[[str, Path, Mapping[str, str]], _Found]] = {"claude": _claude, "codex": _codex, "copilot": _copilot, "cursor": _cursor}
 
 
 def installed_marketplaces(harness: str, plugin: str, root: Path, env: Mapping[str, str]) -> List[str]:

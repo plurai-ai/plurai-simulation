@@ -8,8 +8,8 @@
 # starts with the run and ends with it, and nothing asks the model for it.
 #
 # WHAT IT DOES. Runs the runner command after `--` in the background of this script, stdin and output untouched,
-# and exits with the runner's own exit code. Where the overview page is a local file (Copilot CLI and Codex CLI
-# have no Artifact tool: `publish_report.py local`) and a live /simulate plan has a stage running, a sidecar
+# and exits with the runner's own exit code. Where the overview page is a local file (Copilot CLI, Codex CLI and
+# Cursor CLI have no Artifact tool: `publish_report.py local`) and a live /simulate plan has a stage running, a sidecar
 # refills the page with `publish_report.py fill --step progress --run-dir`, counting finished conversations: within
 # RUN_FILL_SECONDS (default 3) of a new file under the run dir, and at least every RUN_STAGE_SECONDS (default 90)
 # as a heartbeat. The page open from the file polls its `report.data.js` every 2 s, so it stays live with no reload;

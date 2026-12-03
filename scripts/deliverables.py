@@ -22,7 +22,8 @@ run does not have.
 
 A row may also give ADVICE on a present file (`Row.warnings`): each is printed on a `WARN <path> — <writer step>: …` line
 that never changes the exit code. `fixes.md` has one: an agent fix whose `In short:` line (the fix in one plain
-sentence, shown on the page under the issue's name) is missing or runs past 20 words. `suite` and `run` add one more: the
+sentence, shown on the page under the issue's name) is missing or runs past 20 words; and the copy advice of
+`customer_text_guard.copy_warnings` (an issue title off the title rule, a filed finding with no impact line). `suite` and `run` add one more: the
 scored final run's audited violations with no `finding_attribution.json`, or one that leaves some without an edge
 (`scored_findings.attribution_gaps`).
 
@@ -493,6 +494,12 @@ def _fixes_plan_warnings(disk: Disk, rel: str) -> list[str]:
             out.append(f'fix {number} has no "{SUMMARY_LABEL}:" line: say in one plain sentence how the fix makes the issue stop')
         elif words > SUMMARY_MAX_WORDS:
             out.append(f'fix {number}\'s "{SUMMARY_LABEL}:" line runs {words} words: keep it to one plain sentence of about 15')
+    try:  # the copy rules of an issue's title and of its finding's impact line (`gap_copy`), where the plan is checked
+        import customer_text_guard  # noqa: PLC0415 - sibling, stdlib only
+
+        out.extend(customer_text_guard.copy_warnings(disk.wd, unfiled=False))
+    except Exception as exc:  # noqa: BLE001 - advice that cannot be read gives none, and says so
+        print(f'deliverables: the fix plan\'s copy advice could not be read ({type(exc).__name__}: {exc})', file=sys.stderr)
     return out
 
 

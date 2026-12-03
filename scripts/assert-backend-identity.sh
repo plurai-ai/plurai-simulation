@@ -110,7 +110,7 @@ PLURAI_IDENTITY_KEY=instance_id
 #
 # KEYED ON THE BINDING'S LIFETIME — the Claude Code PROCESS ($CLAUDE_PID) that expanded
 # plugin.json, falling back to $CLAUDE_CODE_SESSION_ID where no pid is exported, and never armed
-# or read with neither. Copilot and Codex export no pid: their session id is the key. Not the conversation id alone: `claude -c` / `--resume` keep it while the
+# or read with neither. Copilot, Codex and Cursor CLI export no pid: their session id is the key. Not the conversation id alone: `claude -c` / `--resume` keep it while the
 # relaunch re-binds MCP, so a session-keyed record refused the new, correct backend. A record from
 # any other process reads as ABSENT. In-process sub-agents share the pid, and so the record.
 # HOST-GRAIN, like HOST mode and for the same reason the resolver does no network: this read
@@ -135,8 +135,8 @@ else
 fi
 
 # The key the arm-time record is written and read under. Empty ⇒ no binding to key on ⇒ unarmed.
-# The innermost harness decides (Copilot's variable, then Codex's, as resolve-workdir.sh orders them):
-# those two export a session id and no process id.
+# The innermost harness decides (Copilot's variable, then Codex's, then Cursor CLI's, as resolve-workdir.sh orders
+# them): those export a session id and no process id.
 _abi_binding() {
   if [ -n "${COPILOT_AGENT_SESSION_ID:-}" ]; then
     printf 'session:%s' "$COPILOT_AGENT_SESSION_ID"
@@ -144,6 +144,8 @@ _abi_binding() {
     printf 'session:%s' "$CODEX_SESSION_ID"
   elif [ -n "${CODEX_THREAD_ID:-}" ]; then
     printf 'session:%s' "$CODEX_THREAD_ID"
+  elif [ -n "${CURSOR_CONVERSATION_ID:-}" ]; then
+    printf 'session:%s' "$CURSOR_CONVERSATION_ID"
   elif [ -n "${CLAUDE_PID:-}" ]; then
     printf 'pid:%s' "$CLAUDE_PID"
   elif [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then

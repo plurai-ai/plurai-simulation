@@ -279,6 +279,7 @@ from host_effects import (  # noqa: E402 - the plugin's one host-effects table
 from corpus_coordinate import corpus_coordinate  # noqa: E402 - the ONE reader of the corpus markers
 import gate_ledger  # noqa: E402 - the plugin's one finding contract and ledger
 import agent_inventory  # noqa: E402 - the ONE reader of the agent's own inputs (C2) and production tools (C3)
+import plugin_owned  # noqa: E402 - the ONE reading of which part of a file in the agent's repository is the plugin's
 import deliverables  # noqa: E402 - the ONE table of the files the report page reads, per stage
 from probe_mock import _bearer_for, url_guard  # noqa: E402 - the ONE rule for where the bearer goes
 from fetch_env_file import gap_reason  # noqa: E402 - the ONE reading of a witness fetch that failed
@@ -2293,7 +2294,9 @@ _BUILTIN_INPUTS: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
 #: Trees and files inside an agent module that the TOOLING writes, never the agent's behaviour: caches,
 #: the plugin's own state (`.plurai` moves on every hook), the session's local permission
 #: grants (`.claude/settings.local.json`) and the managed `.gitignore` block. Hashed, each would turn every
-#: smoke stale minutes after it passed — the false "not verified" this table exists to end, reworded.
+#: smoke stale minutes after it passed — the false "not verified" this table exists to end, reworded. The Cursor CLI hook file is
+#: the customer's own with the plugin's entries added: `_digest_of_file` hashes what is left of it when the customer has entries
+#: of their own, and nothing when the plugin's entries are all there is.
 _DIGEST_SKIP_DIRS = frozenset({'.plurai', '.mypy_cache', '.pytest_cache', '.ruff_cache', '.tox', '.nox'})
 _DIGEST_SKIP_FILES = frozenset({'.DS_Store', '.gitignore'})
 
@@ -2301,6 +2304,18 @@ _DIGEST_SKIP_FILES = frozenset({'.DS_Store', '.gitignore'})
 def _unreadable() -> str:
     """A digest that equals nothing, ever: a file that cannot be read cannot be shown unchanged."""
     return 'unreadable:' + os.urandom(8).hex()
+
+
+def _digest_of_file(path: Path, rel: str) -> str | None:
+    """The digest of one file of the tree, or None when the file is the plugin's alone (a Cursor CLI hook file that holds
+    only the plugin's no-op entries). A hook file that holds the customer's entries is hashed without the plugin's."""
+    if plugin_owned.is_hook_file(rel):
+        try:
+            kept = plugin_owned.customer_part(path.read_text(encoding='utf-8'))
+        except (OSError, UnicodeDecodeError):
+            return sha256_path(path)
+        return None if kept is None else sha256_bytes(kept.encode('utf-8'))
+    return sha256_path(path)
 
 
 def _tree_digest(root: Path, *, exclude: Path | None = None) -> str | None:
@@ -2326,10 +2341,13 @@ def _tree_digest(root: Path, *, exclude: Path | None = None) -> str | None:
             if name in _DIGEST_SKIP_FILES or name.endswith('.pyc') or (base.name == '.claude' and name == 'settings.local.json'):
                 continue
             path = base / name
+            rel = path.relative_to(root).as_posix()
             try:
-                files[path.relative_to(root).as_posix()] = sha256_path(path)
+                digest = _digest_of_file(path, rel)
             except OSError:
-                files[path.relative_to(root).as_posix()] = _unreadable()
+                digest = _unreadable()
+            if digest is not None or not plugin_owned.is_hook_file(rel):
+                files[rel] = digest
     return sha256_bytes(json.dumps(files, sort_keys=True, separators=(',', ':')).encode('utf-8'))
 
 
@@ -4832,16 +4850,36 @@ RESET_PHASE = 'reset'
 #: The suite's hand-off: the phase it records last, right before `lane_pin.py anchor` writes `suite_anchor.json`.
 HANDOFF_PHASE = 'report'
 #: Records after a hand-off that still belong to the build handed off: `/simulation-run`'s top-up re-plants the
-#: shipped set (`final_scenarios`). Any other record after a hand-off is a later build.
+#: shipped set (`final_scenarios`). Any other record after a hand-off is a later build, except the mint's
+#: (`continues_handoff`).
 SAME_BUILD_AFTER_HANDOFF = frozenset({'final_scenarios'})
+#: The phase `/simulation-run`'s mint records under, with `MINT_MARK` set: its session edited the eval set, and the
+#: revision it left (when it left one) is what the run's verdicts are rescored at.
+MINT_REVISION_PHASE = 'final_evals'
+#: The field only the run's mint writes (`phase record --by-run-mint`). A build's own `final_evals landed` has the same
+#: shape, revision included (the bounded eval round), so the mark alone says the record is the run's and not a build's.
+MINT_MARK = 'by_run_mint'
+
+
+def continues_handoff(record: dict[str, Any]) -> bool:
+    """Whether a record after a hand-off still belongs to the build handed off, not to a later one.
+
+    The run's top-up (`SAME_BUILD_AFTER_HANDOFF`) does, and so does the run's mint: `final_evals landed` with
+    `MINT_MARK`. A `final_evals landed` without the mark is a build's own landing (a resumed build's bounded eval round,
+    with or without a revision), so a build that ends there has not handed off."""
+    phase = record.get('phase')
+    if phase in SAME_BUILD_AFTER_HANDOFF:
+        return True
+    return phase == MINT_REVISION_PHASE and record.get('status') == 'landed' and record.get(MINT_MARK) is True
 
 
 def handed_off(phases: list[Any]) -> bool:
-    """THE finished rule: the record's current build handed off — its last `report landed` is followed only by the
-    run's top-up. `reset_suite`, `phase resume`, `open_epoch` and `/simulate`'s start question all read this one."""
+    """THE finished rule: the record's current build handed off — its last `report landed` is followed only by what
+    `continues_handoff` admits (the run's top-up and its mint). `reset_suite`, `phase resume`, `open_epoch` and
+    `/simulate`'s start question all read this one."""
     records = [p for p in phases if isinstance(p, dict)]
     marks = [i for i, p in enumerate(records) if (p.get('phase'), p.get('status')) == (HANDOFF_PHASE, 'landed')]
-    return bool(marks) and all(p.get('phase') in SAME_BUILD_AFTER_HANDOFF for p in records[marks[-1] + 1:])
+    return bool(marks) and all(continues_handoff(p) for p in records[marks[-1] + 1:])
 
 
 #: The suite phases that hand the report its files: `landed` on either one is refused while `deliverables.missing`
@@ -5121,6 +5159,10 @@ def _phase_record(args: argparse.Namespace, workdir: Path) -> int:
             print(f'ERROR: --set expects <kind>=<id> with kind in {", ".join(sorted(SUITE_IDS))}; got {pair!r}.', file=sys.stderr)
             return 2
         ids[kind] = value
+    if args.by_run_mint and (args.phase, args.status) != (MINT_REVISION_PHASE, 'landed'):
+        print(f'ERROR: --by-run-mint marks `/simulation-run`\'s mint, which records `{MINT_REVISION_PHASE} landed`; '
+              f'got `{args.phase} {args.status}`. Nothing is written.', file=sys.stderr)
+        return 2
     unbuilt = _unrecorded_landing(workdir, args.phase, ids.get(args.phase)) if args.status == 'landed' else None
     if unbuilt is not None:
         print(f'ERROR: --set {args.phase}={ids[args.phase]} {unbuilt}. Nothing is written: only an id its builder recorded on '
@@ -5161,6 +5203,8 @@ def _phase_record(args: argparse.Namespace, workdir: Path) -> int:
     if args.round is not None:
         record['round'] = args.round
         doc['rounds'][args.phase] = args.round
+    if args.by_run_mint:
+        record[MINT_MARK] = True
     if args.eval_revision:
         record['eval_revision'] = args.eval_revision
         doc['ids']['eval_revision'] = args.eval_revision
@@ -5347,9 +5391,9 @@ def _phase_resume(workdir: Path) -> int:
     landed = [p for p in phases if p.get('status') == 'landed']
     print(f'last_record: {last.get("phase")} {last.get("status")} at {last.get("at")}')
     print(f'last_landed: {landed[-1].get("phase") if landed else "none"}')
-    # A build that handed off is over even when the run's top-up recorded after it: the next suite run is new.
+    # A build that handed off is over even when the run's top-up or mint recorded after it: the next suite run is new.
     finished = [f'resume_phase: none — {HANDOFF_PHASE} landed, which is the last phase of the suite'
-                + ('' if last.get('phase') == HANDOFF_PHASE else f' (then the run\'s top-up: {last.get("phase")} {last.get("status")})')]
+                + ('' if last.get('phase') == HANDOFF_PHASE else f' (then the run\'s top-up or mint: {last.get("phase")} {last.get("status")})')]
     # …unless it handed off without files the report reads: `handed_off` stays the record's rule, so every
     # other reader still takes the build as finished; only this resume names the gap and the steps that repair it.
     gaps = deliverables.missing(workdir, 'suite') if handed_off(phases) else []
@@ -5592,6 +5636,8 @@ def main(argv: list[str] | None = None) -> int:
     p_record.add_argument('--status', required=True, choices=PHASE_STATUSES)
     p_record.add_argument('--round', type=int, help='the round counter for this phase (critic pass, edit round)')
     p_record.add_argument('--set', action='append', metavar='KIND=ID', help=f'an id this phase produced; KIND in {", ".join(sorted(SUITE_IDS))}')
+    p_record.add_argument('--by-run-mint', dest='by_run_mint', action='store_true',
+                          help='this record is `/simulation-run`\'s mint (`final_evals landed` only): it belongs to the build handed off')
     p_record.add_argument('--eval-revision', dest='eval_revision', help='the eval revision this phase left behind')
     p_record.add_argument('--note', help='one line, loop-internal')
     p_record.add_argument('--answer', choices=GATE_ANSWERS, help='the operator\'s answer to a gate this phase asked')

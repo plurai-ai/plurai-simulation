@@ -2,7 +2,8 @@
 """Record one agent finding's TYPED fields beside `agent_findings.md`, so no reader parses them from prose.
 
     record_finding.py <agent_findings.md> --id agent.<name> --status <status> --found-during <stage> --title "<title>"
-                      [--severity <s>] [--subject complication:<name>|policy:<name>]... [--root-cause <id>]
+                      [--severity <s> [--severity-why "<one line>"]] [--impact "<one sentence>"]
+                      [--subject complication:<name>|policy:<name>]... [--primary-eval <check>] [--root-cause <id>]
                       [--coverage policy:<name>|gap] [--doubt <surface>:<reason>]
                       [--run <run folder> [--scenario <id>]... [--evidence <item>:<turn>:<quote>]...] [--cause test_setup]
     record_finding.py <agent_findings.md> --id agent.<name> --fold-into agent.<other>   # one defect: shown as the other
@@ -17,8 +18,8 @@ Recording an id again updates its row, so a status change is the same call. `pru
 decides a section by its row when one exists, and falls back to reading the section only for a
 finding no row covers. The overview page reads the rows too, and prefers them over the prose.
 
-Row: `{id, status, found_during, title, severity?, subjects?, root_cause?, coverage?, doubt?: {surface, reason},
-source?: {run, scenarios?, recorded_at}, evidence?, run_stale?, cause?}`.
+Row: `{id, status, found_during, title, severity?, severity_why?, impact?, subjects?, primary_eval?, root_cause?,
+coverage?, doubt?: {surface, reason}, source?: {run, scenarios?, recorded_at}, evidence?, run_stale?, cause?}`.
 Nothing is defaulted: a value the writer did not give is absent, never guessed. `--scenario` (repeatable,
 needs `--run`) names the scenarios of that run the finding was read off, so `artifact_deps.py` dates the
 finding by those scenarios' verdicts alone; `recorded_at` is when the row was written, so a later rescore
@@ -42,6 +43,16 @@ complication, the user move) or `policy:<name>` (the eval that grades it). A cal
 row's `subjects`; one that does not keeps them. A `potential` finding's subjects are what
 `record_target_rulings.py` will not rule out without an internal overrule, and a confirmed one's `policy:`
 subject is what `red_cells.py attribution` reads to file that policy's reds as the agent's.
+
+THE COPY A CUSTOMER READS. `--severity` is the finding's ONE severity, judged by `severity_rubric.SEVERITY_RUBRIC` (printed
+below `--help`), and `--severity-why` its one line of why: a row that carries a why is shown at that severity on every
+surface, whatever single replies were rated (`scored_findings.derived_severity`). `--impact` is the consequence for the end
+user or the business, and `--title` the failure in general terms (`gap_copy.TITLE_RULE`, `gap_copy.IMPACT_RULE`).
+`--primary-eval <check>` names the one check that best describes the finding: the report lists it first among the
+finding's failed checks. It must be one of the finding's `policy:` subjects (this call's, or the row's). A title, an impact
+or a why off its rule, and a primary check that is no subject, are each one WARNING: the text is recorded as given, the
+check is not. An impact or a why that reads as our own machinery (`customer_text_guard`) is a WARNING and is not
+recorded. A `--severity` that moves the row's severity with no new why drops the earlier one, with a WARNING. A call that passes one of these replaces it; one that does not keeps it.
 
 `--root-cause <id>` (`[a-z][a-z0-9_]*`) names the ONE agent defect behind the finding: findings one agent change would
 fix together share it, and the customer reads them as one (`scored_findings.py`). A typed key the writer states, never a
@@ -534,6 +545,8 @@ def _record(args: argparse.Namespace) -> int:
             row['severity'] = args.severity
         if subjects:
             row['subjects'] = sorted(set(subjects))
+        for line in _copy_fields(args, row, rows.get(args.id, {})):
+            print(f'WARNING: record_finding: {args.id} {line}', file=sys.stderr)
         if args.root_cause is not None:
             row['root_cause'] = args.root_cause.strip()
         if coverage is not None:
@@ -567,6 +580,48 @@ def _record(args: argparse.Namespace) -> int:
         print(f'record_finding: {warn}', file=sys.stderr)
     print(f'record_finding: {args.id} = {status} ({args.found_during}){where}')
     return 0
+
+
+def _copy_fields(args: argparse.Namespace, row: dict, before: dict) -> list[str]:
+    """Put the call's customer copy on ``row`` — ``severity_why``, ``impact``, ``primary_eval`` — and return what is off
+    its rule, one phrase each (the module docstring's THE COPY A CUSTOMER READS); ``before`` is the row as it stood. Text
+    the customer-text guard flags is left out (the page would refuse the row); nothing here refuses the row."""
+    import gap_copy  # noqa: PLC0415 - sibling, stdlib only: THE title and impact rules
+    import scored_findings  # noqa: PLC0415 - it imports this module at load: THE guard reading of a row's text
+    import severity_rubric  # noqa: PLC0415 - sibling, stdlib only
+
+    def guarded(label: str, text: str) -> str:
+        if text and (hits := scored_findings.customer_text_guard_hits(text)):
+            out.append(f'{label} {text!r} reads as our own machinery ({", ".join(hits)}): not recorded')
+            return ''
+        return text
+
+    tools = gap_copy.tool_names(args.findings.parent.parent)
+    out = [f'title {problem} ({gap_copy.TITLE_RULE})' for problem in gap_copy.title_warnings(row['title'], tools)]
+    why = ' '.join((args.severity_why or '').split())
+    if why and not row.get('severity'):
+        out.append('--severity-why is given with no severity to explain: not recorded')
+    elif why := guarded('severity why', why):
+        row['severity_why'] = why
+        if gap_copy.words(why) > severity_rubric.WHY_MAX_WORDS:
+            out.append(f'severity why runs {gap_copy.words(why)} words, past {severity_rubric.WHY_MAX_WORDS}')
+    elif args.severity and before.get('severity_why') and before.get('severity') != args.severity:
+        row.pop('severity_why', None)  # the reason was for the severity it had
+        out.append(f'severity moved from {before.get("severity")} to {args.severity} with no --severity-why: its earlier reason is dropped '
+                   '(the rubric: severity_rubric.py print)')
+    if impact := guarded('impact', ' '.join((args.impact or '').split())):
+        row['impact'] = impact
+        out.extend(f'impact {problem} ({gap_copy.IMPACT_RULE})' for problem in gap_copy.impact_warnings(impact))
+    if args.primary_eval is not None:
+        primary = args.primary_eval.strip().removeprefix('policy:')
+        if f'policy:{primary}' in subjects_of(row):
+            row['primary_eval'] = primary
+        else:
+            out.append(f'--primary-eval {args.primary_eval!r} is not one of its policy subjects '
+                       f'({", ".join(s for s in subjects_of(row) if s.startswith("policy:")) or "it has none"}): not recorded')
+    elif args.subject and row.get('primary_eval') and f'policy:{row["primary_eval"]}' not in subjects_of(row):
+        out.append(f'its primary check `{row.pop("primary_eval")}` is not one of the subjects this call names: dropped')
+    return out
 
 
 def fold_into(findings: Path, fid: str, into: str) -> str:
@@ -643,7 +698,10 @@ def _sweep(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    import severity_rubric  # noqa: PLC0415 - sibling, stdlib only: THE rubric --severity is judged by
+
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog=f'--severity, by this rubric:\n{severity_rubric.SEVERITY_RUBRIC}')
     parser.add_argument('findings', type=Path, help='the agent_findings.md this row belongs to')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--backfill', action='store_true', help='write rows for the sections whose status reads unambiguously')
@@ -652,7 +710,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--status', choices=STATUSES)
     parser.add_argument('--found-during', choices=STAGES)
     parser.add_argument('--title', help='the section heading\'s title, without its number')
-    parser.add_argument('--severity', choices=SEVERITIES)
+    parser.add_argument('--severity', choices=SEVERITIES, help='the finding\'s one severity: the harm of one occurrence (the rubric below)')
+    parser.add_argument('--severity-why', help='one line, about 20 words: the goal or risk that puts it at that severity')
+    parser.add_argument('--impact', help='one sentence, about 20 words: the consequence for the end user or the business')
+    parser.add_argument('--primary-eval', help='the one check that best describes the finding; one of its policy subjects')
     parser.add_argument('--subject', action='append', help='complication:<name> or policy:<name> the finding is about (repeatable)')
     parser.add_argument('--root-cause', help='the one agent defect behind the finding (snake_case id), shared by findings one fix closes')
     parser.add_argument('--run', help='the run folder the finding was seen in (`runs/<folder>`)')
@@ -667,7 +728,7 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as exc:
         return 2 if exc.code else 0
     rest = (args.status, args.found_during, args.title, args.severity, args.subject, args.root_cause, args.run, args.scenario, args.evidence, args.cause,
-            args.coverage, args.doubt)
+            args.coverage, args.doubt, args.severity_why, args.impact, args.primary_eval)
     if args.backfill or args.check:
         if args.id is not None or args.fold_into is not None or any(v is not None for v in rest):
             print('record_finding: --backfill / --check take the findings file only', file=sys.stderr)

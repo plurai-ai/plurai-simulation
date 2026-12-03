@@ -767,7 +767,7 @@ def _handed_off(workdir: Path) -> bool:
     a session that died between `report landed` and the anchor write handed off all the same. A record with no
     hand-off phase (written before the suite recorded one) leaves the anchor as the only evidence — and only while
     the record holds no reset: a reset means a build began after whichever build the anchor belongs to, the rule
-    `handed_off` applies to any record after a `report landed`. An anchor that records `handed_off: false` was written
+    `handed_off` applies to any record after a `report landed` but the run's top-up and mint. An anchor that records `handed_off: false` was written
     over a build that had not handed off (`lane_pin.py anchor`), so it is no evidence; a legacy anchor has no such key."""
     bm = _bench_manifest()
     phases = [p for p in _phases(workdir) if isinstance(p, dict)]
@@ -1465,6 +1465,8 @@ def defaults(workdir: Path, since: float | None) -> list[str]:
 #: The closing message's lead, and the line before its defaults (`closing`).
 CLOSING_LEAD = 'The simulation is finished.'
 CLOSING_DEFAULTS_LEAD = 'Decided for you, without asking:'
+#: The line a declared headless run with no turn-end hook carries (`_closing_headless`).
+CLOSING_HEADLESS = 'This was a headless run, so no check ran on this message before it was sent.'
 #: The line before the harness repairs this run applied (`_closing_harness_fixes`).
 CLOSING_HARNESS_LEAD = 'Fixed in your simulation harness, without asking:'
 
@@ -1525,6 +1527,25 @@ def _closing_page(workdir: Path, since: float | None) -> list[str]:
     return publish_report.closing_link(workdir, since)
 
 
+def _closing_headless(flowdir: Path | None) -> list[str]:
+    """`CLOSING_HEADLESS` when Step 0 would have printed its `headless run` line for this session, which is only a declared
+    headless run on Cursor CLI with no prompt hook (`_readiness.headless_run_without_stop_hook`, the one decision); nothing
+    otherwise, when there is no flow directory to ask about, and when the session cannot be read. Stdlib only: this runs
+    under a bare `python3`."""
+    if flowdir is None:
+        return []
+    try:
+        if str(FLOW_ARM.parent) not in sys.path:
+            sys.path.insert(0, str(FLOW_ARM.parent))
+        import _readiness  # noqa: PLC0415 - hooks/ module, stdlib only
+        import _workdir  # noqa: PLC0415 - which harness owns the shell
+
+        headless = _readiness.headless_run_without_stop_hook(_workdir.harness(), flowdir, os.environ)
+    except Exception:  # noqa: BLE001 - a session that cannot be read is no headless run
+        return []
+    return [CLOSING_HEADLESS] if headless else []
+
+
 def _closing_defaults(workdir: Path, since: float | None) -> list[str]:
     said = defaults(workdir, since)
     return [CLOSING_DEFAULTS_LEAD, *(f'- {sentence}' for sentence in said)] if said else []
@@ -1563,10 +1584,11 @@ def _respelled(text: str) -> str:
         return text
 
 
-def closing(workdir: Path, since: float | None) -> str:
-    """The whole closing message of a `/simulate` run: the outcome (`run_summary`), the fix plan's issues and link, the
-    overview page, the harness repairs it applied, the defaults the run took, then the next command. A piece whose source
-    is absent or unreadable is left out; the lead always stands, so a closing never fails."""
+def closing(workdir: Path, since: float | None, flowdir: Path | None = None) -> str:
+    """The whole closing message of a `/simulate` run: the outcome (`run_summary`), the headless-run line where the session
+    has no turn-end hook (`_closing_headless`), the fix plan's issues and link, the overview page, the harness repairs it
+    applied, the defaults the run took, then the next command. A piece whose source is absent or unreadable is left out; the
+    lead always stands, so a closing never fails."""
     blocks = []
     try:
         outcome = run_summary(workdir)
@@ -1575,6 +1597,7 @@ def closing(workdir: Path, since: float | None) -> str:
     blocks.append(f'{CLOSING_LEAD} {outcome}'.strip())
     if _org_copy_refused(workdir):
         blocks.append(ORG_REFUSED_CLOSING)
+    blocks.extend(_closing_headless(flowdir))
     for piece in (_closing_issues, _closing_page, _closing_harness_fixes, _closing_defaults, _closing_next):
         try:
             lines = piece(workdir, since)
@@ -1681,7 +1704,7 @@ def main(argv: list[str] | None = None) -> int:
             for sentence in defaults(workdir, _since(args.since, flowdir, None)):
                 print(sentence)
         elif args.cmd == 'closing':
-            print(closing(workdir, _since(args.since, flowdir, None)))
+            print(closing(workdir, _since(args.since, flowdir, None), flowdir))
     except Refusal as refusal:
         print(str(refusal))
         return 3

@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "command": "python3 \"${CURSOR_PLUGIN_ROOT}/hooks/run.py\" --harness cursor --bundle regen_gate,command_run_id,halt_gate",
+        "matcher": "^MCP:(generate_env_start|generate_evals_start|generate_scenarios_start|ground_workspace_start|optimize_eval_start|prewarm_dimension_graph_start|release_verdict_recompute|solvability_check_start|suite_diagnostics_start|upload_doc_examples_start|upload_run_artifacts_start|upload_scenario_bundle_start)$",
+        "timeout": 10
+      },
+      {
+        "command": "cd \"$CURSOR_PROJECT_DIR\" && sh \"${CURSOR_PLUGIN_ROOT}/hooks/gate.sh\" token -- python3 \"${CURSOR_PLUGIN_ROOT}/hooks/run.py\" --harness cursor plugin_root",
+        "matcher": "^Shell$",
+        "timeout": 10
+      },
+      {
+        "command": "cd \"$CURSOR_PROJECT_DIR\" && sh \"${CURSOR_PLUGIN_ROOT}/hooks/gate.sh\" token -- python3 \"${CURSOR_PLUGIN_ROOT}/hooks/run.py\" --harness cursor plugin_root",
+        "matcher": "^Read$",
+        "timeout": 10
+      },
+      {
+        "command": "python3 \"${CURSOR_PLUGIN_ROOT}/hooks/run.py\" --harness cursor placeholder_guard",
+        "matcher": "^MCP:(edit_session_start|interact_edit_session|interact_with_scenario_request)$",
+        "timeout": 10
+      },
+      {
+        "command": "python3 \"${CURSOR_PLUGIN_ROOT}/hooks/run.py\" --harness cursor mcp_timeout_guard",
+        "matcher": "^MCP:(diagnose_mock|edit_scenario_gt|end_edit_session|end_scenarios_session|end_session|interact_edit_session|interact_with_scenario_request|score_run)$",
+        "timeout": 10
+      },
+      {
+        "command": "sh \"${CURSOR_PLUGIN_ROOT}/hooks/gate.sh\" permissions -- python3 \"${CURSOR_PLUGIN_ROOT}/hooks/run.py\" --harness cursor cursor_permission_guard",
+        "matcher": "^Write$|^StrReplace$|^Edit$|^MultiEdit$|^Delete$",
+        "timeout": 10,
+        "failClosed": true
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "python3 \"${CURSOR_PLUGIN_ROOT}/hooks/run.py\" --harness cursor regen_spent",
+        "matcher": "^MCP:generate_scenarios_start$",
+        "timeout": 10
+      },
+      {
+        "command": "python3 \"${CURSOR_PLUGIN_ROOT}/hooks/run.py\" --harness cursor mcp_timeout_guard",
+        "matcher": "^MCP:(diagnose_mock|edit_scenario_gt|end_edit_session|end_scenarios_session|end_session|interact_edit_session|interact_with_scenario_request|score_run)$",
+        "timeout": 10
+      },
+      {
+        "command": "cd \"$CURSOR_PROJECT_DIR\" && sh \"${CURSOR_PLUGIN_ROOT}/hooks/gate.sh\" -- python3 \"${CURSOR_PLUGIN_ROOT}/hooks/run.py\" --harness cursor failure_notice",
+        "matcher": "^MCP:(attach_run_report|backend_identity|deploy_env|diagnose_mock|edit_scenario_gt|edit_session_start|edit_session_turn_status|end_edit_session|end_scenarios_session|end_session|eval_coverage_audit|fetch_artifact|generate_env_start|generate_evals_start|generate_scenarios_start|get_artifact_meta|get_scenario|get_trace_brief_meta|get_trace_failures|get_upload_meta|ground_workspace_start|interact_edit_session|interact_with_scenario_request|job_status|list_artifacts|list_uploads|optimize_eval_adopt|optimize_eval_revert|optimize_eval_start|prewarm_dimension_graph_start|refine_scenarios_start|release_verdict_recompute|relink_eval_scenario_set|revert_edited_policies|score_run|score_sampled_replies|solvability_check_start|stash_input_doc|suite_diagnostics_start|upload_doc_examples_start|upload_eval_labels|upload_red_cell_audit|upload_run_artifacts_start|upload_scenario_bundle_start)$|^Shell$",
+        "timeout": 10
+      }
+    ],
+    "sessionStart": [
+      {
+        "command": "python3 \"${CURSOR_PLUGIN_ROOT}/hooks/run.py\" --harness cursor --bundle session_glossary,session_pin,cursor_hook_file",
+        "timeout": 10
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "python3 \"${CURSOR_PLUGIN_ROOT}/hooks/run.py\" --harness cursor --bundle flow_arm,ask_answered",
+        "timeout": 10
+      }
+    ],
+    "sessionEnd": [
+      {
+        "command": "python3 \"${CURSOR_PLUGIN_ROOT}/hooks/run.py\" --harness cursor --bundle flow_cleanup,session_pin",
+        "timeout": 10
+      }
+    ],
+    "stop": [
+      {
+        "command": "cd \"$CURSOR_PROJECT_DIR\" && sh \"${CURSOR_PLUGIN_ROOT}/hooks/gate.sh\" -- python3 \"${CURSOR_PLUGIN_ROOT}/hooks/run.py\" --harness cursor report_guard",
+        "timeout": 10,
+        "loop_limit": null
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "cd \"$CURSOR_PROJECT_DIR\" && sh \"${CURSOR_PLUGIN_ROOT}/hooks/gate.sh\" -- python3 \"${CURSOR_PLUGIN_ROOT}/hooks/run.py\" --harness cursor failure_notice",
+        "matcher": "^MCP:(attach_run_report|backend_identity|deploy_env|diagnose_mock|edit_scenario_gt|edit_session_start|edit_session_turn_status|end_edit_session|end_scenarios_session|end_session|eval_coverage_audit|fetch_artifact|generate_env_start|generate_evals_start|generate_scenarios_start|get_artifact_meta|get_scenario|get_trace_brief_meta|get_trace_failures|get_upload_meta|ground_workspace_start|interact_edit_session|interact_with_scenario_request|job_status|list_artifacts|list_uploads|optimize_eval_adopt|optimize_eval_revert|optimize_eval_start|prewarm_dimension_graph_start|refine_scenarios_start|release_verdict_recompute|relink_eval_scenario_set|revert_edited_policies|score_run|score_sampled_replies|solvability_check_start|stash_input_doc|suite_diagnostics_start|upload_doc_examples_start|upload_eval_labels|upload_red_cell_audit|upload_run_artifacts_start|upload_scenario_bundle_start)$|^Shell$",
+        "timeout": 10
+      }
+    ]
+  }
+}

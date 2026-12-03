@@ -360,6 +360,7 @@ Step 0 has three steps, run in this order. A line that lets the flow go on ends 
 - A `NOT READY` line names something only the user can change (the plugin's hooks not running, the flow window not armed, no shell network, MCP and the shell on different backends), with its fix. Close the window with `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" close fixes`, tell the user in plain words what the line says to fix, and stop; the flow must not start. The command's exit status is 0 whatever it prints, so a `NOT READY` line stops the flow all the same.
 - A `SETUP` line names something the `harness-setup` skill fixes in this session (no Plurai login, or Plurai not connected). Close the window the same way, then run the `harness-setup` skill `from /simulation-fixes` (where the harness takes no arguments: "you run it for /simulation-fixes"). Add nothing of your own, and show the user nothing from the `SETUP` line. The window stays closed during setup, so the ask and report guards do not block its install question or the turn that waits for the login. When the skill reports Plurai set up, run the `arm` line and the `ready` line above again and go on from here; when it stops, stop. If the same `SETUP` line comes back after the skill reported Plurai set up, do not run the skill again: tell the user `Setup could not finish. Run /plurai-diagnose and share its output with Plurai support.` and stop.
 - A `ready, limited` line means the plugin's hooks are off in this session, and the flow runs without them. When a `WARN (hooks)` line follows it, show the user its text once, verbatim, and go on to step 2. Follow `${CLAUDE_PLUGIN_ROOT}/docs/limited-mode.md` for the rest of the flow. Right after this flow's hand-off, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" handoff fixes` and do what it prints in the same turn, also where a step says to end the turn because the flow continues by itself.
+- Cursor CLI only: a `first session` or `headless run` line: do what it says once and go on. A `WARN (cursor build)` line: say it in one sentence and go on. A Step 0 shell command its allowlist rejects prints no line: edit no permission file, do not retry, stop, and name the setting in one line (`--force` headless; Run Everything or the allowlist interactive). A heartbeat call keeps its rule above.
 
 **2. Check the backend.** Step 1 ends on `ready` or `ready, limited` (a `NOT READY` or `SETUP` line ends it first). Before you look at your tool list, run `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/backend_check.py" --close fixes`. It needs no backend tool. A plugin the backend refuses has none. On a refusal (exit 7 or 8) the same call closes the window, so no close step follows it.
 
@@ -652,9 +653,10 @@ the set was regenerated has none. A finding whose `run:` line names the scored r
 
 ## Step 3 — write the plan + `$ART/fixes.md`
 
-**Two findings that show one act are one issue.** When two findings `page-copy` printed show the same act (the same
-kind of change to the same kind of record, the same refusal or offer, or the same kind of claim), fold the one ranked
-later into the other before writing the plan, then print `page-copy` again and plan from that:
+**One issue per problem, and merging is the default.** Findings `page-copy` printed that share a root behavior (the
+same kind of change to the same kind of record, the same refusal or offer, or the same kind of claim) are one issue,
+and each of them stays as evidence under it. Fold the one ranked later into the other before writing the plan, then
+print `page-copy` again and plan from that:
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
@@ -662,21 +664,45 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/record_finding.py" "$ART/agent_findings.m
 ```
 
 A different act stays its own issue even when the other issue's fix would also remove it: never fold, and never write an
-issue as "covered by issue N", on that ground. A potential and a confirmed finding are never one issue; the script
-refuses that fold (exit 2).
+issue as "covered by issue N", on that ground. Two issues name the same check first on their `Symptom:` lines only when
+their behaviors clearly differ. A potential and a confirmed finding are never one issue; the script refuses that fold
+(exit 2).
 
-Number the issues in the order `page-copy` prints their findings (tier, then severity, then how often the scored run
-showed it); an issue this diagnosis adds with no finding behind it goes among the confirmed ones by its severity. Write
+**Every agent issue has a filed finding.** The finding holds what the report says about the issue: its one severity
+with the reason, its impact line and the check that best describes it. An issue this diagnosis adds is recorded
+before it is planned: write its section in `$ART/agent_findings.md` in the shape of the sections already there, record
+it with the reply that shows it, then hand that same reply to the scored run's attribution as a `shows_it` read
+(`{"reads": [{"finding", "item", "answer": "shows_it", "turn_idx", "quote"}]}`):
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/gap_copy.py" rules
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/severity_rubric.py" print --workdir "$WORKDIR"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/record_finding.py" "$ART/agent_findings.md" --id agent.<name> --status confirmed --found-during fixes \
+  --title "<title>" --severity <high|medium|low> --severity-why "<the goal or risk it hits>" --impact "<the consequence>" \
+  --subject policy:<each check that failed on it> --primary-eval <the check that best describes it> \
+  --run <the picked run folder> --evidence "<item>:<turn_idx>:<verbatim quote>"
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/scored_findings.py" attribute --workdir "$WORKDIR" --answers <the reads file> --found-during fixes
+```
+
+The first two lines print the title and impact rules and the severity rubric: every issue title in the plan follows
+that title rule too. `attribute` exits 3 when the picked run is not a scored run: the record alone stands. Then print
+`page-copy` again. When its closing comment names replies rated graver than their finding's severity, settle each as the comment
+says before the plan is written.
+
+Number the issues in the order `page-copy` prints their findings (tier, then severity, then the kind of check that
+failed, then how often the scored run showed it): that is the order the report lists them in. Write
 `$ART/fixes.md` with one section per AGENT issue, in this shape; the test-setup and mock-env issues go, same
 shape, to `$ART/fixes_internal.md`, never published (`customer_text_guard.py` refuses a fixes.md that carries one):
 
 ```markdown
 # Fix plan — run <name>  (<G of M goals met · C of N scenarios failed a critical check · H of N scenarios failed a required check>)
 
-## 1. <short issue title>   ·   severity: high   ·   confidence: medium
+## 1. <issue title: the failure in general terms, by the title rule>   ·   severity: high   ·   confidence: medium
 - **In short:** <one plain sentence, about 15 words: what the fix makes the agent do, so the issue stops>
-- **Symptom:** <which scenario(s) + the failing eval / error, one line; a scenario named here is a scenario of the picked run's `run.json`; a seeded issue's line is written by `fix_verification.py header`>
-- **Finding:** <`agent.<id>` — only on an issue seeded from a confirmed finding in `agent_findings.md`>
+- **Symptom:** <which scenario(s) + the failing eval / error, the finding's primary check first, one line; a scenario named here is a scenario of the picked run's `run.json`; a seeded issue's line is written by `fix_verification.py header`>
+- **Finding:** <`agent.<id>` — the issue's finding in `agent_findings.md`>
 - **Evidence:** <quoted transcript turn / tool_events line / error — the proof; never an `audited reason:` line, which is the auditor's note; an issue seeded from a finding leads with that finding's first evidence line in `page-copy`>
 - **Root cause (likely):** <hypothesis> — home: **agent bug | test-setup | mock-env**
 - **Where:** `path/to/file.py:LINE` (the agent's own source / simulate.py / a policy)
@@ -714,7 +740,7 @@ below carry none: they have no fix yet.
 `deliverables.py check fixes` (the overview-page step below) refuses an agent fix with no replacement text and a
 Symptom line that names a scenario the run does not have. It prints a `WARN` line, and still passes, for an agent
 fix whose `In short:` line is missing or runs past about 20 words: rewrite that line before the
-page is filled.
+page is filled. It warns the same way about an issue title off the title rule and a finding with no impact line.
 
 The header counts come from `run.json` `totals`: `goals_achieved` / `goals_measurable`,
 `scenarios_with_critical_failures` / `critical_reported` (drop that segment when 0), and
@@ -922,7 +948,8 @@ removes the pick once it has decided, and prints JSON:
 
 ## Step 3d — apply the chosen fixes (conservatively, one at a time)
 
-For each fix the user selected — and ONLY those, **after Step 3c has recorded what it can**:
+Apply the chosen fixes in issue-number order: the plan is numbered in the report's fix order, so what the report lists
+first is fixed first. For each fix the user selected — and ONLY those, **after Step 3c has recorded what it can**:
 - **Agent bug** → edit the customer's own source (outside `plurai_sim/`): the minimal,
   reversible change named in the plan. Show the diff; keep it small; don't refactor.
 - **Test-setup** → edit `simulate.py` / the scenario, or for an eval change prefer
@@ -1175,7 +1202,8 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 It prints one JSON line. When `flow_continues` is true, leave out this hand-off's "Next" line and any offer to
 run another command, and end the turn on this hand-off: the flow continues by itself. In limited mode (Step 0 printed
 `ready, limited`) it continues through the `flow-window.sh handoff` line Step 0 names instead: run it right after
-this hand-off and do what it prints in the same turn. When `run_end` is true this is the run's one publish: when
+this hand-off and do what it prints in the same turn; a `first session` line that names `handoff` works the same way.
+When `run_end` is true this is the run's one publish: when
 `retry` is true, repair it once the way the next sentence repairs a hand-off (`fill_refused` or `garbled`: nothing to
 rewrite) and fill again; when `retry` is false, never fill again, whatever `skip` says. Otherwise, when `skip` is
 `internal_text`, rewrite each line `internal_text` names the same way, then fill again; when `skip` is `numbers`,

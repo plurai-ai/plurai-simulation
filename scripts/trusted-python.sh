@@ -42,6 +42,7 @@ _plurai_trusted_python() {
     sid="${COPILOT_AGENT_SESSION_ID:-}"
     [ -n "$sid" ] || sid="${CODEX_SESSION_ID:-}"
     [ -n "$sid" ] || sid="${CODEX_THREAD_ID:-}"
+    [ -n "$sid" ] || sid="${CURSOR_CONVERSATION_ID:-}"
     [ -n "$sid" ] || sid="${CLAUDE_CODE_SESSION_ID:-}"
     case "$sid" in
       "" | . | .. | *[!A-Za-z0-9._-]*) sid="" ;;

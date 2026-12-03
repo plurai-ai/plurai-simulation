@@ -75,6 +75,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
+import plugin_owned
 from _stdio import utf8_child_text
 
 SCHEMA_ID = 'plurai-agent-inventory/1'
@@ -174,11 +175,18 @@ def bench_overlay(root: Path, found_by: Optional[str], top: Path, workdir: Path)
         return done.stdout.splitlines() if done.returncode == 0 else []
 
     scope = os.path.relpath(top, root)
-    found = {line[3:].strip().strip('"').split(' -> ')[-1] for line in git('status', '--porcelain', '--untracked-files=all', '--', scope) if len(line) > 3}
+    changed = {line[3:].strip().strip('"').split(' -> ')[-1] for line in git('status', '--porcelain', '--untracked-files=all', '--', scope) if len(line) > 3}
+    committed: Set[str] = set()
     for commit in git('log', f'-{OVERLAY_COMMITS}', '--format=%H', '--', harness):
-        found |= set(git('show', '--name-only', '--format=', commit, '--', scope))
-    # A `.gitignore` is never agent source, and the scan writes its own managed block into one.
-    return sorted(f for f in found if f and not (f == harness or f.startswith(harness.rstrip('/') + '/')) and os.path.basename(f) != '.gitignore')
+        committed |= set(git('show', '--name-only', '--format=', commit, '--', scope))
+
+    def plugins(f: str, in_work_tree: bool) -> bool:
+        """A `.gitignore` is never agent source, and the scan writes its own managed block into one. A Cursor CLI hook file is the
+        plugin's when it holds only the plugin's entries, or (changed in the work tree) differs from HEAD only by them."""
+        return os.path.basename(f) == '.gitignore' or plugin_owned.is_plugins_edit(root, f, in_work_tree=in_work_tree)
+
+    found = {f for f in changed if not plugins(f, True)} | {f for f in committed if not plugins(f, False)}
+    return sorted(f for f in found if f and not (f == harness or f.startswith(harness.rstrip('/') + '/')))
 
 
 def source_files(root: Path) -> List[Path]:

@@ -48,7 +48,7 @@ EXIT_VERSION_REFUSED = 7
 MAX_ERROR_BODY = 64 * 1024
 
 #: Where the plugin's version is read from at run time: the first manifest of the harness that installed it.
-MANIFESTS = (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".github/plugin/plugin.json")
+MANIFESTS = (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".github/plugin/plugin.json", ".cursor-plugin/plugin.json")
 
 #: The plugin root: the directory above ``scripts/``.
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -357,8 +357,12 @@ def refusal_main(run: Callable[[], int]) -> int:
 
 # --------------------------------------------------------------------------- the running harness and its update command
 
-HARNESSES = ("claude", "copilot", "codex")
-CLAUDE, COPILOT, CODEX = HARNESSES
+HARNESSES = ("claude", "copilot", "codex", "cursor")
+CLAUDE, COPILOT, CODEX, CURSOR = HARNESSES
+
+#: The marketplace a native install of the plugin on Cursor CLI comes from: ``agent plugin marketplace add`` registers it
+#: under this name.
+CURSOR_MARKETPLACE = "plurai-plugins"
 
 
 def running_harness(env: Mapping[str, str] | None = None) -> str:
@@ -376,9 +380,15 @@ def update_command(harness: str, marketplaces: Sequence[str] = ()) -> str:
     Claude Code refreshes the marketplace clone first, joined on one line: the update alone reports a stale clone as
     current. Without a recorded name the refresh covers every marketplace (``marketplace update`` with no name does).
     With more than one marketplace providing the plugin the command names the one this install came from.
+
+    Cursor CLI runs two kinds of copy. One it imported from Claude Code's install is updated by Claude Code, and only that
+    copy has ``marketplaces``: its install record is Claude Code's, which names a copy by where its root is. Any other copy is
+    Cursor CLI's own, and its marketplace is re-indexed with Cursor CLI's command.
     """
     market = marketplaces[0] if marketplaces else ""
     several = len(marketplaces) > 1
+    if harness == CURSOR and not marketplaces:
+        return f"agent plugin marketplace update {CURSOR_MARKETPLACE}"
     if harness == COPILOT:
         return "copilot plugin update " + (f"{CLIENT_NAME}@{market}" if several else CLIENT_NAME)
     if harness == CODEX:

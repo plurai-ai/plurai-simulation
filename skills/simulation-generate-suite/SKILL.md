@@ -565,6 +565,7 @@ Four rules, and they cost nothing to follow:
   - A `NOT READY` line names something only the user can change (the plugin's hooks not running, the flow window not armed, no shell network, MCP and the shell on different backends), with its fix. Close the window with `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" close generate-suite`, tell the user in plain words what the line says to fix, and stop; the flow must not start. The command's exit status is 0 whatever it prints, so a `NOT READY` line stops the flow all the same.
   - A `SETUP` line names something the `harness-setup` skill fixes in this session (no Plurai login, or Plurai not connected). Close the window the same way, then run the `harness-setup` skill `from /simulation-generate-suite` (where the harness takes no arguments: "you run it for /simulation-generate-suite"). Add nothing of your own, and show the user nothing from the `SETUP` line. The window stays closed during setup, so the ask and report guards do not block its install question or the turn that waits for the login. When the skill reports Plurai set up, run the `arm` line and the `ready` line above again and go on from here; when it stops, stop. If the same `SETUP` line comes back after the skill reported Plurai set up, do not run the skill again: tell the user `Setup could not finish. Run /plurai-diagnose and share its output with Plurai support.` and stop.
   - A `ready, limited` line means the plugin's hooks are off in this session, and the flow runs without them. When a `WARN (hooks)` line follows it, show the user its text once, verbatim, and go on to step 2. Follow `${CLAUDE_PLUGIN_ROOT}/docs/limited-mode.md` for the rest of the flow. Right after this flow's hand-off, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" handoff generate-suite` and do what it prints in the same turn, also where a step says to end the turn because the flow continues by itself.
+  - Cursor CLI only: a `first session` or `headless run` line: do what it says once and go on. A `WARN (cursor build)` line: say it in one sentence and go on. A Step 0 shell command its allowlist rejects prints no line: edit no permission file, do not retry, stop, and name the setting in one line (`--force` headless; Run Everything or the allowlist interactive). A heartbeat call keeps its rule above.
 
   **2. Check the backend.** Step 1 ends on `ready` or `ready, limited` (a `NOT READY` or `SETUP` line ends it first). Before you look at your tool list, run `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/backend_check.py" --close generate-suite`. It needs no backend tool. A plugin the backend refuses has none. On a refusal (exit 7 or 8) the same call closes the window, so no close step follows it.
 
@@ -1956,6 +1957,20 @@ EVAL_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exi
 The last line rebuilds the draft suite with the new checks; its exit code never stops the step.
 
 **Progress fill** `suite-evals` ("Progress fills", above) once the eval set has landed.
+
+**Ground the severity rubric in this agent, once the eval set has landed.** Every finding's severity, in this flow and
+in every later command, is judged by one rubric:
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/severity_rubric.py" print
+```
+
+It prints the rubric and the shape of `$ART/severity_rubric.md`. Write that file: under each level, 1 to 3 behaviors of
+THIS agent that belong there, each taken from `simulation_prd.md`, the agent's own instructions or an `eval_intent.yaml`
+failure mode, and each ending with that source. Then run
+`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/severity_rubric.py" check --workdir "$WORKDIR"` and rewrite or drop each example
+it warns about; a warning never stops the step.
 
 **THE INTENT HAS A SCHEMA, AND YOU ARE ONE OF ITS AUTHORS.** `/extract-eval-intent` never runs
 inside this flow — its several sequential questions are illegal in a flow window — so the intent

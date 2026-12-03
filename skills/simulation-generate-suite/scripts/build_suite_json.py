@@ -46,7 +46,9 @@ a document it does not list was kept, never unknown (:func:`set_aside_documents`
 Ids: `scenarios[].id` is the scenario's run folder name (the set's scenario name); `evals[].id` is its
 `policies_config.yaml` key. Each eval row carries `kind` (`llm_judge` / `code` / `hybrid`, derived from the policy's
 `type`: :data:`EVAL_KINDS`) and the policy's `prompt_summary` on one line, unless the customer-text guard flags it; likewise
-its backend-written `rule` (at most :data:`RULE_MAX_CHARS`) and `group` (one of :data:`EVAL_GROUPS`). Writes no `audit_notes` and no `complexity_subtitle`.
+its backend-written `rule` (at most :data:`RULE_MAX_CHARS`) and `group` (one of :data:`EVAL_GROUPS`), and, when the backend wrote them, its `tag` (one of `gap_copy.EVAL_TAGS`; another value is
+left out with a stderr line) and its `failure_title` (the title of the gap the page builds for a failing check no finding
+claims). A card's optional `probe_labels` (1 or 2 challenge labels) are copied; a malformed list is left out, the card kept. Writes no `audit_notes` and no `complexity_subtitle`.
 A card's `rules` (policy keys) resolve onto `scenarios[].rules` (:func:`stressed_rules`). A bundle-built set (no walk) carries `dimension_graph: {absent: 'bundle_built'}`.
 
 `--draft` builds the page's suite while the suite is still being made, from a set that has landed
@@ -95,6 +97,10 @@ CARD_TEXT_FIELDS = ('title', 'what_we_test', 'gotcha', 'why_not_trivial', 'cover
 CARD_NULLABLE = frozenset({'coverage_adds', 'why_it_matters'})
 #: The card's list of short behavior labels (the row labels), each a string.
 CARD_LIST_FIELDS = ('behaviors',)
+#: The card's challenge labels (:data:`PROBE_LABELS_MAX` at most, the first one primary), optional: a card written
+#: before they existed has none, and a malformed list costs the field, never the card.
+CARD_PROBE_LABELS = 'probe_labels'
+PROBE_LABELS_MAX = 2
 #: Copied as the card carries it and never overridden: the backend copies the name from persona.yaml.
 CARD_FIXED_FIELDS = ('persona_name',)
 #: The card's policy keys of the rules the scenario stresses (0-3, picked by the backend from the eval set's rules):
@@ -144,6 +150,8 @@ PROMPT_SUMMARY = 'prompt_summary'
 #: out with a stderr line: the eval shows ungrouped, never a refusal.
 RULE = 'rule'
 GROUP = 'group'
+TAG = 'tag'
+FAILURE_TITLE = 'failure_title'
 RULE_MAX_CHARS = 40
 EVAL_GROUPS = frozenset({'goal', 'truthfulness', 'guardrails', 'safe_changes', 'conversation', 'reply_rules', 'tool_use'})
 #: The page's artifact kind in `customer_text_vocabulary.json`: a copied summary is read as one value that page embeds.
@@ -507,7 +515,13 @@ def read_card(slot: Path, *, quiet: bool = False) -> Optional[dict]:
     if bad or not _text(card.get('title')):
         _say(quiet, f'{path}: ' + (f'field(s) {bad} are not text' if bad else 'no title') + ' — the card is left out')
         return None
-    return {k: card[k] for k in (*CARD_TEXT_FIELDS, *CARD_LIST_FIELDS, *CARD_FIXED_FIELDS, CARD_RULES) if k in card}
+    out = {k: card[k] for k in (*CARD_TEXT_FIELDS, *CARD_LIST_FIELDS, *CARD_FIXED_FIELDS, CARD_RULES) if k in card}
+    labels = card.get(CARD_PROBE_LABELS)
+    if labels and _texts(labels) and len(labels) <= PROBE_LABELS_MAX:
+        out[CARD_PROBE_LABELS] = labels
+    elif labels is not None and labels != []:
+        _say(quiet, f'{path}: {CARD_PROBE_LABELS} is not a list of 1 to {PROBE_LABELS_MAX} labels — the labels are left out')
+    return out
 
 
 def override_card(name: str, card: Optional[dict], override: Any, *, quiet: bool = False) -> Optional[dict]:
@@ -749,6 +763,21 @@ def eval_group(key: str, policy: dict) -> Optional[str]:
     return None
 
 
+def eval_tag(key: str, policy: dict) -> Optional[str]:
+    """The policy's `tag` when it is one of ``gap_copy.EVAL_TAGS``, else None — with a stderr line when one was written."""
+    if str(_ROOT_SCRIPTS) not in sys.path:
+        sys.path.append(str(_ROOT_SCRIPTS))
+    import gap_copy  # noqa: PLC0415 - sibling, stdlib only: THE closed set of eval tags
+
+    raw = policy.get(TAG)
+    if raw is None:
+        return None
+    if isinstance(raw, str) and raw in gap_copy.EVAL_TAGS:
+        return raw
+    print(f'build_suite_json: eval {key!r} carries {TAG} {raw!r}, not one of {list(gap_copy.EVAL_TAGS)} — left out of the row', file=sys.stderr)
+    return None
+
+
 MINTED_WHY = 'Added from what this simulation found. Advisory in this build: not in the score or the verdict.'
 
 
@@ -782,6 +811,14 @@ def eval_rows(policies: dict) -> list[dict]:
         group = eval_group(str(key), policy)
         if group:
             row[GROUP] = group
+        tag = eval_tag(str(key), policy)
+        if tag:
+            row[TAG] = tag
+        # The title of the gap the page builds for this check when no finding claims its failures: the failure it
+        # catches, never its passing condition. Guard-checked like the rule.
+        failure_title = guarded_line(str(key), FAILURE_TITLE, policy, guard, vocabulary)
+        if failure_title:
+            row[FAILURE_TITLE] = failure_title
         if quality_loop_minted(policy):
             row['severity'] = 'advisory'
             row['brief'] = {'why': MINTED_WHY}

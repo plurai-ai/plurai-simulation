@@ -6,6 +6,7 @@ an admin approved. The flow runs anyway. What the hooks would have done for it, 
 below. Copilot and Codex never print this line: a session there without hooks stops at Step 0. The managed settings
 that turn the hooks on, and that admit the plugin's MCP server, are in
 [install-shared.md](install-shared.md#for-admins-managed-settings).
+The first Cursor CLI session of a workspace is a smaller case of it, described [at the end](#cursor-clis-first-session).
 
 A stop's halt and its lift by the customer's next typed message run on every harness with hooks (Claude Code, Codex and
 Copilot). Limited mode has none: no hook records the halt, so the flow stops where it said the stop text.
@@ -40,3 +41,19 @@ it. Its text tells the user what to do if the session goes quiet, and how the ch
    path in this session).
 7. **When the user types continue.** The session went quiet mid-step. In a `/simulate` run, run
    `flow-window.sh simulate next` and do what it prints; otherwise pick the flow up at the step it stopped on.
+
+## Cursor CLI's first session
+
+Cursor CLI reads its hook files once, before the plugin's start hook runs, so the session whose start hook wrote the
+workspace's `stop` entry has no Stop hook. Step 0 prints a `first session` line (turn-end checks are off) that names the
+`handoff` command for the flow, and that session hands off as limited mode does:
+
+- The plugin's other hooks run, so the plugin root (rule 1), the heartbeat (rule 2) and the guards (rule 6) are as in
+  any session. Rules 3, 4, 5 and 7 apply, and the line spells them out.
+- Rule 4 holds also where a step says to end the turn because the flow continues by itself, so a chained `/simulate`
+  runs from stage to stage in that session.
+- Where no prompt hook runs either, nothing records a typed message. A stop's halt is not held against a job start, and
+  `simulate end` is not refused, so the flow stops where it said the stop text. A session whose prompt hook runs
+  keeps both.
+- From the next session in the workspace every hook runs and none of this applies. A declared headless run (`agent -p`) has no
+  turn-end hook in any session, so it hands off by the same rules; it is told that no check runs.

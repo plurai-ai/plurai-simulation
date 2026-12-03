@@ -3,7 +3,7 @@
 ``--root DIR`` is the plugin tree: the working copy of the mirror in CI, the repository checkout in development.
 ``--mirror {private,public}`` is the visibility of the mirror the tree is released to; it defaults to ``public``.
 
-* The three plugin manifests (Claude Code, Codex, Copilot) parse, name the same plugin and carry the same version: X.Y.Z for a
+* The four plugin manifests (Claude Code, Codex, Copilot, Cursor CLI) parse, name the same plugin and carry the same version: X.Y.Z for a
   release, X.Y.Z-dev.N for a build between releases. The newest section of CHANGELOG.md is that X.Y.Z, or the one below an
   upcoming release's section that is marked unreleased.
 * A public release (plain X.Y.Z from 1.0.0, the first public version, on) ships a finished CHANGELOG section. Its README carries no
@@ -11,7 +11,7 @@
   outside the organization reads it. The placeholders must be gone before the mirror becomes public.
 * The marketplace lists the plugin with the repository itself (`./`) as its source.
 * Every file a manifest, a hooks file or an MCP entry names exists: `hooks` and `mcpServers` paths, `${CLAUDE_PLUGIN_ROOT}/...`
-  commands, and script arguments of an MCP command.
+  and `${CURSOR_PLUGIN_ROOT}/...` commands, and script arguments of an MCP command.
 * Every skill has frontmatter with a `name` equal to its folder and a `description`.
 
 Problems are printed to stderr, one per line, and the exit status is 1.
@@ -24,7 +24,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-PLUGIN_MANIFESTS = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".github/plugin/plugin.json"]
+PLUGIN_MANIFESTS = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".github/plugin/plugin.json", ".cursor-plugin/plugin.json"]
 MARKETPLACE = ".claude-plugin/marketplace.json"
 DEFAULT_HOOKS = "hooks/hooks.json"
 VERSION = re.compile(r"^(\d+\.\d+\.\d+)(-dev\.\d+)?$")
@@ -34,7 +34,7 @@ FIRST_PUBLIC_RELEASE = (1, 0, 0)
 PENDING_LINK = "link added before release"
 #: The visibilities of the mirror a tree is released to. The check assumes the stricter one unless it is told otherwise.
 MIRROR_VISIBILITIES = ("private", "public")
-PLUGIN_ROOT_PATH = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/([^\"\s\\]+)")
+PLUGIN_ROOT_PATH = re.compile(r"\$\{(?:CLAUDE|CURSOR)_PLUGIN_ROOT\}/([^\"\s\\]+)")
 CHANGELOG_HEADING = re.compile(r"^## \[(\d+\.\d+\.\d+)\](.*)$", re.MULTILINE)
 
 

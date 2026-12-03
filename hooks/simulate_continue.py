@@ -77,15 +77,17 @@ CLI (behind ``scripts/flow-window.sh simulate …``, the classifier-safe single 
   simulate_continue.py next             --flowdir D [--workdir W]   prints how the run goes on; writes nothing
   simulate_continue.py handoff <command> --flowdir D [--workdir W]  ``done`` for <command>'s stage, then ``next``
 
-``next`` and ``handoff`` are limited mode's (``_workdir.limited_mode``): with no Stop hook, nothing calls :func:`decide`, so the
+``next`` and ``handoff`` are limited mode's (``_workdir.limited_mode``: Claude Code with its hooks off, and the Cursor CLI session whose
+start hook wrote the ``stop`` entry): with no Stop hook, nothing calls :func:`decide`, so the
 model asks for the next step itself right after a hand-off (``flow-window.sh handoff <command>``). ``next`` reads the
 plan and says what :func:`decide` would block with, with none of its writes: no stall count, no ``closing_sent``, no
 halt, and the record of the user's last message is left for ``end``; its continuation tells the model to run
 ``handoff`` after the next stage's hand-off, in the same turn, where :func:`decide`'s tells it to end the turn. ``handoff``
 acts only for ``simulate`` or the command of the stage the run is at (any other command ran on its own, and resumes no
 plan it finds): it records that stage as ``done`` exactly as ``done`` does (exit 3 and the missing-proof line when it did
-not land), then prints ``next``. In limited mode ``end`` is never refused: the record it reads is written by a hook
-that does not run there.
+not land), then prints ``next``. ``end`` is never refused where no record of a typed message is written (``_no_typed_record``:
+the plugin's hooks are off, or the Cursor CLI session that has no prompt hook), because the record it reads is the prompt
+hook's. A limited-mode session whose prompt hook runs keeps the refusal.
 
 ``rewind`` to the suite or any stage before it also resets an unfinished suite build on record
 (``bench_manifest.reset_suite``), so the suite the run redoes is a new build, not the old one resumed. ``resume`` never
@@ -687,12 +689,14 @@ def _typed_at(bases: list[Path]) -> float | None:
     return None
 
 
-def _limited(bases: list[Path]) -> bool:
-    """Is this session in limited mode (no Stop hook, so no record of a typed message to lift a refusal)?"""
+def _no_typed_record(bases: list[Path]) -> bool:
+    """Whether no record of a typed message is ever written in this session, so a refusal that waits for one could never lift:
+    the plugin's hooks are off (``flow_arm``, the prompt hook, writes the record), or this is the Cursor CLI session that wrote
+    the workspace's hook file and has no prompt hook. A session whose prompt hook runs keeps the refusal, whatever else it lacks."""
     try:
         import _workdir  # noqa: PLC0415 - hooks/ is on sys.path above
 
-        return bool(_workdir.limited_mode(bases))
+        return bool(_workdir.hooks_off(bases) or _workdir.first_session_without_prompt_hook(bases))
     except Exception:  # noqa: BLE001 - the refusal stands
         return False
 
@@ -702,25 +706,20 @@ def end_refusal(plan: dict, path: Path, bases: list[Path]) -> str | None:
 
     It may when nothing is owed (no stage left, a halt, an Esc pause, a plan nobody wrote for a day) or when a person
     typed a message since the run was last directed (those writes delete the record) that did not answer a gate. In
-    limited mode (``_workdir.limited_mode``) it always may: the record of a typed message is ``flow_arm``'s, a hook that does
-    not run there, so a refusal could never be lifted."""
+    a session where no record of a typed message is ever written (``_no_typed_record``) it always may: the record is
+    ``flow_arm``'s, the prompt hook, so there a refusal could never be lifted."""
     remaining = _run_driver.remaining_stages(plan)
     if plan.get('finished') is True or not remaining or plan.get('paused'):
         return None
     if plan.get('halted'):
         # A stop the model printed halted the run, and its text is the turn's last message. Ending the run for it would
         # finish the plan, which no longer gates a job start. Only a person's own message to stop ends a halted run.
-        if printed_stop_args(plan) is None or _typed_at(bases) is not None or _limited(bases):
+        if printed_stop_args(plan) is None or _typed_at(bases) is not None or _no_typed_record(bases):
             return None
         return ('flow-window: the run is already stopped, and the stop text is the last message of this turn: say it and run '
                 'nothing else. The run ends when the user asks it to.')
-    try:
-        import _workdir  # noqa: PLC0415 - hooks/ is on sys.path above
-
-        if _workdir.limited_mode(bases):
-            return None
-    except Exception:  # noqa: BLE001 - the refusal below stands
-        pass
+    if _no_typed_record(bases):
+        return None
     try:
         if time.time() - path.stat().st_mtime >= _run_driver.PLAN_TTL_SECONDS:
             return None

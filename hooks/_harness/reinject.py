@@ -60,15 +60,39 @@ def remember(session_id: str, reason: str, detail: str = "") -> bool:
     return True
 
 
+def kept(session_id: str, reason: str) -> str:
+    """Remember ``reason`` and return it unchanged: the stop block text for a harness that hands the block back as the next
+    turn with no prompt event (Cursor CLI), where no hook could deliver a reason kept behind a note."""
+    remember(session_id, reason)
+    return reason
+
+
+def clear(session_id: str) -> None:
+    """Forget the last block reason of ``session_id``, as a prompt a person typed does."""
+    path = _record_path(session_id)
+    if path is None:
+        return
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def remembered(session_id: str) -> str | None:
+    """The last block reason of ``session_id``, or None when it has no record or none that is readable."""
+    path = _record_path(session_id)
+    if path is None:
+        return None
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
 def is_remembered(session_id: str, prompt: str) -> bool:
     """Whether ``prompt`` is the last block reason of ``session_id``, ignoring surrounding whitespace."""
-    path = _record_path(session_id)
-    if path is None or not prompt.strip():
-        return False
-    try:
-        return path.read_text(encoding="utf-8").strip() == prompt.strip()
-    except OSError:
-        return False
+    reason = remembered(session_id)
+    return reason is not None and bool(prompt.strip()) and reason.strip() == prompt.strip()
 
 
 def waiting_detail(session_id: str) -> str:

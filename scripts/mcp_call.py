@@ -8,9 +8,25 @@ though `claude mcp list` reports the server healthy and the backend is perfectly
 The skills' preflight says to restart, which is right for a whole flow. It is the wrong answer
 for "poll this job" or "read that artifact", where speaking MCP over HTTP by hand is the alternative.
 
-SCOPE. Reads and polls. A full generation flow should still be restarted into a session with
-the tools registered — this exists so a healthy backend is not a hard stop, not so the flow can
-be run without its tooling.
+SCOPE. Reads and polls, and the job starts made from inside a harness session whose MCP tools are not registered. A full
+generation flow should still be restarted into a session with the tools registered — this exists so a healthy backend is not a
+hard stop, not so the flow can be run without its tooling. No skill starts a job through this script. A read or a poll is
+checked by no hook and goes wherever `url_guard` lets the bearer go. A start made under Cursor CLI needs that harness's session
+(see JOB STARTS); under every other harness, and in a shell no harness owns, a start is sent as a read is, with the command run
+id of the command in progress.
+
+JOB STARTS. No hook sees a command run in the shell, so a start made here would skip the PreToolUse hooks a direct call of
+the MCP tool goes through. Under Cursor CLI (`_job_start.guards_here`) the script asks them itself (`hooks/_job_start.py`): for
+every tool in `registry.COMMAND_RUN_ID_TOOLS` it calls the `handle` of each hook registered on the start (`regen_gate`,
+`halt_gate`) before it sends, in the session's own directory and under the time budget `hooks/run.py` gives a handler, refuses
+with the hook's own text when one denies, runs the record the hooks leave after a start that created a job (`regen_spent`),
+and sends the command run id the `command_run_id` hook would give a direct call in the same session. The session is the one
+the shell's harness exports (the chain of `_workdir.SESSION_VARS`: `COPILOT_AGENT_SESSION_ID`, `CODEX_SESSION_ID`,
+`CODEX_THREAD_ID`, `CURSOR_CONVERSATION_ID`, `CLAUDE_CODE_SESSION_ID`), on Cursor CLI `CURSOR_CONVERSATION_ID`, the id its
+hooks carry; a start is refused when no hook has run in that
+session (a sub-agent's shell can carry an id of its own). `mcp_timeout_guard` has no part here: it guards the writes of
+`registry.NON_REPLAYABLE_TOOLS` against Cursor CLI's 60 s MCP client timeout, which a shell command does not have, and none of
+those writes is a job start.
 
     scripts/mcp_call.py job_status '{"id": "<job id>"}'
     scripts/mcp_call.py list_artifacts '{}' | jq .
@@ -35,7 +51,8 @@ bound to · 4 transport/HTTP failure · 5 protocol failure (no session id, unpar
 6 the tool itself reported an error · 7 the backend refuses this plugin's version (HTTP 426); stderr is the refusal text
 `_client_handshake.refusal_text` makes, which ends with the update command (the contact text alone when the refusal is not about
 the version) · 8 the gateway refused the call for credit:
-stderr is one `CREDIT-STOP: <sentence>` line.
+stderr is one `CREDIT-STOP: <sentence>` line · 9 a job start refused before it was sent, in a Cursor CLI shell only: stderr
+is the text of the hook that denied it, or says why this shell cannot be tied to a session the hooks read.
 (Not 10, the SDK's `UPGRADE_REQUIRED`: 10 to 12 are the exits of `release_verdict.py`, which chains with this script.)
 """
 
@@ -53,6 +70,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooks'))
 
 import _client_handshake  # noqa: E402
+import _job_start  # noqa: E402 - the job-start hooks' decisions, for a start no hook sees
 import _no_redirect  # noqa: E402 - after the sys.path lines it depends on
 import _command_run  # noqa: E402
 import _placeholder  # noqa: E402 - the edit-session placeholder check the PreToolUse hook runs too
@@ -60,6 +78,9 @@ import _run_driver  # noqa: E402 - the one list of the stoppers that file a refu
 import backend_identity_marker  # noqa: E402
 import url_guard  # noqa: E402 - the one answer to "may the bearer go to this URL"
 import stop_message  # noqa: E402 - the credit sentence behind a gateway-made credit refusal
+
+#: Exit code of a job start refused before anything was sent.
+EXIT_REFUSED = 9
 
 _PROTOCOL_VERSION = '2025-06-18'
 _TIMEOUT = 300  # a generation tool can think for minutes; a poll returns instantly
@@ -308,6 +329,13 @@ def main(argv: list[str]) -> int:
     # No hook sees a call made from the shell: the placeholder check runs here (refused once, as in the hook).
     if _placeholder.slot(tool, arguments) is not None and (said := _placeholder.refusal(tool, arguments, _placeholder.state_dir())):
         return _die(2, said)
+    # Under Cursor CLI a job start is decided by the hooks that guard a direct call, on the arguments as written.
+    start = None
+    if _job_start.guards_here() and _job_start.is_start(tool):
+        try:
+            start = _job_start.guard(tool, arguments)
+        except _job_start.Refused as refused:
+            return _die(EXIT_REFUSED, str(refused))
 
     # An explicit `traffic_class` in the arguments always wins — the caller said it on purpose.
     marked = False
@@ -316,7 +344,7 @@ def main(argv: list[str]) -> int:
         marked = True
 
     # The id of the command in progress rides every job start; it is added here so that no skill text has to carry it.
-    arguments = _command_run.with_id(tool, arguments, _command_run.for_call(tool))
+    arguments = _command_run.with_id(tool, arguments, start.command_run_id() if start else _command_run.for_call(tool))
 
     url = _endpoint()
     if not url:
@@ -385,6 +413,8 @@ def main(argv: list[str]) -> int:
         return _die(6, f'{tool} error: {json.dumps(frame["error"], ensure_ascii=False)}')
 
     result = frame.get('result')
+    if start is not None and isinstance(result, dict):
+        start.record(arguments, result)
     if not isinstance(result, dict):
         # Off-contract for tools/call, but a non-dict `result` is still an answer: print it
         # rather than tracebacking on `.get`. Nothing here can carry `isError`.
