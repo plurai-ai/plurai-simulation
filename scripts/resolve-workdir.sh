@@ -26,7 +26,7 @@
 # you are pointed at. Set it (or `cd` into the agent) when the repo holds another agent's
 # plurai_sim/ and yours does not exist yet. When it is set it binds EVERY step, the
 # nearest-ancestor one included — scoping step 2 alone still let a foreign cwd win silently.
-# hooks/_workdir.py mirrors the step-1.5 and step-2 SCOPE TESTS but deliberately does NOT mirror
+# hooklib/_workdir.py mirrors the step-1.5 and step-2 SCOPE TESTS but deliberately does NOT mirror
 # the refusal — it resolves flow markers for hooks, which must fail open, so where this script
 # refuses it simply declines to adopt the foreign match and falls through to the git toplevel.
 # Then apply the named-env layout exactly as /simulation-scan-agent Step 0 documents.
@@ -245,9 +245,9 @@ FLOWDIR="${_AMBIGUOUS_ROOT:-${WORKDIR:-$PWD}}"
 # replaced; an id no session record knows (a test's, an older Claude Code's) stands as it is.
 # It applies only when Claude Code is the innermost harness (none of Copilot's, Codex's and Cursor CLI's
 # variables is set), the same precedence as the session id below.
-if [ -z "${COPILOT_AGENT_SESSION_ID:-}${CODEX_THREAD_ID:-}${CURSOR_CONVERSATION_ID:-}" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}${CLAUDE_PID:-}" ] && [ -f "${CLAUDE_PLUGIN_ROOT:-}/hooks/_workdir.py" ]; then
+if [ -z "${COPILOT_AGENT_SESSION_ID:-}${CODEX_THREAD_ID:-}${CURSOR_CONVERSATION_ID:-}" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}${CLAUDE_PID:-}" ] && [ -f "${CLAUDE_PLUGIN_ROOT:-}/hooklib/_workdir.py" ]; then
   # Prints "<pid> <session id>", each field empty unless that variable was inherited from another session.
-  _fix="$(python3 "${CLAUDE_PLUGIN_ROOT}/hooks/_workdir.py" corrected 2>/dev/null)" || _fix=""
+  _fix="$(python3 "${CLAUDE_PLUGIN_ROOT}/hooklib/_workdir.py" corrected 2>/dev/null)" || _fix=""
   _fix_pid="${_fix%% *}"; _fix_sid="${_fix#* }"
   [ "$_fix_sid" = "$_fix" ] && _fix_sid=""
   [ -n "$_fix_sid" ] && export CLAUDE_CODE_SESSION_ID="$_fix_sid"
@@ -257,11 +257,11 @@ fi
 # The session id is the innermost harness's: Copilot's variable, then Codex's, then Cursor CLI's, then Claude Code's.
 # Each harness exports its own fresh, and a child process inherits every ancestor's, so Copilot
 # started from a Claude Code shell sees both and the first one set is the harness actually running.
-# Keep in lockstep with hooks/_workdir.py SESSION_VARS.
+# Keep in lockstep with hooklib/_workdir.py SESSION_VARS.
 # Codex's session variable comes before its thread variable: a sub-agent's shell has the thread of its own
 # and the session its hooks carry, and the markers are keyed under the session.
 _session_id="${COPILOT_AGENT_SESSION_ID:-${CODEX_SESSION_ID:-${CODEX_THREAD_ID:-${CURSOR_CONVERSATION_ID:-${CLAUDE_CODE_SESSION_ID:-}}}}}"
-# The same variables name the harness (hooks/_workdir.py `harness`); flow-window.sh reads it, empty when no
+# The same variables name the harness (hooklib/_workdir.py `harness`); flow-window.sh reads it, empty when no
 # harness exports a session id.
 if [ -n "${COPILOT_AGENT_SESSION_ID:-}" ]; then
   PLURAI_HARNESS=copilot
@@ -275,10 +275,10 @@ else
   PLURAI_HARNESS=""
 fi
 if [ -n "$_session_id" ]; then
-  # NOT under ~/.claude (keep in lockstep with hooks/_workdir.py FLOW_ROOT): the auto-mode
+  # NOT under ~/.claude (keep in lockstep with hooklib/_workdir.py FLOW_ROOT): the auto-mode
   # classifier reads any raw write into the agent's own config tree as self-modification and
   # denies it. Flow state is plugin runtime state, so it lives outside that boundary.
-  # Native Windows too: Git Bash's HOME is the profile unless the user set one, and hooks/_workdir.py
+  # Native Windows too: Git Bash's HOME is the profile unless the user set one, and hooklib/_workdir.py
   # `flow_root` reads that same HOME.
   _flow_candidate="${HOME}/.plurai/flow/${_session_id}"
   if mkdir -p "$_flow_candidate" 2>/dev/null; then
@@ -296,7 +296,7 @@ fi
 # Persist the NAMED agent beside the flow markers, for the HOOKS.
 #
 # `PLURAI_AGENT_PATH` is exported inside a Bash tool call; the hooks run in Claude Code's own
-# process and never see it, so `hooks/_workdir.py`'s scope test could only ever fire when the
+# process and never see it, so `hooklib/_workdir.py`'s scope test could only ever fire when the
 # operator had set it in settings.json. Writing it to $FLOWDIR — session-keyed, observed
 # identically by both halves — is the same fix the flow markers themselves use.
 # Best-effort: an unwritable flow dir costs the hooks their scope, never the caller's resolve.

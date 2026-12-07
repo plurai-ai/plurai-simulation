@@ -39,7 +39,7 @@ DESIGN INVARIANTS
 -----------------
 * **Fail-open** (a crashed guard must never wedge the session).
 * **The strings are DATA, the shape is code.** Every anchor and lexicon lives in
-  ``hooks/anchors.json`` (command → locale → strings); a non-English deployment adds a locale
+  ``hooklib/anchors.json`` (command → locale → strings); a non-English deployment adds a locale
   rather than being wedged by anchors it cannot express. Unloadable data disables the guard
   loudly (``_hookfail.note``) rather than blocking a turn it cannot judge.
 * **Strike-limited**: after 3 consecutive blocks the guard stands down AND closes the
@@ -247,7 +247,7 @@ LEASE = ".flow_lease"
 # ``flow_heartbeat``. Swept with the window: it says "a turn of THIS flow died", which stops being
 # true the moment the flow closes, and a survivor would release one heartbeat firing into the next.
 DROPPED = ".flow_dropped"
-# The command run id leaves with the window it was minted for (hooks/_command_run.py).
+# The command run id leaves with the window it was minted for (hooklib/_command_run.py).
 COMMAND_RUN_ID = ".command_run_id"
 STRIKES = ".report_guard_strikes"
 MAX_STRIKES = 3
@@ -1784,7 +1784,7 @@ _ANSWER_SKEW_AFTER_SECONDS = 120
 def gate_answered_near(bases: list[Path], epoch: float) -> bool:
     """Was the prompt written at ``epoch`` recorded as the answer to a gate, in the findings under ``bases``?
 
-    PUBLIC: ``hooks/simulate_continue.py`` asks it when `simulate end` must tell a stop from a gate's answer."""
+    PUBLIC: ``hooklib/simulate_continue.py`` asks it when `simulate end` must tell a stop from a gate's answer."""
     import _run_driver  # noqa: PLC0415 - hooks/ is on sys.path at call time
 
     return any(
@@ -1841,7 +1841,7 @@ def _last_user_act(event: Event, marker: Path) -> str | None:
 def user_spoke_since(event: Event, marker: Path) -> bool:
     """Is the turn ending now the answer to the USER (a prompt they typed, or an Esc) after this window was armed?
 
-    PUBLIC: ``hooks/simulate_continue.py`` asks it of the /simulate plan file (``marker`` is any file
+    PUBLIC: ``hooklib/simulate_continue.py`` asks it of the /simulate plan file (``marker`` is any file
     whose mtime is the moment that counts: the window's arm, or the plan's last write). See
     :func:`_last_user_act` for how the transcript is read.
 

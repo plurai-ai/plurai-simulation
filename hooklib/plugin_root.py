@@ -94,7 +94,7 @@ def shell_path(path: object) -> str:
 
 
 def _plugin_root() -> str:
-    """The directory this hook lives in, resolved: ``<root>/hooks/plugin_root.py``."""
+    """The directory this hook lives in, resolved: ``<root>/hooklib/plugin_root.py``."""
     return os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 

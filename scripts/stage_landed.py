@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """When a /simulate stage has LANDED: one predicate for the plan and the page.
 
-``hooks/simulate_continue.py`` records a stage ``done`` only when :func:`stage_landed` holds, and
+``hooklib/simulate_continue.py`` records a stage ``done`` only when :func:`stage_landed` holds, and
 ``scripts/publish_report.py`` shows it ``done`` in ``flow_progress.json`` only then, so the plan and the
 file never disagree. A stage landed when:
 
@@ -24,7 +24,7 @@ from pathlib import Path
 _SCRIPTS = Path(__file__).resolve().parent
 if str(_SCRIPTS) not in sys.path:
     sys.path.append(str(_SCRIPTS))
-sys.path.append(str(Path(__file__).resolve().parent.parent / 'hooks'))
+sys.path.append(str(Path(__file__).resolve().parent.parent / 'hooklib'))
 import _platform  # noqa: E402 - is_local_drive_path: the plugin's one UNC gate
 
 

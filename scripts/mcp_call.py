@@ -16,7 +16,7 @@ checked by no hook and goes wherever `url_guard` lets the bearer go. A start mad
 id of the command in progress.
 
 JOB STARTS. No hook sees a command run in the shell, so a start made here would skip the PreToolUse hooks a direct call of
-the MCP tool goes through. Under Cursor CLI (`_job_start.guards_here`) the script asks them itself (`hooks/_job_start.py`): for
+the MCP tool goes through. Under Cursor CLI (`_job_start.guards_here`) the script asks them itself (`hooklib/_job_start.py`): for
 every tool in `registry.COMMAND_RUN_ID_TOOLS` it calls the `handle` of each hook registered on the start (`regen_gate`,
 `halt_gate`) before it sends, in the session's own directory and under the time budget `hooks/run.py` gives a handler, refuses
 with the hook's own text when one denies, runs the record the hooks leave after a start that created a job (`regen_spent`),
@@ -67,7 +67,7 @@ from pathlib import Path
 # This file is loaded by path (importlib) as well as run as a script, and only the second puts
 # its own directory on sys.path — so the sibling import is made to work under both.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooks'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooklib'))
 
 import _client_handshake  # noqa: E402
 import _job_start  # noqa: E402 - the job-start hooks' decisions, for a start no hook sees
@@ -147,7 +147,7 @@ def _upgrade_refusal(error: urllib.error.HTTPError) -> int | None:
 
 
 def _endpoint() -> str:
-    """The /mcp endpoint of the resolved backend (`hooks/_login_store.py`), or '' when none is configured."""
+    """The /mcp endpoint of the resolved backend (`hooklib/_login_store.py`), or '' when none is configured."""
     root = url_guard.server_url()
     return f'{root}/mcp' if root else ''
 
@@ -162,7 +162,7 @@ def _post(url: str, token: str, payload: dict, session_id: str | None) -> tuple[
     }
     if token:
         # Every caller that posts, not only `main`, goes through this: the bearer goes only to a backend the
-        # session was bound to (the session pin, hooks/session_pin.py).
+        # session was bound to (the session pin, hooklib/session_pin.py).
         if not url_guard.is_backend_url(url):
             raise urllib.error.URLError(url_guard.refused_message(url))
         headers['Authorization'] = f'Bearer {token}'
@@ -355,7 +355,7 @@ def main(argv: list[str]) -> int:
     if (refusal := backend_identity_marker.split(url, caller='mcp_call')) is not None:
         return _die(3, refusal)
     token = url_guard.bearer(url)  # the resolved pair's token
-    # The bearer goes only to a backend the session was bound to (the session pin, hooks/session_pin.py).
+    # The bearer goes only to a backend the session was bound to (the session pin, hooklib/session_pin.py).
     if not url_guard.may_send(url, token):
         if token:
             return _die(3, url_guard.bearer_refused_message(url))

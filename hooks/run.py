@@ -31,6 +31,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# The handlers and their helpers live in the sibling hooklib/; this folder keeps only the hook files and their entry points.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooklib"))
 
 #: Seconds a handler may take. Registered hook timeouts are 10, so the process answers before the
 #: harness would kill it. ``--deadline`` overrides it for tests; generated hook commands omit it.

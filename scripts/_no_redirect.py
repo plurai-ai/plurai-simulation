@@ -71,7 +71,7 @@ class _ProxyUnlessLoopback(urllib.request.ProxyHandler):
     a bearer for a local backend must not ride to whatever ``http_proxy`` names."""
 
     def proxy_open(self, req: Any, proxy: str, type: str) -> Any:  # noqa: A002 - urllib's own signature
-        sys.path.insert(0, str(_client_handshake.PLUGIN_ROOT / 'hooks'))
+        sys.path.insert(0, str(_client_handshake.PLUGIN_ROOT / 'hooklib'))
         import url_guard  # noqa: PLC0415 - the one loopback test; a failure to load it fails the request, never the bypass
 
         if url_guard.is_loopback(req.full_url):

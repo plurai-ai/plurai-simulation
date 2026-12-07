@@ -49,7 +49,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-HOOKS = Path(__file__).resolve().parent.parent / 'hooks'
+HOOKS = Path(__file__).resolve().parent.parent / 'hooklib'
 sys.path.insert(0, str(HOOKS))
 import _workdir as session  # noqa: E402 - which harness owns the shell
 

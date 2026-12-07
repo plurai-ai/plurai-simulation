@@ -11,7 +11,7 @@
 #
 # The scope is open when any of these holds:
 #   - a marker file below sits in the session's flow directory (~/.plurai/flow/<session id>/) or in the
-#     agent's plurai_sim directory the same way hooks/_workdir.py resolves it (the nearest ancestor of
+#     agent's plurai_sim directory the same way hooklib/_workdir.py resolves it (the nearest ancestor of
 #     the working directory, its envs/<name>/ children, and, at a git root, plurai_sim directories up to
 #     three levels down);
 #   - `prompt`: the user's prompt starts a plugin command (`/name`, `/plurai-simulation:name`, `$name`,
@@ -191,7 +191,7 @@ case $session in
   *)
     open_scope "$HOME/.plurai/flow/$session" && run "$@"
     # A Stop block shown as a note keeps its full reason here until the prompt that brings the note back takes it
-    # (hooks/_harness/reinject.py DETAIL); the hand-off that closed the scope may come before that prompt.
+    # (hooklib/_harness/reinject.py DETAIL); the hand-off that closed the scope may come before that prompt.
     [ "$entry" = prompt ] && [ -f "$HOME/.plurai/flow/$session/.last_block_detail" ] && run "$@"
     ;;
 esac

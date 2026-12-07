@@ -175,7 +175,7 @@ def record_refusal(verdict: Verdict, *, flow_dir: Path, art: Path | None) -> tup
     Returns whether the session copy (the one a headless driver reads) landed, and ``{base: why it
     did not land}`` for every base that missed.
     """
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'hooks'))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'hooklib'))
     import _run_driver  # noqa: PLC0415 - hooks/ is on sys.path only here
 
     command = _run_driver.flow_command([flow_dir])

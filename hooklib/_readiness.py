@@ -639,7 +639,7 @@ def _prepare_command() -> str:
     """The entry point of the hook-file writer a customer runs once before the first ``agent`` start in a workspace."""
     from plugin_root import shell_path  # noqa: PLC0415 - hooks/ is on sys.path above
 
-    return f"python3 {shell_path(PLUGIN_ROOT / 'hooks' / 'cursor_hook_file.py')} prepare <workspace>"
+    return f"python3 {shell_path(PLUGIN_ROOT / 'hooklib' / 'cursor_hook_file.py')} prepare <workspace>"
 
 
 def headless_notice(harness: str, flowdir: Path, env: Mapping[str, str], command: str) -> str:

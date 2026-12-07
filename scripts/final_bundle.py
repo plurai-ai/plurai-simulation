@@ -60,7 +60,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooks'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooklib'))
 import _platform  # noqa: E402
 import regressions  # noqa: E402
 import trace_scenarios  # noqa: E402

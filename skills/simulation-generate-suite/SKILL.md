@@ -1811,6 +1811,12 @@ The backend refuses a regeneration that drops a document an earlier set of its `
 chain was built from (`scenario.input_doc_dropped`), naming each one and where to get it again; the plugin's own
 check (`regen_gate`) is the fallback against a backend without it. Treat both as the backstop, not the rule.
 
+**The user's scenario asks ride every call — this one, each re-draw and Step 3b's final batch.** A specific
+scenario the user asks for, at any point in the build, is recorded with `scenario_asks.py add --ask`, a set-wide style
+or constraint with `--guidance`; every call and every finished batch follow the `scenario_asks` section of
+`${CLAUDE_PLUGIN_ROOT}/skills/simulation-generate-suite/references/generate-scenarios-call.md`, and the user hears
+which asks each batch did not deliver.
+
 **Every scenario call names the world: `env_id` is the content of `$WORKDIR/.env_id`.** Step 0c stood the env
 up and left its id in that marker, so the qualification batch, each re-draw and Step 3b's final batch send that
 one id and the backend drops the faults the env does not inject (`/generate-scenarios` carries the rule and the
@@ -1825,7 +1831,8 @@ The final suite the user receives is generated AFTER the gate converges, at
 flow — and use the channel that can actually deliver each kind (generate-scenarios
 Step 3): challenge-shape diversity (adversarial paths, refusals, premise-confirms, reversals)
 lives in the TYPED `typical_complications` pool, which the backend spreads across the batch;
-`interest` is flow-weight steering only — a non-flow ask parses to zero deltas. **Ignore the scenario job's `coverage.recommendation` during this
+`interest` re-weights flows the graph already has — a non-flow ask parses to zero deltas; a specific scenario the
+user asked for goes in `scenario_asks`. **Ignore the scenario job's `coverage.recommendation` during this
 qualification pass** — that raise-count advice is sized for coverage sweeps, and the final
 count is a flat 7 either way (Step 3b).
 
@@ -2313,7 +2320,9 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
      walking one flow, trivial, or not gradable) — **re-steer for DIVERSITY + interesting
      cases** — a missing challenge SHAPE (all premise-corrections, no refusals) is fixed by
      adding/renaming archetypes in `typical_complications` (the typed, batch-spread channel);
-     a missing FLOW is fixed via `interest` weight deltas — **log the new steering**
+     a flow the graph has that no scenario walked is fixed via `interest` or a `flow_walked`
+     steering demand; a flow or task the graph does not have is fixed via `scenario_asks` (the
+     ask ledger), an `adapt_request` through `/refine-scenarios`, or a PRD edit — **log the new steering**
      (`bash "${CLAUDE_PLUGIN_ROOT}/scripts/bin/plurai-in-workdir" python3 "${CLAUDE_PLUGIN_ROOT}/scripts/append_loop_log.py" --kind re-steer --finding "<the interest/adapt text you used>"`),
      because Step 3b generates the deliverable with it and cannot read your memory; and raise the
      difficulty/memory/knowledge dials. Keep it **small (≈3)** — this is a fast quality
@@ -2413,13 +2422,15 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
      field that differs and is not on its exemption list.** It never asks whether the field
      describes the world, so "I only changed a label / a ratio / one doc id" is refused exactly
      like a PRD rewrite — and with the same message ("its scenarios describe a different world"),
-     which reads as a world defect and is not one. The exemption list is the backend's re-drive contract and it is these SEVENTEEN fields —
-     plus `prd_markdown`, which is not exempt but is compared differently, described just below:
+     which reads as a world defect and is not one. The exemption list is the backend's re-drive contract and it includes
+     these fields (among others the plugin never sends) — plus `prd_markdown`, which is not exempt but is compared
+     differently, described just below:
 
      `count` · `dataset_name` · `dataset_description` · `redraws` · `random_seed` ·
      `effective_seed` · `interest` · `adapt_request` · `steering_demands` · `overrules` ·
      `artifact_feedback` · `happy_path_min_ratio` · `mandated_flows` · `eval_set_id` ·
-     `adopt_from_scenario_set_id` · `previous_scenario_set_id` · `trace_failures_markdown`
+     `adopt_from_scenario_set_id` · `previous_scenario_set_id` · `trace_failures_markdown` · `scenario_asks` ·
+     `adapt_graph_delta`
 
      `prd_markdown` is the one field compared on something other than its bytes: the diff runs
      over its FACTS PROJECTION (the document minus its `## Scenario design constraints` span), so

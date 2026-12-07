@@ -227,7 +227,7 @@ def anonymized(workdir: Path) -> bool:
 
     An absent or non-bool key is not ``true``; the converter reads the posture again and refuses on its own.
     """
-    hooks = str(Path(__file__).resolve().parent.parent / 'hooks')
+    hooks = str(Path(__file__).resolve().parent.parent / 'hooklib')
     if hooks not in sys.path:
         sys.path.append(hooks)
     import _run_driver  # noqa: PLC0415 - hooks/ is on sys.path only from here

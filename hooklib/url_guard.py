@@ -9,7 +9,7 @@ registration is retired: it never chose where the bearer goes, because Claude Co
 static header from its launch environment and ``headersHelper`` binds the saved token to the backend's origin
 (``_login_store.headers``), and on Codex and Copilot the stdio bridge refuses the same cases
 (``scripts/mcp_bridge.py``). With no bearer the handshake gets a 401 and no tools are listed, and the flows
-refuse at Step 0 (``hooks/_readiness.py``).
+refuse at Step 0 (``hooklib/_readiness.py``).
 
 What nothing covers, stated: a launch ``PLURAI_URL`` that is http and not loopback (or that two parsers read
 differently) is refused by ``_login_store.backend_origin``, yet no hook denies the tool calls of such a session. A

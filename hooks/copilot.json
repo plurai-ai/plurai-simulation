@@ -1,5 +1,5 @@
 {
-  "description": "Plurai simulation hooks for copilot, generated from hooks/registry.py by scripts/dev/generate_harness_files.py. Edit the registry, not this file.",
+  "description": "Plurai simulation hooks for copilot, generated from hooklib/registry.py by scripts/dev/generate_harness_files.py. Edit the registry, not this file.",
   "hooks": {
     "PreToolUse": [
       {

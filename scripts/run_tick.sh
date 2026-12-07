@@ -18,7 +18,7 @@
 # `.runner_exit`, process <pid> (`run_stage.sh` itself) is gone, RUN_TICK_MAX_SECONDS (default 43200) have passed, or
 # the plan is no longer live. It prints nothing. With no live /simulate plan, where the page is a local file
 # (Copilot CLI, Codex CLI and Cursor CLI: `run_stage.sh` refills it itself), or under a declared headless operator
-# (`hooks/_run_driver.py mode`), it does nothing.
+# (`hooklib/_run_driver.py mode`), it does nothing.
 #
 # The fill is best-effort: a failed fill never stops the loop.
 #
@@ -51,7 +51,7 @@ live() { [ -n "${FLOWDIR:-}" ] && python3 "$_here/publish_report.py" live --flow
 # tick nor the loop has a second writer to add. A declared headless operator has nobody watching the page while
 # the run plays, and a session that ends with its turn holds that turn open on the run's own poll, which a tick
 # armed beside it would only block: there neither runs either.
-headless() { case "$(python3 -I "$_here/../hooks/_run_driver.py" mode 2>/dev/null)" in "headless "*) return 0 ;; esac; return 1; }
+headless() { case "$(python3 -I "$_here/../hooklib/_run_driver.py" mode 2>/dev/null)" in "headless "*) return 0 ;; esac; return 1; }
 if [ -z "$LOOP" ] || ! live || python3 "$_here/publish_report.py" local >/dev/null 2>&1 || headless; then
   [ -n "$LOOP" ] || echo "$STOP"
   exit 0

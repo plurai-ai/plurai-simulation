@@ -13,7 +13,7 @@ Copilot keeps what its chat shows of a prompt apart from what the model reads
 (``content`` and ``transformedContent`` in ``events.jsonl``); whether its chat shows hook context is not measured. A
 file the note names would need no such check, but its path would show in the chat and cost the model a read.
 
-Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooks/_hookfail.py`` explains the
+Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooklib/_hookfail.py`` explains the
 floor).
 """
 

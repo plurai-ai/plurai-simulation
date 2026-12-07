@@ -25,7 +25,9 @@ then materialize.
 │     If refine → MCP: interact_with_scenario_request(session_id, …)  │
 │     → re-show diff. Repeat until happy.                             │
 │  5. MCP: end_scenarios_session(session_id) → adapt_request          │
-│  6. Ask count. MCP: generate_scenarios_start(…, adapt_request=…)    │
+│     + adapt_graph_delta (the approved graph change)                 │
+│  6. Ask count. MCP: generate_scenarios_start(…, adapt_request=…,    │
+│     adapt_graph_delta=…)                                            │
 │  7. Poll job_status(id=set_id) until done.                             │
 │  8. write_id_file.py created: .scenario_set_id from the done job.   │
 │  9. Tell the user to /simulation-run.                  │
@@ -41,9 +43,10 @@ then materialize.
 │      SESSION holds the full accumulated request — the plugin just   │
 │      passes session_id + the new message each turn                  │
 │    end_scenarios_session       → finalises the accumulated request  │
-│      and returns adapt_request (pass verbatim to generate_…_start)  │
+│      and returns adapt_request + adapt_graph_delta (pass both       │
+│      verbatim to generate_…_start)                                  │
 │    generate_scenarios_start    → same as /generate-scenarios:       │
-│      spawns the gen pipeline with adapt_request injected            │
+│      applies the previewed delta when it fits, else re-adapts       │
 │    job_status (poll until done; terminal result = final summary)    │
 │      → identical polling/summary contract as /generate-scenarios    │
 └─────────────────────────────────────────────────────────────────────┘
@@ -322,6 +325,7 @@ graph_diff:
   dropped_unknown: [<flow_id_or_label>, ...]
   no_op_reason: <str | null>
 flows: [{id, user_goal, priority_weight, synthesized: bool}, ...]
+adapt_graph_delta: <{reweighted, added_flows, added_edges} | null>  # the graph change this preview shows
 ```
 
 **Save `session_id`** — every subsequent `interact_with_scenario_request`
@@ -418,6 +422,7 @@ graph_diff:
   dropped_unknown: [...]
   no_op_reason: <str | null>
 flows: [...]
+adapt_graph_delta: <{reweighted, added_flows, added_edges} | null>
 ```
 
 **The backend SESSION holds the full accumulated request.** The skill
@@ -456,6 +461,7 @@ The response:
 ```yaml
 session_id: <uuid>
 adapt_request: <finalized accumulated request string>
+adapt_graph_delta: <{reweighted, added_flows, added_edges} | null>  # the graph change the user approved
 graph_diff:
   reweighted: {<flow_id>: <new_weight_int>, ...}   # dict[str, int]
   added_flows: [<flow_id>, ...]                     # list of flow-id strings only
@@ -464,7 +470,12 @@ graph_diff:
 note: <optional backend note>
 ```
 
-**Save `adapt_request`** — pass it verbatim to `generate_scenarios_start`.
+**Save `adapt_request` and `adapt_graph_delta`** — pass both verbatim to `generate_scenarios_start` (omit the delta
+when it is null). When the backend accepts the delta, the set is built on exactly the graph the user previewed. When the
+delta does not fit the graph the call builds, or the backend is older, the build re-adapts from `adapt_request` (the job
+warns) and its flows and weights may differ from the preview; tell the user so when that warning appears. A session
+that expired before `end_scenarios_session` answered: take the LAST preview's `request_so_far` as `adapt_request` and
+that same preview's `adapt_graph_delta`.
 
 Then ask the user how many scenarios they want:
 - Default: 3 (good for qualification and quick spot-checks).
@@ -473,12 +484,14 @@ Then ask the user how many scenarios they want:
 
 Also surface the same optional inputs as `/generate-scenarios`:
 
-- **`interest`**: a natural-language steering overlay — **mutually exclusive with
-  `adapt_request`**. The backend ignores `interest` entirely when `adapt_request`
-  is set. Do NOT pass both expecting them to combine; only one takes effect. After a full
-  refinement session, `adapt_request` is already set and `interest` will be silently
-  ignored — omit it unless the user explicitly asks to replace the refinement with
-  an interest-only run.
+- **`interest`**: on this lane it carries no new steer — the refinement request is the steer. Send `interest`
+  exactly as `scenario_asks.py args` prints it (run WITHOUT `--interest`): the user's stored guidance, which steers
+  every author beside `adapt_request`. When the build re-adapts from `adapt_request`, it is folded into that
+  re-adaptation too; when the build applies `adapt_graph_delta`, it only steers the authors (the job warns). A new
+  steer the user wants belongs in the refinement session, or in a `--guidance` line when it is set-wide.
+- **`scenario_asks`**: a specific scenario the user asks for, here or in the session ("add one where …"), is
+  recorded with `scenario_asks.py add --ask`, a set-wide style or constraint with `--guidance`; see the
+  `scenario_asks` section of `${CLAUDE_PLUGIN_ROOT}/skills/refine-scenarios/references/generate-scenarios-call.md`.
 **Agent shape: as `/generate-scenarios` Step 4 — omit `shape`, send the config (`plurai_config_upload_id`); read `simulate.py`'s hooks only for its `invoke_pipeline`-only STOP.**
 
 ### Step 7: Materialize the scenario set
@@ -543,21 +556,15 @@ affects document authoring when `document_generation=True`). This is the natural
 iterative "I saw it, now make it closer" feedback. Omit (`None`) on a first pass — there's
 nothing to react to yet.
 
-> **Fidelity caveat:** `end_scenarios_session` returns only the accumulated
-> request string; `generate_scenarios_start` then RE-RUNS the adaptation as a
-> fresh, non-deterministic LLM call. The materialized dimension graph reflects
-> the same request but synthesized flow ids and exact weights MAY DIFFER from the
-> preview the user approved. This is expected — treat the preview as an
-> approximation, not a guarantee.
-
 Call: **compose it from the ONE contract.** Read
 `${CLAUDE_PLUGIN_ROOT}/skills/refine-scenarios/references/generate-scenarios-call.md`
 before composing — the full parameter list is there and nowhere else.
 
-Three things about this lane, which that file also states: pass
-`adapt_request=<adapt_request from end_scenarios_session>`; OMIT `interest` — it and
-`adapt_request` are **mutually exclusive** and the backend ignores `interest` when
-`adapt_request` is present, so never pass both; and re-stash the upload ids from disk FIRST (the
+The things about this lane, which that file also states: pass
+`adapt_request=<adapt_request from end_scenarios_session>` and
+`adapt_graph_delta=<adapt_graph_delta from end_scenarios_session>` (omit it when null); take
+`scenario_asks` and `interest` from `scenario_asks.py args` run without `--interest` — no new steer in `interest` on
+this lane; and re-stash the upload ids from disk FIRST (the
 same `plurai stash-doc --out` block, runner check and `echo` included, as `refine_scenarios_start`
 above) — shell state does not survive to the MCP call, so what you pass is what the re-stash just
 echoed.
@@ -789,6 +796,10 @@ repo's block is missing or its BEGIN line carries an older rev, re-run
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh" .scenario_set_id
 ```
 
+**Whenever the call sent `scenario_asks`, run `record-result`** (the `scenario_asks` section of
+`${CLAUDE_PLUGIN_ROOT}/skills/refine-scenarios/references/generate-scenarios-call.md`) and tell the user each ask
+the set did not deliver, and why.
+
 **Do NOT write scenarios locally.** The backend is the GT store.
 Tell the customer to ask me to list the scenarios to inspect them; read
 individual scenarios with `get_scenario(scenario_set_id, scenario_name)`.
@@ -835,9 +846,7 @@ The flow-coverage table comes from
 `detail.dataset_metadata.coverage_report` in the terminal `job_status` result.
 Annotate synthesized (★) flows by checking `detail.dimension_graph` from that
 same terminal `job_status` response — **not** the cached preview from the
-refinement session. The materialization re-runs the adaptation (a fresh LLM
-call), so synthesized flow ids and exact weights MAY DIFFER from the preview
-the user approved; derive all annotations from the returned graph, not from memory.
+refinement session; derive all annotations from the returned graph, not from memory.
 
 Decide on each finding yourself, per
 `${CLAUDE_PLUGIN_ROOT}/docs/gate-findings.md`.
@@ -1072,9 +1081,9 @@ never repeat it and never ask the user to refresh anything.
 - **Carry `session_id` across every refinement turn.** The backend session
   holds the accumulated request. Do NOT re-send prior messages; just pass
   `session_id` + the new `message` each time.
-- **Pass `adapt_request` verbatim.** Copy the exact string returned by
-  `end_scenarios_session` into `generate_scenarios_start`. Do not summarize,
-  reformat, or truncate it.
+- **Pass `adapt_request` and `adapt_graph_delta` verbatim.** Copy both exactly as
+  `end_scenarios_session` returned them into `generate_scenarios_start` (omit the delta when it
+  is null). Do not summarize, reformat, or truncate either.
 - **Pass all input files BYTE-FOR-BYTE** — see the loading rules in Step 2.
 - **Poll on a MINUTES cadence (~1-3 min between reads).** The job is
   server-side and minute-scale, so a seconds-cadence loop wastes the backend's

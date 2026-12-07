@@ -543,7 +543,7 @@ def _load_yaml(path: Path) -> dict[str, Any]:
 # not in the example on purpose: a scan copies the example, and a copied value would stand in for
 # an answer nobody gave.
 #
-# `approve_harness_edits` is a retired declaration (hooks/_run_driver.py RETIRED_DECLARATION_KEYS): a config
+# `approve_harness_edits` is a retired declaration (hooklib/_run_driver.py RETIRED_DECLARATION_KEYS): a config
 # that carries it reads clean, and it changes nothing, because a harness repair is applied without a question.
 # Never written by a scan, and left out of the example.
 #
@@ -552,10 +552,9 @@ def _load_yaml(path: Path) -> dict[str, Any]:
 # `scripts/harness_fingerprint.py` reads it to hash the file and `--entry-wrapper` checks it.
 #
 # `workspace` is the one root key with a VALIDATED SUB-KEY SURFACE (_KNOWN_WORKSPACE_KEYS below).
-# Historically a bare scalar (`workspace: acme`), it may also be a mapping carrying
+# It is a bare scalar (`workspace: acme`) or a mapping carrying
 # `run_driver: interactive | headless` — WHO is running the command, read by the flow-fidelity hooks
-# (`hooks/_run_driver.py`) to decide whether a gate may ask a question at all. Absent ⇒ interactive
-# ⇒ byte-identical to every run before the key existed.
+# (`hooklib/_run_driver.py`) to decide whether a gate may ask a question at all. Absent ⇒ interactive.
 #
 # `agent.io` is the INPUT half of the same idea `render_actions` is the output half of: what the
 # agent can be HANDED, declared instead of discovered. `input:` lists the MESSAGE CONTENT PART
@@ -733,7 +732,7 @@ def _check_root_keys(config: dict[str, Any]) -> list[Finding]:
     return findings
 
 
-#: The declarable run driver shapes, in lockstep with ``hooks/_run_driver.py`` MODES (a test asserts
+#: The declarable run driver shapes, in lockstep with ``hooklib/_run_driver.py`` MODES (a test asserts
 #: the two are equal). ``interactive`` is the DEFAULT and the absent-key meaning: a config that
 #: declares nothing here behaves exactly as every config did before the key existed.
 _RUN_DRIVER_MODES = ('interactive', 'headless')

@@ -23,7 +23,7 @@ credential. The file lives in the account's home directory; a ``HOME`` that name
 
 On native Windows the file goes under the profile folder the operating system names (``SHGetKnownFolderPath``), never
 ``HOME`` or ``USERPROFILE``. NTFS has no mode bits, so the folder is cut to the user's account on every save and the
-file is cut to the account before the token goes in (``hooks/_private_files.py``, with the calls of ``hooks/_winsec.py``),
+file is cut to the account before the token goes in (``hooklib/_private_files.py``, with the calls of ``hooklib/_winsec.py``),
 and it is written through a temporary file moved into place. A symlink or junction at the directory or the file is
 refused. A read refuses a file or folder another account owns or whose access list allows anyone but the user, SYSTEM
 and Administrators. Run it from PowerShell or Windows Terminal: Git Bash's mintty is not seen as a terminal.
@@ -55,7 +55,7 @@ from pathlib import Path
 from typing import NoReturn, TextIO
 
 _PLUGIN = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_PLUGIN / "hooks"))
+sys.path.insert(0, str(_PLUGIN / "hooklib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _login_store

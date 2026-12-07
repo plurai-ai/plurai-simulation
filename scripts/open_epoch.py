@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Open a new evidence epoch for a build — the ONE place that decides, and prunes.
 
-Called by whichever writer STAMPS the flow window first: `hooks/flow_autoarm.py` (Skill-tool
-entry), `hooks/flow_arm.py` (typed entry) or `scripts/flow-window.sh arm`. A same-name or driven
+Called by whichever writer STAMPS the flow window first: `hooklib/flow_autoarm.py` (Skill-tool
+entry), `hooklib/flow_arm.py` (typed entry) or `scripts/flow-window.sh arm`. A same-name or driven
 arm stamps nothing and never opens an epoch, so the prune runs once per entry; a same-name arm is a
 resume and calls `--resume`, which retires only that command's STOP rows.
 
@@ -49,7 +49,7 @@ from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
-_HOOKS = str(_HERE.parent / 'hooks')
+_HOOKS = str(_HERE.parent / 'hooklib')
 if _HOOKS not in sys.path:
     sys.path.append(_HOOKS)
 

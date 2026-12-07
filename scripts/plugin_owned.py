@@ -3,7 +3,7 @@
 The plugin keeps its own marks out of the customer's agent inputs: ``.gitignore`` (a managed block), ``.claude/settings.local.json``
 (the session's grants) and the Cursor CLI hook file. The first two are skipped whole. The hook file is the customer's file that the
 plugin adds to: Cursor CLI's TUI runs a plugin's ``beforeSubmitPrompt`` and ``stop`` hooks only when a hook file has an entry for
-the event, and ``hooks/cursor_hook_file.py`` adds a no-op ``true`` entry for each. Only those entries are the plugin's. A hook file
+the event, and ``hooklib/cursor_hook_file.py`` adds a no-op ``true`` entry for each. Only those entries are the plugin's. A hook file
 that holds nothing else is the plugin's alone; a customer's own entries stay in the agent's inputs.
 
 The test is the entry's content, ``{"command": "true"}`` under ``beforeSubmitPrompt`` or ``stop``, not a record of what the writer
@@ -25,7 +25,7 @@ from typing import Any, Optional
 #: The hook file's path under a workspace, with forward slashes.
 CURSOR_HOOK_FILE = ".cursor/hooks.json"
 
-#: The events the writer adds an entry for, and the entry it adds (``hooks/cursor_hook_file.py`` ``EVENTS`` and ``NO_OP``). Spelled
+#: The events the writer adds an entry for, and the entry it adds (``hooklib/cursor_hook_file.py`` ``EVENTS`` and ``NO_OP``). Spelled
 #: here because the writer lives under ``hooks/``, which a bare script interpreter does not import; a test pins both.
 _WRITER_EVENTS = ("beforeSubmitPrompt", "stop")
 _WRITER_ENTRY = {"command": "true"}

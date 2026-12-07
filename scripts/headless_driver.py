@@ -12,13 +12,13 @@ IT COMPOSES, IT DOES NOT REIMPLEMENT
 ------------------------------------
 * ``scripts/flow-window.sh`` owns arming and closing. Headless arming is the SAME arm — the driver
   runs the script rather than writing markers, because a raw marker write is the shape the
-  auto-mode permission classifier denies (see ``hooks/_workdir.py``).
+  auto-mode permission classifier denies (see ``hooklib/_workdir.py``).
 * ``scripts/poll_job.sh`` owns every blocking wait on a backend job. Its header records why: the
   sleep lives INSIDE the script and in the FOREGROUND (the old recipe's background wait overlapped
   its own poll — "~25 polls burning ~75 tool calls"), it prints the SERVER's ``elapsed_seconds``,
   and **its exit code is the result**. So this driver never pipes it, never captures it, and never
   re-rolls a poll of its own; a driver that did would re-acquire all three bugs at once.
-* ``hooks/_run_driver.py`` owns the declaration and the typed findings. The driver exports the
+* ``hooklib/_run_driver.py`` owns the declaration and the typed findings. The driver exports the
   accepted env alias (``PLURAI_SIM_NONINTERACTIVE=1``) so a workspace that has not yet declared
   ``workspace.run_driver: headless`` still runs headless — and an explicit
   ``workspace.run_driver: interactive`` still WINS, which is the precedence the whole feature rests
@@ -85,7 +85,7 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO / "hooks"))
+sys.path.insert(0, str(REPO / "hooklib"))
 
 import _client_handshake  # noqa: E402 - scripts/ is this file's own directory, first on sys.path
 import _command_run  # noqa: E402
@@ -628,7 +628,7 @@ def main(argv: list[str] | None = None) -> int:
     phases = [phase_by_name(n) for n in names]
 
     env = dict(os.environ)
-    # The ACCEPTED ALIAS, not a second switch: `hooks/_run_driver.py` reads it as a declaration
+    # The ACCEPTED ALIAS, not a second switch: `hooklib/_run_driver.py` reads it as a declaration
     # of `headless`, and an explicit `workspace.run_driver: interactive` still overrides it — so a
     # workspace that deliberately wants a human is not un-interactived by this driver.
     env["PLURAI_SIM_NONINTERACTIVE"] = "1"

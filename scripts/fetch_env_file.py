@@ -15,8 +15,8 @@ removed (it belongs to another world), and it is recorded in `<out-dir>/fetch_fa
 as the coverage gap it is. Reasons: `backend_has_no_paged_read`, `sha256_mismatch`, `file_changed_during_read`,
 `not_in_env`, `backend_unreachable` (transport, a refused bearer, any other HTTP status).
 
-The base and the bearer come from the plugin's one resolver (`hooks/_login_store.py`, through
-`hooks/url_guard.py`), as for every REST script here; a redirect is an answer, never a hop.
+The base and the bearer come from the plugin's one resolver (`hooklib/_login_store.py`, through
+`hooklib/url_guard.py`), as for every REST script here; a redirect is an answer, never a hop.
 
 Exit: 0 every path fetched · 1 some path not fetched (never a stop: the gate stays advisory) · 64 usage.
 Stdlib-only.
@@ -37,7 +37,7 @@ from typing import Callable
 from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / 'hooks'))
+sys.path.insert(0, str(HERE.parent / 'hooklib'))
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 

@@ -1,6 +1,6 @@
 # Third-party notices
 
-The Plurai Simulation Plugin includes third-party software inside its report page (`scripts/report/index.html`, simulation-report 0.56.12). These components stay under their own licenses, reproduced below. The plugin's own [LICENSE](LICENSE) does not apply to them and does not limit the rights these licenses give you.
+The Plurai Simulation Plugin includes third-party software inside its report page (stored in pieces as `scripts/report/index.html.00` and on, simulation-report 0.56.12). These components stay under their own licenses, reproduced below. The plugin's own [LICENSE](LICENSE) does not apply to them and does not limit the rights these licenses give you.
 
 | Component | Version | License |
 | --- | --- | --- |

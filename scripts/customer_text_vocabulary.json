@@ -12,7 +12,7 @@
     "every kind), `say_instead` (the rewrite the violation asks for), `unless_line` (optional regex, case-insensitive: a line it matches is",
     "the term's sanctioned use), `unless_block` (optional regex, case-insensitive: a line it matches opens a block that is the term's sanctioned use, the bullet lines that follow it, e.g. the \"Done so far\" list of a stop message, whose lines name what exists with its id). `artifacts{}`: kind -> {path?, reader, under?}; `under: scored_run` reads the path in the",
     "scored run's dir and each of its trial dirs; a kind with no `path` is read only from the text handed in (`final_chat`: the hand-off",
-    "message, checked by hooks/report_guard.py); `report_page` reads every prose text the filled page embeds but the files its `skip`",
+    "message, checked by hooklib/report_guard.py); `report_page` reads every prose text the filled page embeds but the files its `skip`",
     "names: transcripts (the agent's and the simulated user's own words), the eval set's judge-facing rubric (evals.md is its",
     "customer rendering, read as `evals_md`), the scenario files that are the customer's voice or world (the persona, the",
     "opening line, the agent's context, the starting and final records), and verdicts.json, the graders' record: the judge's",

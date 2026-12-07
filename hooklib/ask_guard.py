@@ -39,7 +39,7 @@ DESIGN INVARIANTS
   degrades to the environment variable and then to the cwd cascade. The verdict depends only on
   the marker files, and the guard never reads the questions.
 * **Harness-neutral.** The guard takes an ``Event`` and returns a ``Decision``; how each harness
-  spells the ask tool and the deny lives in ``registry.py`` and ``hooks/_harness/``.
+  spells the ask tool and the deny lives in ``registry.py`` and ``hooklib/_harness/``.
 * **A decision, or no opinion** (allow is ``none``, same as url_guard).
 
 CODEX. A Codex flow holds its gates with a turn-ending ask: the model sanctions the gate, asks (as one

@@ -9,7 +9,7 @@ all of its analytics.md, and every text the filled report.html embeds but the cu
 `skip_fields` keys) against the typed internal vocabulary in that file,
 plus one structural rule: fixes.md lists agent fixes only — a section homed to an internal home (test-setup, mock-env) or
 headed as a test-setup follow-up belongs in `fixes_md.internal_file`. A kind with no `path` (the final chat message) is
-read only from the text handed to `text_violations` (`hooks/report_guard.py` hands it the hand-off).
+read only from the text handed to `text_violations` (`hooklib/report_guard.py` hands it the hand-off).
 
 `check` also prints ADVICE on fixes.md's copy, one `WARN <path> — …` line each, which never changes the exit code
 (`copy_warnings`: an issue title or an impact line off its rule in `gap_copy`, an agent issue with no filed finding).
@@ -109,8 +109,8 @@ def terms(data: Mapping) -> list[Term]:
 _LIST_ITEM = re.compile(r'[ \t]*[-*+][ \t]')
 _URL = re.compile(r'https?://[^\s)\]>"\']+', re.IGNORECASE)
 def _backend_host() -> str | None:
-    """The host of the resolved backend (`hooks/_login_store.py`); a link to it is ours, whatever id it carries."""
-    hooks = str(Path(__file__).resolve().parent.parent / 'hooks')
+    """The host of the resolved backend (`hooklib/_login_store.py`); a link to it is ours, whatever id it carries."""
+    hooks = str(Path(__file__).resolve().parent.parent / 'hooklib')
     if hooks not in sys.path:
         sys.path.insert(0, hooks)
     try:

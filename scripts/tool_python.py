@@ -31,7 +31,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooks'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooklib'))
 import _platform  # noqa: E402
 
 #: Per toolset, the exact distributions its scripts import. Pinned: a check's verdict must not move with a release.

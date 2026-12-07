@@ -257,7 +257,7 @@ def _design_span(text: str) -> str:
     return ''
 
 
-#: What the scenario generator receives from the bench by file (`hooks/_gen_inputs.py` `INPUT_DOC_SOURCES`): a design line
+#: What the scenario generator receives from the bench by file (`hooklib/_gen_inputs.py` `INPUT_DOC_SOURCES`): a design line
 #: naming one of these names a file the generator reads.
 GENERATOR_INPUT_FILES = frozenset({
     'simulation_prd.md', 'plurai.config.yaml', 'scenario_variables.yaml', 'scenario_state_schema.yaml', 'inputs_schema.yaml',

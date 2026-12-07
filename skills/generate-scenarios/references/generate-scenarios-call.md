@@ -32,7 +32,8 @@ generate_scenarios_start(
     inputs_schema_yaml=<text or None>,   # written by /extract-scenario-variables when simulate.py's hooks are Pydantic-typed;
     outputs_schema_yaml=<text or None>,  # they pin exact field names/shapes so the backend doesn't re-infer them from prose (refine forwards them too)
     count=<int>,
-    interest=<str or None>,
+    interest=<str or None>,          # the `interest` that `scenario_asks.py args` prints: your steer plus the user's stored guidance
+    scenario_asks=<list[str] or OMIT>,  # the user's own scenario asks, exactly as `scenario_asks.py args` prints them; OMIT when the list is empty (see below)
     steering_demands=<list[dict] or None>,  # the CHECKABLE half of the same steer (see below); omit when nothing you asked for is mechanical
     random_seed=<int or None>,
     document_generation=<bool>,      # True iff .document_fields exists or the schema declares a generated_document field (see below)
@@ -64,12 +65,18 @@ generate_scenarios_start(
 
 ## The refine lane (`/refine-scenarios`, materializing an adapted request)
 
-Same call, three declared differences — a lane, not a second contract:
+Same call, four declared differences — a lane, not a second contract:
 
 - **`adapt_request=<adapt_request from end_scenarios_session>` is ADDED.** It carries the
   accumulated refinement request that the session produced.
-- **`interest` is OMITTED.** `interest` and `adapt_request` are **mutually exclusive** — the
-  backend ignores `interest` entirely when `adapt_request` is present. Do not pass both.
+- **`adapt_graph_delta=<adapt_graph_delta from end_scenarios_session>` is ADDED**, verbatim, and
+  omitted when it is null. It is the graph change the user approved in the preview, and the build
+  applies it as given when it fits the graph this call builds; otherwise (or on a backend that does
+  not take it) the build re-adapts from `adapt_request` and the job warns. It requires `adapt_request`.
+- **`interest` carries no new steer.** Run `scenario_asks.py args` WITHOUT `--interest` (below). The
+  refinement request is the steer on this lane; `interest` carries the user's stored guidance and steers every
+  author beside it. When the build re-adapts from `adapt_request`, `interest` is folded into that re-adaptation
+  too; when it applies `adapt_graph_delta`, `interest` only steers the authors (the job warns).
 - **The upload ids are re-stashed from disk first** (the same `plurai stash-doc` block, with its
   runner check, its `echo` and its marker-removal and failure handling, that `/refine-scenarios` runs before
   the call). **That
@@ -82,9 +89,7 @@ Same call, three declared differences — a lane, not a second contract:
   `data_profile_markdown=`) exactly as the comments above prescribe.
 
 Everything else — which arguments are required, how each value is chosen, what an absent marker
-means — is the same list above. There is no second signature. The non-determinism caveat on the
-adaptation itself (the materialized graph may differ from the preview the user approved) stays in
-`/refine-scenarios`' own body, next to the preview it is about.
+means — is the same list above. There is no second signature.
 
 ## `ledger_version` — the pin, and what to do when it is refused
 
@@ -98,6 +103,39 @@ reads the pin the same way and answers a refusal the same way; it never retries 
 These are the arguments whose rule is "the marker decides whether it is passed at all". The body
 of `/generate-scenarios` carries the decision (pass / omit) and the consequence of getting it
 wrong; the states are enumerated here.
+
+### `scenario_asks` and `interest` — the user's asks and guidance, from the ledger
+
+The backend keeps no memory between jobs, so the plugin keeps every specific scenario the user asked for, and every
+set-wide guidance line, in `$WORKDIR/.scenario_asks.json`. Run each subcommand as
+`bash "${CLAUDE_PLUGIN_ROOT}/scripts/bin/plurai-in-workdir" python3 "${CLAUDE_PLUGIN_ROOT}/scripts/scenario_asks.py" <subcommand>`:
+
+- each specific scenario the user asks for, at any point → `add --ask "<the ask, in their words>"`, one per scenario;
+  a set-wide style or constraint → `--guidance "<the line>"`, never a specific scenario. Every ask and line the user
+  made goes in ONE `add` call (`add --ask "<ask>" --ask "<ask>" --guidance "<line>"`);
+- an ask or line the user withdraws → `drop --ask "<text>"` / `drop --guidance "<text>"`, only on their word (`list`
+  prints both);
+- before every call → `args --interest "<this call's interest, or omit the flag>"` prints
+  `{"scenario_asks": [...], "interest": ...}`: every ask, open ones first, and `interest` with the guidance lines
+  appended. Pass both exactly as printed; omit `scenario_asks` when the list is empty and `interest` when it is null.
+
+The backend gives each ask one slot as that slot's top-priority request, in list order (open asks first); the batch's
+other slots walk the graph as usual, and asks beyond the batch are named in the job warnings. `interest` re-weights
+flows the graph already has and steers every author; a specific scenario quoted verbatim in it is lifted into an ask
+by the backend, but specific scenarios belong in `scenario_asks`. Once the job is `done`:
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" job_status '{"id": "<the job id>"}' \
+  | python3 "${CLAUDE_PLUGIN_ROOT}/scripts/scenario_asks.py" record-result -
+```
+
+It marks each ask the set delivered and prints `DELIVERED <n> of <m> ask(s) in this set`, then one
+`NOT DELIVERED: <ask> (<reason>)` line per ask the set lacks: tell the user each one in a plain sentence, the ask,
+that this set lacks it, and why. A `CHECK: <ask> (<note>)` line is a delivered ask the backend's auditor doubted:
+mention it as worth a look, not as missing. A `FROM INTEREST, not recorded:` line is a scenario the backend found in `interest`;
+it is not in the ledger and changes nothing. Exit 3 means the job carries no `scenario_asks` rows (job not done, an
+older backend, or no ledger published): say the asks were sent and their delivery is unverified.
 
 ### `env_id` — the env the set is authored for
 

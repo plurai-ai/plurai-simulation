@@ -154,7 +154,7 @@ def page_set(workdir: Path) -> Optional[str]:
 
 # ── the backend ───────────────────────────────────────────────────────────────
 def server_url() -> str:
-    """The REST base of the resolved backend (`hooks/_login_store.py`); '' when none."""
+    """The REST base of the resolved backend (`hooklib/_login_store.py`); '' when none."""
     return url_guard().server_url()
 
 
@@ -172,7 +172,7 @@ def _split_refusal(server: str, workdir: Path) -> Optional[str]:
 def _get_json(url: str) -> Any:
     """One GET; the bearer comes from the resolver and is never logged.
 
-    The bearer goes only to a backend the session was bound to (the session pin, hooks/session_pin.py), and
+    The bearer goes only to a backend the session was bound to (the session pin, hooklib/session_pin.py), and
     a redirect is an answer, never a hop."""
     token = url_guard().bearer(url)
     if token and not url_guard().is_backend_url(url):
@@ -183,8 +183,8 @@ def _get_json(url: str) -> Any:
 
 
 def url_guard() -> Any:
-    """``hooks/url_guard.py``, loaded by path: the one answer to "may the bearer go to this URL"."""
-    hooks = str(HERE.parent / 'hooks')
+    """``hooklib/url_guard.py``, loaded by path: the one answer to "may the bearer go to this URL"."""
+    hooks = str(HERE.parent / 'hooklib')
     if hooks not in sys.path:
         sys.path.insert(0, hooks)
     import url_guard  # noqa: PLC0415 - found through the line above

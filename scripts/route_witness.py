@@ -28,7 +28,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills' / 'simulation-setup-agentforce' / 'scripts'))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'hooks'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'hooklib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _no_redirect  # noqa: E402 - the opener that stamps the plugin on every request and never follows a redirect

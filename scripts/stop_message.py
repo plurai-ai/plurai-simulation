@@ -417,7 +417,7 @@ def _backend_url() -> str:
     """The API root of the session's backend: the resolved pair's, else the one the MCP server dials, which holds when the
     login cannot complete the pair. Only its host is used, and only to pick a row, so a url a command sets for itself
     can select a listed page and can never name a new one."""
-    hooks = str(Path(__file__).resolve().parent.parent / 'hooks')
+    hooks = str(Path(__file__).resolve().parent.parent / 'hooklib')
     if hooks not in sys.path:
         sys.path.insert(0, hooks)
     try:
@@ -587,7 +587,7 @@ def contact_message(done: list[str]) -> str:
     return text_message(CONTACT_TEXT, done)
 
 
-#: The halt kinds a printed stop records in a /simulate plan (`hooks/_run_driver.py` STOP_*): the capacity kind also holds
+#: The halt kinds a printed stop records in a /simulate plan (`hooklib/_run_driver.py` STOP_*): the capacity kind also holds
 #: the unavailable stop and `credit-unavailable`, whose text is the contact hand-off but whose halt the next typed message
 #: lifts.
 HALT_CONTACT, HALT_CAPACITY, HALT_CREDIT = 'contact', 'capacity', 'credit'
@@ -601,7 +601,7 @@ def record_stop(kind: str, args: list[str]) -> None:
     """Halt the session's /simulate plan on the stop this script just printed (`simulate_continue.record_printed_stop`), so
     the job-start gate and the Stop hook see a stop whether or not the model's final message says it. Best-effort: a
     session with no plan, or a store that cannot be read, leaves the printed text as the only effect."""
-    hooks = str(Path(__file__).resolve().parent.parent / 'hooks')
+    hooks = str(Path(__file__).resolve().parent.parent / 'hooklib')
     if hooks not in sys.path:
         sys.path.insert(0, hooks)
     try:

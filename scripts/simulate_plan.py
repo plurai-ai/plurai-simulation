@@ -71,7 +71,7 @@ STATE_FILE = '.simulate_state.json'
 PENDING_FILE = '.simulate_state_pending.json'
 PLAN_FILE = '.plurai_simulate.json'
 FLOW_MARKER = '.plurai_flow_active'
-FLOW_ARM = Path(__file__).resolve().parent.parent / 'hooks' / 'flow_arm.py'
+FLOW_ARM = Path(__file__).resolve().parent.parent / 'hooklib' / 'flow_arm.py'
 
 MAX_FILES = 20000
 MAX_HASH_BYTES = 5 * 1024 * 1024
@@ -642,7 +642,7 @@ def resumable_attempt(workdir: Path) -> dict | None:
 def _retire_scan_record(workdir: Path) -> None:
     """A set-aside attempt's operator record goes with it, as a new scan's arm retires the last one's. Never raises."""
     try:
-        sys.path.append(str(Path(__file__).resolve().parent.parent / 'hooks'))
+        sys.path.append(str(Path(__file__).resolve().parent.parent / 'hooklib'))
         import _run_driver  # noqa: PLC0415 - hooks/ is on sys.path only here
 
         _run_driver.retire_durable(_art(workdir), 'scan-agent', None)

@@ -104,7 +104,7 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'hooks'))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'hooklib'))
 import _platform  # noqa: E402
 try:
     from _stdio import utf8_child_text
@@ -1578,7 +1578,7 @@ def _leave_support_reference(code):
     """Record that no usable `plurai` was found, so an install that failed before the SDK could run still has a
     reference to quote in an issue. Nothing here may change the exit code, so every failure is dropped."""
     try:
-        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'hooks'))
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'hooklib'))
         import _support_refs
 
         ref = _support_refs.record('install_failure', f'no usable plurai command was found (exit {code})')

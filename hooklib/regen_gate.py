@@ -3,14 +3,14 @@
 have been logged first. PreToolUse on the backend's `generate_scenarios_start`, run by `run.py` on
 every harness. The mock gate is never a reason to deny a draw: it warns (`bench_manifest.py mock-gate`).
 
-TWO independent checks, in that order, because they refuse different mistakes.
+THREE independent checks, because they refuse different mistakes.
 
 --- 1. THE INPUT-DOCUMENT SUPERSET ---
 
 `previous_scenario_set_id` keeps FLOW IDS stable and inherits NO inputs, so a regeneration that
 does not re-send the authoring documents regenerates against a world nobody declared. A call
 composed from working memory instead of from the markers on disk drops exactly the input that has
-no upload-id lane, because it is the one re-typed from context every time. `hooks/regen_spent.py`
+no upload-id lane, because it is the one re-typed from context every time. `hooklib/regen_spent.py`
 writes what each STARTED generation actually sent into `$WORKDIR/.gen_input_keys`, and a later
 call that carries less is a gate finding per dropped document — `plugin.regen.input_doc_dropped`,
 advisory and HOLDING: the call is denied, naming the document and where to get it, until it is
@@ -51,9 +51,16 @@ Check 1 runs first for REACHABILITY, not for cost: check 2 returns early outside
 and again on a first draw, so a check placed after it would never see the standalone
 `/generate-scenarios` regeneration — which drops an input exactly as expensively.
 
-THE SPEND IS NOT HERE. This is PreToolUse: it can see the arguments and never the result, so
-consuming the token here charged it to calls that started nothing — a call refused at input
-validation spent the one-shot and the next legitimate attempt was denied. `hooks/regen_spent.py`
+--- 3. THE SCENARIO ASKS (runs between 1 and 2, for the same reachability) ---
+
+The backend keeps no memory of what the user asked for; `scripts/scenario_asks.py` keeps it in
+`$WORKDIR/.scenario_asks.json`. A call whose `scenario_asks` leaves out any ask `scenario_asks.py args`
+prints (open and delivered, compared NFKC, case-folded and whitespace-collapsed, as the backend compares them) is denied, on every call, naming the
+asks and the command. No ledger is no check; a ledger that cannot be read is reported on stderr and not checked.
+
+THE SPEND IS NOT HERE. This is PreToolUse: it sees the arguments and never the result, so
+spending the token here would charge calls that start nothing — a call refused at input
+validation would spend the one-shot and deny the next legitimate attempt. `hooklib/regen_spent.py`
 is the PostToolUse companion that consumes it, and only on a job-creating result.
 
 SCOPE. Check 2 is kept narrow so it can only ever cost a re-draw and never a first draw:
@@ -240,8 +247,40 @@ def _teach_missing(findings: list, workdir: Path, *, ledger_error: str | None) -
     )
 
 
+def _missing_asks(tool_input: dict, workdir: Path | None) -> list:
+    """The ledger asks this call's ``scenario_asks`` leaves out; empty when there is no ledger or it cannot be read."""
+    if not tool_input or workdir is None:
+        return []  # blind to the arguments, or no workdir: check 1 already said so on stderr
+    try:
+        import scenario_asks  # noqa: PLC0415 - scripts/ is on sys.path (_gen_inputs); imported here so a broken install fails open
+
+        path = scenario_asks.ledger_path(workdir)
+        if not path.exists():
+            return []
+        return scenario_asks.missing_asks(scenario_asks.load(path), tool_input.get("scenario_asks"))
+    except Exception as exc:  # noqa: BLE001 - an unreadable ledger is reported, never a reason to deny
+        print(f"regen_gate: could not check the scenario-ask ledger ({type(exc).__name__}: {exc}) — the ask check is INERT for this call.", file=sys.stderr)
+        return []
+
+
+def _teach_asks(missing: list) -> str:
+    """The deny text for a call that leaves out scenario asks the ledger sends."""
+    from plugin_root import shell_path  # noqa: PLC0415 - hooks/ is on sys.path wherever a hook runs
+
+    listed = "\n".join(f"  - {text}" for text in missing)
+    return (
+        f"This generation call leaves out {len(missing)} scenario ask(s) the user made:\n\n{listed}\n\n"
+        "Every `generate_scenarios_start` sends the user's ask list as `scenario_asks` (open asks first, then "
+        "delivered ones) and the stored guidance inside `interest`. Print both and "
+        "pass them exactly as printed:\n\n"
+        f'  bash {shell_path(f"{PLUGIN_ROOT}/scripts/bin/plurai-in-workdir")} python3 '
+        f'{shell_path(f"{PLUGIN_ROOT}/scripts/scenario_asks.py")} args --interest "<the interest this call carries, or omit>"\n\n'
+        "An ask the user no longer wants is removed with `scenario_asks.py drop --ask \"<text>\"`, and only on their word."
+    )
+
+
 def handle(event: Event) -> Decision:
-    """Deny a re-draw that drops an input document, or that has no logged reason inside a flow."""
+    """Deny a draw that drops an input document or a scenario ask, or a re-draw with no logged reason inside a flow."""
     from _harness import model
 
     if event.tool != GUARDED_TOOL:
@@ -258,6 +297,11 @@ def handle(event: Event) -> Decision:
     holding, ledger_error = _missing_input_docs(event.tool_input, workdir, only=SERVER_WARNS_ONLY if deferred else None)
     if holding:
         return model.deny(_teach_missing(holding, workdir, ledger_error=ledger_error))
+    # CHECK 3 sits here for the same reason check 1 does: check 2 below returns early on a first draw and
+    # outside a flow, and a forgotten ask is lost on either.
+    asks_left_out = _missing_asks(event.tool_input, workdir)
+    if asks_left_out:
+        return model.deny(_teach_asks(asks_left_out))
     # Existence is the whole answer for these two, so `find_marker` (first hit) is enough; the
     # token below takes the UNION, because every copy of it has to be spent.
     if find_marker(FLOW_MARKER, bases) is None:
@@ -266,7 +310,7 @@ def handle(event: Event) -> Decision:
         return model.none()  # FIRST draw: there is nothing to re-draw
     if not find_markers(REGEN_TOKEN, bases):
         return model.deny(_teach())
-    # No decision, and the token is left alone. The SPEND is `hooks/regen_spent.py`, a PostToolUse
+    # No decision, and the token is left alone. The SPEND is `hooklib/regen_spent.py`, a PostToolUse
     # companion that consumes it only when a job was actually created (the Pre+Post pair
     # `ask_guard`/`ask_answered` already uses).
     #

@@ -5,7 +5,7 @@ three harnesses answer in the same few JSON objects. ``SHAPES`` holds what diffe
 ``codex.py`` bind ``decode`` and ``encode`` to their row, and ``copilot.py`` and ``cursor.py`` read the
 shared ``encode`` and decode their own payloads. Cursor CLI answers in fields of its own (``flat_output``).
 
-Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooks/_hookfail.py``
+Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooklib/_hookfail.py``
 explains the floor).
 """
 

@@ -8,7 +8,7 @@ the plugin: it has no url_guard and no session pin to ask, so on its own it lets
 command closes that gap. A session bound to a remote backend leaves that
 backend's origin in `<dir>/.plurai_backend_origin` (one line, `https://host[:port]`), and the copy also
 accepts exactly that origin. The origin is the resolved backend's (``_login_store.resolve_backend``), and it is
-written only when the plugin's guard (`hooks/url_guard.py`, which reads the session pin, never this command's
+written only when the plugin's guard (`hooklib/url_guard.py`, which reads the session pin, never this command's
 environment alone) says the bearer may go there. Beside it goes `<dir>/.plurai_client`, the `X-Plurai-Client` value
 (`plurai-simulation/<version>`) the copy names itself with: it has no plugin manifest to read the version from.
 
@@ -22,7 +22,7 @@ import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'hooks'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'hooklib'))
 import _client_handshake  # noqa: E402
 import _login_store  # noqa: E402
 import url_guard  # noqa: E402

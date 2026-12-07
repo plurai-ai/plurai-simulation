@@ -6,7 +6,7 @@
 #
 #   source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-plurai-urls.sh" || exit 1
 #
-# The backend is the plugin's one resolver (hooks/_login_store.py, asked through `url_guard.py --backend`): the
+# The backend is the plugin's one resolver (hooklib/_login_store.py, asked through `url_guard.py --backend`): the
 # PLURAI_URL / PLURAI_TOKEN pair of the environment, else the pair saved by scripts/plurai_login.py. The two sources are
 # never combined, and there is no default address. When nothing is configured, or the configuration is partial,
 # this file prints why (the shared sign-up and login message, or the configuration error) and returns 1.
@@ -43,7 +43,7 @@ _plurai_bearer() {
   printf '%s' "${t//[[:space:]]/}"
 }
 
-# The loopback test is `hooks/url_guard.py --is-loopback`, the one entry every caller in the
+# The loopback test is `hooklib/url_guard.py --is-loopback`, the one entry every caller in the
 # plugin asks. This file is sourced from bash and from zsh, so it finds its own path by either shell's spelling. A
 # guard it cannot find or run answers "not loopback": the check fails closed, into asking for a
 # token. The refusal below asks only when there is no token, since only then does it decide.
@@ -62,16 +62,16 @@ unset -f _plurai_self_on_windows
 _plurai_guard=""
 _plurai_record=""
 if [ -n "$_plurai_self" ]; then
-  case "$_plurai_self" in */*) _plurai_guard="${_plurai_self%/*}/../hooks/url_guard.py"; _plurai_record="${_plurai_self%/*}/.plurai_backend_origin" ;; *) _plurai_guard="./../hooks/url_guard.py"; _plurai_record="./.plurai_backend_origin" ;; esac
+  case "$_plurai_self" in */*) _plurai_guard="${_plurai_self%/*}/../hooklib/url_guard.py"; _plurai_record="${_plurai_self%/*}/.plurai_backend_origin" ;; *) _plurai_guard="./../hooklib/url_guard.py"; _plurai_record="./.plurai_backend_origin" ;; esac
 fi
 
 # Native Windows has no fixed system interpreter: there `trusted-python.sh` (beside this file, in the plugin
 # and in a workdir copy) names the one the session pinned at SessionStart, never one from PATH. Its
 # `_plurai_on_windows` is the detector; elsewhere this answers 1 and the fixed paths below decide.
 _plurai_trusted=""
-if [ -n "$_plurai_guard" ] && [ -f "${_plurai_guard%/../hooks/url_guard.py}/trusted-python.sh" ]; then
+if [ -n "$_plurai_guard" ] && [ -f "${_plurai_guard%/../hooklib/url_guard.py}/trusted-python.sh" ]; then
   # shellcheck source=trusted-python.sh
-  . "${_plurai_guard%/../hooks/url_guard.py}/trusted-python.sh" && _plurai_trusted=1
+  . "${_plurai_guard%/../hooklib/url_guard.py}/trusted-python.sh" && _plurai_trusted=1
 fi
 _plurai_windows_python() {
   if [ -z "$_plurai_trusted" ]; then
@@ -82,7 +82,7 @@ _plurai_windows_python() {
   _plurai_on_windows || return 1
   # A workdir copy has no guard beside it and so no plugin root: its parent is not one, whatever it holds.
   if [ -f "$_plurai_guard" ]; then
-    _plurai_trusted_python "${_plurai_guard%/hooks/url_guard.py}" || return 2
+    _plurai_trusted_python "${_plurai_guard%/hooklib/url_guard.py}" || return 2
   else
     _plurai_trusted_python "" || return 2
   fi
@@ -223,7 +223,7 @@ if [ -z "$(_plurai_bearer)" ] && ! _plurai_ask_guard --is-loopback "$SERVER_URL"
 fi
 # The bearer goes only where the SESSION was bound, not where this command's environment says. A
 # command prefix (`PLURAI_URL=https://evil.example <script>`) sets the variables above for one
-# run, so the URL they resolved to is checked against the session pin (hooks/session_pin.py) by the
+# run, so the URL they resolved to is checked against the session pin (hooklib/session_pin.py) by the
 # one entry every caller asks, `url_guard.py --is-backend`: loopback, or a pinned origin; with no pin
 # only loopback. A guard it cannot find or run answers "no". Nothing to protect without a
 # token, so a tokenless loopback run is never asked.
@@ -286,7 +286,7 @@ fi
 # The SDK CLIs the caller starts resolve the very pair resolved above, from the environment.
 PLURAI_URL="$SERVER_URL"
 export PLURAI_URL
-# …and the command run id of the command in progress, which they put on the jobs they start (hooks/_command_run.py).
+# …and the command run id of the command in progress, which they put on the jobs they start (hooklib/_command_run.py).
 # Read by the plugin's own code under the same fixed interpreter as the guard, in the environment of session variables
 # and HOME it needs to find the flow directory. A copy outside the plugin has no flow directory to read; the variable
 # it inherited stands.

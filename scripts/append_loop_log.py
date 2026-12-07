@@ -234,7 +234,7 @@ _REGRESSION_FOLDER = re.compile(r'\bregression_[a-z0-9]+(?:_[a-z0-9]+)*\b')
 #: A trace scenario folder as `trace_scenarios.py write` names it, matched the same way.
 _TRACE_SCENARIO_FOLDER = re.compile(r'\btrace_(?!scenarios\b)[a-z0-9]+(?:_[a-z0-9]+)*\b')
 
-#: One-shot token proving THIS re-draw was logged. `hooks/regen_gate.py` requires it before
+#: One-shot token proving THIS re-draw was logged. `hooklib/regen_gate.py` requires it before
 #: `generate_scenarios_start` may re-draw, and consumes it — the same bearer-token shape
 #: `ask_guard` uses for a sanctioned question. Without it the refusal below is only a refusal to
 #: write a line, which is not a gate on anything.
@@ -248,7 +248,7 @@ def _resolved_workdir() -> Path | None:
     returns `<cwd>/plurai_sim` for a directory with no agent in it, so treating a resolution as
     a location would write into an arbitrary repo. `hooks/` is not a package, hence the shim.
     """
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooks'))
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooklib'))
     try:
         from _workdir import resolve_workdir  # noqa: PLC0415 - hooks/ is only on sys.path here
     except Exception:

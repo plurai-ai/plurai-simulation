@@ -25,10 +25,10 @@
 #
 # ARM also prints the dropped-turn HEARTBEAT instruction — only when it actually STAMPED, and
 #   only until the cron EXISTS ($FLOWDIR/.flow_heartbeat_scheduled, written by
-#   hooks/pending_register.py when it observes the CronCreate — never by this script, which
+#   hooklib/pending_register.py when it observes the CronCreate — never by this script, which
 #   cannot know whether the call was made). Stop hooks do not fire when a turn
 #   ends on an API error, so the pending contract cannot catch a turn killed mid-response; the
-#   heartbeat is what re-drives the flow then, and hooks/flow_heartbeat.py blocks every firing
+#   heartbeat is what re-drives the flow then, and hooklib/flow_heartbeat.py blocks every firing
 #   that is not that rescue. Scheduling it needs a tool call, which no hook can make. The job is
 #   never deleted: a firing that outlives its flow finds no window and is blocked, and the job
 #   itself is session-only (`durable` is not passed and defaults to false), so it dies with this
@@ -36,16 +36,16 @@
 #   marker there is no hook to block a firing, so no heartbeat is asked for (`_heartbeat_notice`).
 #
 # ARM is a NO-OP on STATE when the window ALREADY names <command> — a re-arm is a resume, and the
-#   twin hook (hooks/flow_autoarm.py) has always treated it that way. Nothing is cleared and
+#   twin hook (hooklib/flow_autoarm.py) has always treated it that way. Nothing is cleared and
 #   nothing is pruned, so a resumed build keeps the CONFIRMED findings its own runs produced.
 #   It is NOT a no-op on the heartbeat instruction: a resume is exactly when the dropped-turn
 #   rescue matters, so `_heartbeat_notice` runs on that path too.
 #
 # ARM otherwise clears the stale ask/report residue, then STAMPS <command> over whatever the window
 #   holds — UNLESS the name already there DRIVES <command> as a sub-step (`_drivers_of()`,
-#   mirroring hooks/flow_arm.py FLOW_DRIVERS, which report_guard reads too): a driven skill
+#   mirroring hooklib/flow_arm.py FLOW_DRIVERS, which report_guard reads too): a driven skill
 #   must never clobber its driver's window, and a driven arm clears NOTHING (the residue is the
-#   driver's live state, its run driver findings included) — as hooks/flow_autoarm.py does. An arm that actually STAMPED also opens
+#   driver's live state, its run driver findings included) — as hooklib/flow_autoarm.py does. An arm that actually STAMPED also opens
 #   the evidence epoch through its ONE owner, scripts/open_epoch.py, which the hooks call too
 #   when they stamp first. A DRIVEN arm keeps the findings file.
 #   That owner also mints the command run id into $FLOWDIR (a resume keeps the window's own and mints only when it has none);
@@ -60,7 +60,7 @@
 #   marker on the tool call and never inspects the questions inside it, so a gate that needs
 #   several answers BATCHES them into that single call rather than sanctioning twice.
 #
-#   Inside a live /simulate run (a plan file in $FLOWDIR, hooks/_run_driver.py autonomous_plan) SANCTION answers the
+#   Inside a live /simulate run (a plan file in $FLOWDIR, hooklib/_run_driver.py autonomous_plan) SANCTION answers the
 #   run's decision gates itself, on every harness: the default is applied and recorded, no sanction is written, and
 #   the line printed tells the model to apply it and continue. A plain-text or form ask is not always seen by
 #   ask_guard, so the guard alone cannot hold that rule. A gate the run still asks (a credential, a fact only the
@@ -68,7 +68,7 @@
 #   above; a declared headless run driver keeps its own dispatch.
 #
 #   Where no hook can file the user's answer (a harness whose ask ends the turn, in the session whose start hook wrote the
-#   workspace's hook file and which has no prompt hook: ``hooks/_readiness.py no-prompt-hook``), SANCTION dispatches at this
+#   workspace's hook file and which has no prompt hook: ``hooklib/_readiness.py no-prompt-hook``), SANCTION dispatches at this
 #   step as a declared headless run driver does: nothing is sanctioned, the gate's default is applied (or the typed stop
 #   filed), and the row carries `why: first-session`. A session whose prompt hook runs still asks.
 #
@@ -76,11 +76,11 @@
 #   did not ask — the marker would otherwise silently authorize the next unrelated ask in the
 #   window, including a DRIVER's. Revoking a marker that is not there is a no-op, not an error.
 #   This subcommand exists so no skill text ever instructs a raw `rm` of a flow marker: a raw
-#   path write/delete is the shape the auto-mode classifier denies (see hooks/_workdir.py on
+#   path write/delete is the shape the auto-mode classifier denies (see hooklib/_workdir.py on
 #   the flow root's location).
 #
 # SIMULATE writes the /simulate run's plan ($FLOWDIR/.plurai_simulate.json) through its ONE writer,
-#   hooks/simulate_continue.py, so no skill text ever writes the file itself:
+#   hooklib/simulate_continue.py, so no skill text ever writes the file itself:
 #     begin <stages>   a fresh plan (stages ⊆ scan,traces,suite,run,fixes); clears halted and stalls
 #     done <stage>     only for a stage with no window of its own (a present-only run); exit 3 unless
 #                      the stage's file proof holds
@@ -104,13 +104,13 @@
 #   arm sweep; a new build retires its rows, a resumed build keeps them (scripts/open_epoch.py).
 #
 # READY is Step 0's readiness check, run right after `arm`: it prints `ready`, or one line per unmet
-#   check, each naming the fix (hooks/_readiness.py holds the checks). A `NOT READY` line stops the
+#   check, each naming the fix (hooklib/_readiness.py holds the checks). A `NOT READY` line stops the
 #   flow. A `SETUP (login)` or `SETUP (connect)` line is something the harness-setup skill fixes in the
 #   session: the flow runs the skill and goes on. Only the NOT READY lines print when any exist.
 #   The answer is in the printed lines and the exit status is 0 for all of them: a harness shows a non-zero exit to the
 #   user as an error. `--no-backend-tools` reports that the session's tool list has no backend tool, which no script can see.
 #   On Claude Code with the plugin's hooks skipped it prints `ready, limited (hooks off)`: the flow runs in limited
-#   mode (hooks/_readiness.py, ${CLAUDE_PLUGIN_ROOT}/docs/limited-mode.md), and the first time in the session the check
+#   mode (hooklib/_readiness.py, ${CLAUDE_PLUGIN_ROOT}/docs/limited-mode.md), and the first time in the session the check
 #   also prints a WARN line for the user and records `.hooks_degraded`, the key the limited-mode branches below read.
 #
 # HANDOFF is limited mode's stand-in for the Stop hook, run right after a hand-off: a NO-OP (silent) unless the session
@@ -137,16 +137,16 @@
 set -u
 
 FLOW_MARKER=".plurai_flow_active"
-# Records that THIS SESSION's heartbeat cron EXISTS — written by hooks/pending_register.py on an
+# Records that THIS SESSION's heartbeat cron EXISTS — written by hooklib/pending_register.py on an
 # observed CronCreate carrying flow_heartbeat.SENTINEL, never here (see the arm branch).
 # Session-scoped, swept only at session end.
 HEARTBEAT_SCHEDULED=".flow_heartbeat_scheduled"
 # Records that THIS SESSION cannot schedule the heartbeat (auto permission mode denies session
-# crons) — written by hooks/cron_gate.py at the denied call, or by hooks/denial_watch.py when
+# crons) — written by hooklib/cron_gate.py at the denied call, or by hooklib/denial_watch.py when
 # the classifier itself denied it. Session-scoped like the sentinel above, swept at session end.
 HEARTBEAT_UNAVAILABLE=".flow_heartbeat_unavailable"
 # Records that THIS window outlived its process, so its session-only cron is gone — written by
-# hooks/flow_cleanup.py at a SessionEnd that kept the window. Whichever arm prints the notice first
+# hooklib/flow_cleanup.py at a SessionEnd that kept the window. Whichever arm prints the notice first
 # consumes it, so a resumed flow gets exactly one instruction, even when a driven arm comes first.
 HEARTBEAT_LAPSED=".flow_heartbeat_lapsed"
 
@@ -174,7 +174,7 @@ elif [ -z "$ACTION" ] || [ -z "$ARG" ] || [ "$#" -gt 2 ]; then
   exit 64
 fi
 
-# THE driver table, mirroring hooks/flow_arm.py FLOW_DRIVERS: driven command -> the
+# THE driver table, mirroring hooklib/flow_arm.py FLOW_DRIVERS: driven command -> the
 # commands that invoke it as an inner sub-step. Keep the two in step — the hooks' tests
 # assert this half against that one.
 _drivers_of() {
@@ -192,7 +192,7 @@ _known_command() {
   esac
 }
 
-# Every gate a skill's own text may sanction — kept in lockstep with hooks/ask_guard.py
+# Every gate a skill's own text may sanction — kept in lockstep with hooklib/ask_guard.py
 # KNOWN_GATES (the tests assert equality) and pinned to the skills' own snippets. The sanction
 # marker is a bearer token written by the same model ask_guard polices, so the NAME is the only
 # machine-checkable part of one: refusing an unknown name HERE stops a self-minted consent gate
@@ -284,7 +284,7 @@ _fw_yaml_python() {
 _fw_unasked() {
   local why="${1:-}" applied lead lost
   rm -f "$FLOWDIR/.ask_sanctioned"
-  applied="$(_fw_yaml_python "$_here/../hooks/_run_driver.py" unasked "$ARG" "$FLOWDIR" "${ART:-}" ${why:+"$why"} 2>/dev/null)" || applied=""
+  applied="$(_fw_yaml_python "$_here/../hooklib/_run_driver.py" unasked "$ARG" "$FLOWDIR" "${ART:-}" ${why:+"$why"} 2>/dev/null)" || applied=""
   if [ "$why" = "headless" ]; then
     lead="run driver headless (${2:-}) — nobody answers an ask."
     lost="run driver headless — nobody answers an ask for '$ARG', and the record could NOT be written"
@@ -341,12 +341,12 @@ _read_window() {
 # same session does not undo. No hook can call CronCreate, so this is an instruction rather than
 # an action — the same shape as `sanction`'s "ask it now".
 # WHO is running this flow — the declared run driver, stamped beside the window exactly as the
-# hook halves stamp it (hooks/flow_arm.py, hooks/flow_autoarm.py). ONE resolver for all three, so
+# hook halves stamp it (hooklib/flow_arm.py, hooklib/flow_autoarm.py). ONE resolver for all three, so
 # a window armed through the shell cannot disagree with one armed through a hook about the mode it
 # ran under. Best-effort in every direction: the stamp is the run's RECORD, never a gate, so a
 # python3 that cannot run it leaves the arm untouched.
 _run_driver_stamp() {
-  _mode="$(_fw_yaml_python "$_here/../hooks/_run_driver.py" stamp "$FLOWDIR" 2>/dev/null)" || _mode=""
+  _mode="$(_fw_yaml_python "$_here/../hooklib/_run_driver.py" stamp "$FLOWDIR" 2>/dev/null)" || _mode=""
   # The interactive default is the ordinary session and needs no line; a declared run driver does.
   [ -n "$_mode" ] && [ "$_mode" != "interactive default" ] && echo "flow-window: run driver ${_mode}."
   _headless_advisory
@@ -354,12 +354,12 @@ _run_driver_stamp() {
 }
 
 # WHO owns the window: the harness process this call runs under and the workspace, recorded beside it
-# exactly as the hook halves record it (hooks/_open_flow.py OWNER, the owner test of scripts/run_start.py).
+# exactly as the hook halves record it (hooklib/_open_flow.py OWNER, the owner test of scripts/run_start.py).
 # A later prompt reads it to tell a flow that died from one still running in another terminal. A
 # same-name re-arm records it too: a resumed session has taken the window over. Silent, best-effort.
 _record_owner() {
   _fw_python -c 'import sys; sys.path.insert(0, sys.argv[1]); import _open_flow; sys.exit(_open_flow.main(sys.argv[2:]))' \
-    "$_here/../hooks" owner "$FLOWDIR" >/dev/null 2>&1 || true
+    "$_here/../hooklib" owner "$FLOWDIR" >/dev/null 2>&1 || true
 }
 
 # ADVISORY ONLY: the mode stays what was declared. Claude Code's print mode (`claude -p`) runs with
@@ -374,7 +374,7 @@ _headless_advisory() {
 }
 
 # Whether the harness has a scheduled-prompt tool to set the heartbeat with: Claude Code alone
-# (hooks/registry.py `has_heartbeat`, which hooks/tests/test_heartbeat_by_harness.py pins this to).
+# (hooklib/registry.py `has_heartbeat`, which hooks/tests/test_heartbeat_by_harness.py pins this to).
 # Elsewhere the notice below says nothing, not even a "skip this" line: the advice is for a tool the
 # model does not have.
 _has_heartbeat() {
@@ -382,7 +382,7 @@ _has_heartbeat() {
 }
 
 # Whether the plugin's hooks run in this session: a SessionStart marker in $FLOWDIR, and only there — the one rule
-# `ready` (hooks/_readiness.py), `_limited` and hooks/_workdir.py `limited_mode` all read. The hook writes its marker into the
+# `ready` (hooklib/_readiness.py), `_limited` and hooklib/_workdir.py `limited_mode` all read. The hook writes its marker into the
 # session's flow dir, and a shell that exports no session id has $FLOWDIR = $WORKDIR, so its own marker is still found.
 # A `.hooks_ready` in $WORKDIR beside a session-keyed $FLOWDIR may be one an earlier hooked session left behind: counting
 # it would let `ready` say limited while `handoff`/`end` say hooked (a stalled run) and ask for an ungated heartbeat.
@@ -390,15 +390,15 @@ _hooks_marked() {
   [ -e "$FLOWDIR/.hooks_ready" ]
 }
 
-# Limited mode (hooks/_workdir.py `limited_mode`): no Stop hook runs, so the flow closes its own window and continues a
+# Limited mode (hooklib/_workdir.py `limited_mode`): no Stop hook runs, so the flow closes its own window and continues a
 # /simulate run at its hand-off. Claude Code: Step 0's `.hooks_degraded` in $FLOWDIR, and no SessionStart marker there
 # (`_hooks_marked`); the positive key, never a missing marker alone: only `ready` writes the record, and only when it found
 # no marker. Cursor CLI: the session whose start hook wrote the workspace's `stop` entry, which the harness reads only at the
-# next start; hooks/_readiness.py `no-stop-hook` answers, the one rule `limited_mode` and the first-session notice share.
+# next start; hooklib/_readiness.py `no-stop-hook` answers, the one rule `limited_mode` and the first-session notice share.
 _limited() {
   case "$(_harness_name)" in
     claude) [ -e "$FLOWDIR/.hooks_degraded" ] && ! _hooks_marked ;;
-    cursor) _fw_python "$_here/../hooks/_readiness.py" no-stop-hook "$FLOWDIR" 2>/dev/null ;;
+    cursor) _fw_python "$_here/../hooklib/_readiness.py" no-stop-hook "$FLOWDIR" 2>/dev/null ;;
     *) return 1 ;;
   esac
 }
@@ -416,7 +416,7 @@ _close_window() {
   if [ "$1" = "generate-suite" ]; then
     _claimed=""
     [ "${PLURAI_AGENT_RESOLVED:-1}" = "1" ] && _claimed="${WORKDIR:-}"
-    if ! _fw_python "$_here/../hooks/_suite_window.py" release "$_claimed" "$FLOWDIR"; then
+    if ! _fw_python "$_here/../hooklib/_suite_window.py" release "$_claimed" "$FLOWDIR"; then
       echo "WARNING(flow-window): closed 'generate-suite' but its account-window claim was not released — it expires after 8 hours." >&2
     fi
   fi
@@ -434,7 +434,7 @@ _heartbeat_notice() {
     # It prints on every later arm of the session, and naming the call here is what would get it re-attempted and re-denied.
     :
   elif [ -e "$FLOWDIR/$HEARTBEAT_SCHEDULED" ]; then
-    # Silent: the sentinel is written by hooks/pending_register.py when it OBSERVES the cron, so the heartbeat exists and
+    # Silent: the sentinel is written by hooklib/pending_register.py when it OBSERVES the cron, so the heartbeat exists and
     # there is nothing to do. A line that names the call invites a second one.
     :
   else
@@ -456,14 +456,11 @@ case "$ACTION" in
       echo "flow-window: refusing to arm '$ARG' — no agent root resolved (PLURAI_AGENT_RESOLVED=0). See resolve-workdir.sh's ERROR above. 'cd <agent-path>' is what SELECTS a root; PLURAI_AGENT_PATH only NARROWS which roots may be adopted, so exporting it alone does not resolve one. Do both, in this same call, and re-run. Arming here would police a repository nobody named." >&2
       exit 1
     fi
-    # SAME-NAME RE-ARM = NO-OP, decided BEFORE anything is cleared. The hook twin already has
-    # exactly this branch (hooks/flow_autoarm.py: `if current == command: return 0`); this
-    # script only PRINTED `(was '$current')` and then stamped and pruned anyway.
-    #
-    # What that cost: a resumed build re-arms its own window, and the prune below took
-    # agent_findings.md back to its `potential` sections — destroying the CONFIRMED findings
-    # the build's own qualification runs had just produced, so the operator would have to reason
-    # around the skill's own instruction to avoid deleting live evidence.
+    # SAME-NAME RE-ARM = NO-OP, decided BEFORE anything is cleared, as in the hook twin
+    # (hooklib/flow_autoarm.py: `if current == command: return 0`). A same-name re-arm is a
+    # resume: it clears and prunes nothing, because the prune below would take agent_findings.md
+    # back to its `potential` sections and remove the CONFIRMED findings the resumed build's own
+    # qualification runs produced.
     #
     # The evidence epoch was decided by whichever writer STAMPED this window — usually the
     # entry hook, before this line ran (scripts/open_epoch.py).
@@ -491,7 +488,7 @@ case "$ACTION" in
       _heartbeat_notice
       exit 0
     fi
-    # A DRIVEN arm is a no-op on everything, like the hook twin (hooks/flow_autoarm.py): the residue
+    # A DRIVEN arm is a no-op on everything, like the hook twin (hooklib/flow_autoarm.py): the residue
     # below is the DRIVER's live state — its typed run driver findings above all — not a previous flow's.
     for driver in $(_drivers_of "$ARG"); do
       if [ "$current" = "$driver" ]; then
@@ -556,8 +553,8 @@ case "$ACTION" in
       exit 64
     fi
     _harness="$(_harness_name)"
-    _mode="$(_fw_yaml_python "$_here/../hooks/_run_driver.py" mode 2>/dev/null)" || _mode=""
-    if [ "${_mode%% *}" = "headless" ] && _fw_yaml_python "$_here/../hooks/_run_driver.py" turn-ending-ask "$_harness" 2>/dev/null; then
+    _mode="$(_fw_yaml_python "$_here/../hooklib/_run_driver.py" mode 2>/dev/null)" || _mode=""
+    if [ "${_mode%% *}" = "headless" ] && _fw_yaml_python "$_here/../hooklib/_run_driver.py" turn-ending-ask "$_harness" 2>/dev/null; then
       # Where a gate is held by ending the turn on the question (registry.CAPABILITIES `turn_ending_ask`), the ask is
       # plain text or the async tool, and neither reaches the ask guard in a form that
       # could dispatch it, so a declared headless run driver is dispatched at THIS step: nothing is
@@ -573,14 +570,14 @@ case "$ACTION" in
       # outside the armed flow's budget, a gate sanctioned with no window armed (except the knowledge-base
       # gates, _run_driver.UNWINDOWED_GATES), and a run with no live plan fall through to the sanction below;
       # so does a python that cannot run the helper, and the guard remains the second line where it sees the ask.
-      _applied="$(_fw_yaml_python "$_here/../hooks/_run_driver.py" autonomous "$ARG" "$FLOWDIR" "${ART:-}" 2>/dev/null)" && [ -n "$_applied" ] && {
+      _applied="$(_fw_yaml_python "$_here/../hooklib/_run_driver.py" autonomous "$ARG" "$FLOWDIR" "${ART:-}" 2>/dev/null)" && [ -n "$_applied" ] && {
         rm -f "$FLOWDIR/.ask_sanctioned"
         echo "flow-window: $_applied"
         exit 0
       }
     fi
-    if _fw_yaml_python "$_here/../hooks/_run_driver.py" turn-ending-ask "$_harness" 2>/dev/null \
-      && _fw_python "$_here/../hooks/_readiness.py" no-prompt-hook "$FLOWDIR" 2>/dev/null; then
+    if _fw_yaml_python "$_here/../hooklib/_run_driver.py" turn-ending-ask "$_harness" 2>/dev/null \
+      && _fw_python "$_here/../hooklib/_readiness.py" no-prompt-hook "$FLOWDIR" 2>/dev/null; then
       # The session that wrote the workspace's hook file has no prompt hook, so a question put here is never filed as answered
       # (`ask_answered` runs from the prompt hook, and a scope approval rests on its row): the gate takes its default.
       _fw_unasked first-session
@@ -611,7 +608,7 @@ case "$ACTION" in
     # The check never sees the bearer (_fw_python removes it); it is told only whether one was exported.
     _bearer_exported=""
     [ -n "${PLURAI_TOKEN:-}" ] && _bearer_exported=1
-    PLURAI_READINESS_TOKEN_PRESENT="$_bearer_exported" _fw_python "$_here/../hooks/_readiness.py" check "$ARG" "$FLOWDIR" ${3:+"$3"}
+    PLURAI_READINESS_TOKEN_PRESENT="$_bearer_exported" _fw_python "$_here/../hooklib/_readiness.py" check "$ARG" "$FLOWDIR" ${3:+"$3"}
     _status=$?
     # The answer is the printed lines. A harness shows a non-zero exit to the user as an error, so a check that ran exits 0
     # whether it printed `ready`, `SETUP` or `NOT READY`; only a check that could not run fails.
@@ -640,7 +637,7 @@ case "$ACTION" in
     [ "${PLURAI_AGENT_RESOLVED:-1}" = "1" ] && _sim_workdir="${WORKDIR:-}"
     for _base in "$FLOWDIR" "$_sim_workdir"; do
       if [ -n "$_base" ] && [ -f "$_base/.plurai_simulate.json" ]; then
-        _fw_python "$_here/../hooks/simulate_continue.py" handoff "$ARG" --flowdir "$FLOWDIR" --workdir "$_sim_workdir"
+        _fw_python "$_here/../hooklib/simulate_continue.py" handoff "$ARG" --flowdir "$FLOWDIR" --workdir "$_sim_workdir"
         exit $?
       fi
     done
@@ -656,14 +653,14 @@ case "$ACTION" in
     # `end` is an explicit stop: no hand-off is owed any more, so it closes the window a stage of this
     # run armed (or /simulate's own) — left armed, report_guard blocked the next turn end as mid-flow.
     # Only when this session holds a plan (no run, nothing it armed), and fail-open: the end itself landed.
-    # The names: `simulate` plus hooks/simulate_continue.py STAGE_OF_COMMAND's commands.
+    # The names: `simulate` plus hooklib/simulate_continue.py STAGE_OF_COMMAND's commands.
     _sim_plan=""
     if [ "$*" = "end" ]; then
       for _base in "$FLOWDIR" "$_sim_workdir"; do
         [ -n "$_base" ] && [ -f "$_base/.plurai_simulate.json" ] && _sim_plan=1
       done
     fi
-    _fw_python "$_here/../hooks/simulate_continue.py" "$@" --flowdir "$FLOWDIR" --workdir "$_sim_workdir"
+    _fw_python "$_here/../hooklib/simulate_continue.py" "$@" --flowdir "$FLOWDIR" --workdir "$_sim_workdir"
     _sim_rc=$?
     if [ "$_sim_rc" -eq 0 ] && [ -n "$_sim_plan" ]; then
       if current="$(_window)"; then

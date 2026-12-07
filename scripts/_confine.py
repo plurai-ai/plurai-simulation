@@ -4,7 +4,7 @@ A plugin script a model proposes and a user approves is read as "render this rep
 this file anywhere the user can". So an output path (`--out`, `--out-dir`) is confined to the
 directories the product works in: the session's project directory, the plurai workdir it resolved and
 the system temp directory, as the SessionStart hook recorded them in the session pin
-(`hooks/session_pin.py`). They are not read from the command's own environment or working directory,
+(`hooklib/session_pin.py`). They are not read from the command's own environment or working directory,
 which one command can change. Anything else is refused unless the caller passes
 `--allow-outside-workdir`, which says so in the command the user reads before approving it. With no
 pin there are no roots, so the flag is the only way to write, with one exception: a Claude Code session whose
@@ -47,9 +47,9 @@ def _roots() -> list[Path]:
     """The session's roots, from the pin recorded when it started; none when there is no pin.
 
     Not the working directory (a command can `cd`), not `WORKDIR` / `PLURAI_DIR` / `TMPDIR` (a command
-    prefix sets them): the pin holds what the session was bound to (`hooks/session_pin.py`).
+    prefix sets them): the pin holds what the session was bound to (`hooklib/session_pin.py`).
     """
-    hooks = str(Path(__file__).resolve().parent.parent / 'hooks')
+    hooks = str(Path(__file__).resolve().parent.parent / 'hooklib')
     if hooks not in sys.path:
         sys.path.insert(0, hooks)
     import session_pin  # noqa: PLC0415 - found through the line above
@@ -62,7 +62,7 @@ def _roots() -> list[Path]:
 
 def _unpinned_claude_session() -> bool:
     """Whether this is a Claude Code session with no pin because its hooks did not run (``session_pin``)."""
-    hooks = str(Path(__file__).resolve().parent.parent / 'hooks')
+    hooks = str(Path(__file__).resolve().parent.parent / 'hooklib')
     if hooks not in sys.path:
         sys.path.insert(0, hooks)
     import session_pin  # noqa: PLC0415 - found through the line above

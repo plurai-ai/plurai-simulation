@@ -93,7 +93,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooks'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooklib'))
 import _platform  # noqa: E402 - the plugin's one answer to "is this native Windows", and its UNC gate
 
 #: The managed block's delimiters. `BEGIN_PREFIX` is what LOCATES an existing block, and it is

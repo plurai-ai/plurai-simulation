@@ -13,7 +13,7 @@ The records are files beside the session's flow markers, which ``flow_cleanup`` 
 end. Both halves are best-effort: a record that cannot be written or read means a re-injected reason
 is treated as a user prompt, the behaviour without this module, and never a failed hook.
 
-Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooks/_hookfail.py``
+Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooklib/_hookfail.py``
 explains the floor).
 """
 

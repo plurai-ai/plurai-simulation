@@ -44,8 +44,8 @@ rather than rolled back: they are evidence of what the backend served, and a del
 indistinguishable from one never fetched.
 
 THE BEARER GOES ONLY TO THE CONFIGURED BACKEND. The backend and the token come from the plugin's one resolver
-(`hooks/_login_store.py`): there is no `--server` or `--token`. The token rides every request, so a backend that
-is not loopback and not the one the session was started with (the session pin, `hooks/session_pin.py`) is
+(`hooklib/_login_store.py`): there is no `--server` or `--token`. The token rides every request, so a backend that
+is not loopback and not the one the session was started with (the session pin, `hooklib/session_pin.py`) is
 refused before anything is requested, and a redirect from the backend is an error rather than a hop that
 carries the header along.
 `--out` must sit under the working directory, the plurai workdir or the temp directory, unless
@@ -74,7 +74,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts'))
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'hooks'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'hooklib'))
 
 import _confine  # noqa: E402 - after the sys.path lines it depends on
 import _no_redirect  # noqa: E402 - a redirect must not carry the bearer on

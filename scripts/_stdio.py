@@ -31,7 +31,7 @@ def _hooks_utf8_stdio():  # noqa: ANN202 - the hooks' function, whatever its sig
     ``sys.path`` entry that could shadow a script's own module."""
     module = sys.modules.get('_utf8_stdio')
     if module is None:
-        spec = importlib.util.spec_from_file_location('_utf8_stdio', Path(__file__).resolve().parent.parent / 'hooks' / '_utf8_stdio.py')
+        spec = importlib.util.spec_from_file_location('_utf8_stdio', Path(__file__).resolve().parent.parent / 'hooklib' / '_utf8_stdio.py')
         module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
         sys.modules['_utf8_stdio'] = module
         spec.loader.exec_module(module)  # type: ignore[union-attr]

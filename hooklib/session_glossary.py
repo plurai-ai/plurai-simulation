@@ -436,7 +436,7 @@ def render(harness: str, root: str = "", windows: WindowsShell | None = None, *,
 def _mark_session(event: Event) -> None:
     """Record in the session's flow directory that its hooks run, and which harness's they are.
 
-    Step 0's readiness check (``hooks/_readiness.py``) reads it: a session whose SessionStart hook
+    Step 0's readiness check (``hooklib/_readiness.py``) reads it: a session whose SessionStart hook
     never ran has none of the plugin's guards. Best effort: a session that cannot be marked is
     refused later by that check, which is the safe direction, so a failure here must not cost the
     session its glossary.

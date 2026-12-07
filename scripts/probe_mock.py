@@ -15,9 +15,9 @@
 A route you guess instead (`/execute`, `/<tool>`, `/api/...`) answers `Unknown: POST /<path>`, which
 says nothing about the mock: only the paths above are served. A `--tool` call with empty `--args`
 may come back as a validation error on the tool's arguments; that is still an answer from the
-running mock. The resolved bearer (`hooks/_login_store.py`) goes only to the backend this session is bound
+running mock. The resolved bearer (`hooklib/_login_store.py`) goes only to the backend this session is bound
 to: it is sent when `<mock_url>` has the scheme, host and port of an origin the session
-pin recorded and of the resolved backend (`hooks/session_pin.py`; none when there is no pin). A mock is served
+pin recorded and of the resolved backend (`hooklib/session_pin.py`; none when there is no pin). A mock is served
 at `<backend>/mock/<env_id>/`, so it shares the backend's origin; a loopback mock beside a remote backend gets no
 bearer. Any other origin gets no Authorization header, and the probe
 prints one line saying the token was withheld. A redirect is never followed, so the bearer cannot
@@ -46,7 +46,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooklib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _no_redirect  # noqa: E402 - the opener that stamps the plugin on every request and never follows a redirect
@@ -58,7 +58,7 @@ TIMEOUT_SECONDS = 20
 def _bearer_for(base: str) -> str:
     """The token to send to ``base``: the resolved one, only when ``base`` may receive it.
 
-    That is loopback or an origin the session pin recorded (``hooks/session_pin.py``), never what the
+    That is loopback or an origin the session pin recorded (``hooklib/session_pin.py``), never what the
     command's own environment says the backend is.
     """
     token = url_guard.bearer(base)

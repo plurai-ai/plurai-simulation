@@ -55,7 +55,7 @@ from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(1, str(HERE.parent / 'hooks'))
+sys.path.insert(1, str(HERE.parent / 'hooklib'))
 import _no_redirect  # noqa: E402 - a redirect must not carry the bearer on
 import corpus_coordinate  # noqa: E402 - sibling script: all three corpus marker shapes are read there
 import fix_verification  # noqa: E402 - sibling script: the fix plan's header and table grammar live there
@@ -973,7 +973,7 @@ def http_get(url: str) -> tuple[bytes, dict]:
     """GET with the resolved bearer (never argv). Raises on any failure.
 
     The URL comes from this command's environment, which a command prefix sets; the bearer goes only to
-    a backend the session was bound to (the session pin, hooks/session_pin.py), and a redirect is an
+    a backend the session was bound to (the session pin, hooklib/session_pin.py), and a redirect is an
     answer, never a hop."""
     token = url_guard.bearer(url)
     if token and not url_guard.is_backend_url(url):

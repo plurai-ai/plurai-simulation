@@ -1,7 +1,7 @@
 """The harness-neutral types a hook sees: the ``Event`` it is called with and the ``Decision`` it returns.
 
 Stdlib only, and importable under the oldest interpreter ``python3`` can resolve to (see
-``hooks/_hookfail.py``), so no syntax newer than 3.9.
+``hooklib/_hookfail.py``), so no syntax newer than 3.9.
 """
 
 from __future__ import annotations

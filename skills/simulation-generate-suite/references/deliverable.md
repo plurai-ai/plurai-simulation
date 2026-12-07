@@ -151,6 +151,10 @@ breadth is what the final batch is FOR — the same rule that refuses it during 
   contain. (Observed: both at once — a rebuilt graph plus a batch-relative string — and the
   PRD-mandated family the steer was meant to secure never shipped.)
 
+**The user's scenario asks ride this call too.** Compose the final `interest` first, then take `scenario_asks` and the
+`interest` to send from `scenario_asks.py args --interest "<that text>"` (the `scenario_asks` section of the call
+contract); after the job is done, run `record-result` and tell the user each ask the deliverable does not carry.
+
 <a id="typed-demands"></a>
 **PASS THE MECHANICAL HALF OF THAT STEER AS `steering_demands`, not only as prose.** Steering is
 the only channel by which a critic finding reaches the delivery batch, and prose has no delivery

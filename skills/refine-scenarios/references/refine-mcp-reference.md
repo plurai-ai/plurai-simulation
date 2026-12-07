@@ -20,25 +20,25 @@ refine_scenarios_start(
     outputs_schema_yaml=<text or None>,
     workspace_id=<bench workspace id>,  # ALWAYS — the stdout of: source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/workspace_id.py"
 )
-→ {session_id, turn, request_so_far, graph_diff{reweighted:{flow_id:int}, added_flows:[str], dropped_unknown:[str], no_op_reason:str|None}, flows}
+→ {session_id, turn, request_so_far, graph_diff{reweighted:{flow_id:int}, added_flows:[str], dropped_unknown:[str], no_op_reason:str|None}, flows, adapt_graph_delta}
 
 # Refinement turns (repeat until happy)
 interact_with_scenario_request(
     session_id=<session_id>,
     message=<refinement_message>,
 )
-→ {session_id, turn, request_so_far, graph_diff{reweighted:{flow_id:int}, added_flows:[str], dropped_unknown:[str], no_op_reason:str|None}, flows}
+→ {session_id, turn, request_so_far, graph_diff{reweighted:{flow_id:int}, added_flows:[str], dropped_unknown:[str], no_op_reason:str|None}, flows, adapt_graph_delta}
 
-# Finalize — get the accumulated adapt_request
+# Finalize — get the accumulated adapt_request and the previewed graph delta
 end_scenarios_session(session_id=<session_id>)
-→ {session_id, adapt_request, graph_diff{reweighted:{flow_id:int}, added_flows:[str], dropped_unknown:[str], no_op_reason:str|None}, note}
+→ {session_id, adapt_request, adapt_graph_delta, graph_diff{reweighted:{flow_id:int}, added_flows:[str], dropped_unknown:[str], no_op_reason:str|None}, note}
 
 # Materialize — the fourth call, NOT written out here.
 # generate_scenarios_start → Job envelope (poll via job_status until done; terminal
 # result carries full summary). Its parameter list lives in exactly one place:
 #   ${CLAUDE_PLUGIN_ROOT}/skills/refine-scenarios/references/generate-scenarios-call.md
-# (full list + the refine lane's three differences: adapt_request added, interest omitted,
-# upload ids re-stashed from disk first).
+# (full list + the refine lane's differences: adapt_request and adapt_graph_delta added,
+# interest carries only the stored guidance `scenario_asks.py args` prints, upload ids re-stashed from disk first).
 ```
 
 ## Failure modes + recovery
@@ -60,9 +60,14 @@ This table is CLASSIFICATION material for you, not text to relay — the user se
   request between turns. Expires when `end_scenarios_session` is called.
 - **adapt_request** — the finalized accumulated request string returned by
   `end_scenarios_session`; passed verbatim to `generate_scenarios_start` to
-  steer the materialization. Note: `generate_scenarios_start` re-runs the
-  adaptation as a fresh LLM call — the materialized graph reflects the same
-  request but synthesized flow ids / exact weights may differ from the preview.
+  steer the materialization.
+- **adapt_graph_delta** — the graph change the user approved, as JSON:
+  `{reweighted: {flow_id: weight}, added_flows: [flow node], added_edges: [edge]}`, or null.
+  Returned by `end_scenarios_session` and carried on every preview. Passed verbatim to
+  `generate_scenarios_start` beside `adapt_request` (which it requires). When the backend accepts it,
+  the materialized graph is the previewed one. When it does not fit the graph the call builds, or the
+  backend is older, the build re-adapts from `adapt_request` (a job warning) and may differ from the
+  preview. Null → omit it.
 - **graph_diff** — the delta between the default dimension graph and the
   reshaped one. Exact shape: `{reweighted: {flow_id: int}, added_flows: [flow_id, ...],
   dropped_unknown: [flow_id_or_label, ...], no_op_reason: str|None}`.

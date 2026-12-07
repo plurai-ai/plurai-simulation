@@ -1296,7 +1296,7 @@ def cmd_scope(args: argparse.Namespace) -> int:
 RELINKED_RUNG = 'Suite: qualified (ungated set)'
 
 #: EVERY rung `licensed_anchor` can return. The single place that enumerates its own range, so the
-#: tests that reconcile it against `hooks/anchors.json` and against the recipe's ladder derive the
+#: tests that reconcile it against `hooklib/anchors.json` and against the recipe's ladder derive the
 #: set instead of hand-listing it — a hand-list stays green for a rung added as an inline literal,
 #: which is the same inert-mechanism shape this file exists to close.
 RUNGS: tuple[str, ...] = (QUALIFIED, NOT_QUALIFIED, RELINKED_RUNG)

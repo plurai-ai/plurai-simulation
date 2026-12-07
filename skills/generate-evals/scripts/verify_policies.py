@@ -73,7 +73,7 @@ from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts'))
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'hooks'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'hooklib'))
 
 import _no_redirect  # noqa: E402 - a redirect must not carry the bearer on
 import backend_identity_marker  # noqa: E402 - after the sys.path lines it depends on
@@ -464,7 +464,7 @@ def _get_json(url: str, timeout: int) -> object | None:
     """
     request = urllib.request.Request(url, method='GET')
     if token := _token(url):
-        # The bearer goes only to a backend the session was bound to (the session pin, hooks/session_pin.py).
+        # The bearer goes only to a backend the session was bound to (the session pin, hooklib/session_pin.py).
         if not url_guard.is_backend_url(url):
             print('NOTE: ' + url_guard.refused_message(url, ', so the bearer would not be sent there; it was not read.'), file=sys.stderr)
             return None

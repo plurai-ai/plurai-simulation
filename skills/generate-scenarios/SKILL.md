@@ -269,12 +269,15 @@ separate, later concern (a bigger scoring run if the user wants one), not the qu
     these three kinds are typed, and an unknown `kind` is REFUSED at the call rather than ignored,
     because an ignored demand is one you believe is being verified. "Make the personas angrier"
     is not mechanical and belongs in `interest`.
-  - **`interest` is FLOW-weight steering only, by construction**: the backend can only turn
-    it into priority-weight deltas on the dimension graph's flow nodes — that is the whole
-    output shape, nothing else fits in it. An ask that names no flow ("adversarial paths",
-    "novice users") is explicitly instructed to be skipped and typically yields no deltas at
-    all — documented backend behavior, not a bug. Use it to bias WHICH product flows get walked
-    ("stress the error-recovery paths"); surface it to the user but don't require it.
+  - **`interest` re-weights flows the graph already has, and every author reads it as operator
+    steering.** The backend turns it into priority-weight deltas on the dimension graph's flow
+    nodes; an ask that names no flow ("adversarial paths", "novice users") yields no deltas. Use
+    `interest` to bias WHICH product flows get walked ("stress the error-recovery paths"); surface it
+    to the user but don't require it.
+  - **A specific scenario the user asks for goes in `scenario_asks`, through the ask ledger.** Record
+    it with `scenario_asks.py add --ask`, a set-wide style or constraint with `--guidance`; the
+    `scenario_asks` section of `${CLAUDE_PLUGIN_ROOT}/skills/generate-scenarios/references/generate-scenarios-call.md`
+    has the commands and the rules.
 - Only bump `count` above 3 when the user explicitly asks for a larger / fuller run; the
   backend's `scenario_job_max_count` (default 50) is the upper bound.
 
@@ -518,7 +521,8 @@ generate_scenarios_start(
     inputs_schema_yaml=<text or None>,   # written by /extract-scenario-variables when simulate.py's hooks are Pydantic-typed;
     outputs_schema_yaml=<text or None>,  # they pin exact field names/shapes so the backend doesn't re-infer them from prose (refine forwards them too)
     count=<int>,
-    interest=<str or None>,
+    interest=<str or None>,          # the `interest` that `scenario_asks.py args` prints: your steer plus the user's stored guidance
+    scenario_asks=<list[str] or OMIT>,  # the user's own scenario asks, exactly as `scenario_asks.py args` prints them; OMIT when the list is empty (see below)
     steering_demands=<list[dict] or None>,  # the CHECKABLE half of the same steer (see below); omit when nothing you asked for is mechanical
     random_seed=<int or None>,
     document_generation=<bool>,      # True iff .document_fields exists or the schema declares a generated_document field (see below)
@@ -1274,6 +1278,10 @@ its BEGIN line carries an older rev, re-run `/simulation-scan-agent` Step 5):
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh" .scenario_set_id
 ```
+
+**On every done job whose call sent `scenario_asks`, run `record-result`** (the `scenario_asks` section of
+`${CLAUDE_PLUGIN_ROOT}/skills/generate-scenarios/references/generate-scenarios-call.md`) and tell the user each ask
+the set did not deliver, and why.
 
 **If an ADDITIONAL bundle rode this run (`additional_bundle_id` was passed), read what shipped
 before anything else — a missing regression or trace scenario is a BLOCKER, never a silent gap.**

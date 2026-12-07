@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude Code's entry to the saved backend credential: the MCP ``headersHelper``.
 
-The reader is ``hooks/_login_store.py``, which owns the file's path (``~/.plurai/credentials.json`` in the
+The reader is ``hooklib/_login_store.py``, which owns the file's path (``~/.plurai/credentials.json`` in the
 account's home), its schema (``{"url": ..., "token": ...}``), the checks that make a file safe to read, and the one
 resolver that says which backend and token a session uses. Everything below asks it; nothing here reads the file.
 
@@ -31,11 +31,11 @@ from pathlib import Path
 
 
 def _reader():
-    """``hooks/_login_store.py``, loaded by path so a foreign ``_login_store`` on ``sys.path`` (a ``PYTHONPATH``
+    """``hooklib/_login_store.py``, loaded by path so a foreign ``_login_store`` on ``sys.path`` (a ``PYTHONPATH``
     into an agent repo) never stands in for it."""
     module = sys.modules.get('_login_store')
     if module is None:
-        path = Path(__file__).resolve().parent.parent / 'hooks' / '_login_store.py'
+        path = Path(__file__).resolve().parent.parent / 'hooklib' / '_login_store.py'
         spec = importlib.util.spec_from_file_location('_login_store', path)
         module = importlib.util.module_from_spec(spec)
         sys.modules['_login_store'] = module

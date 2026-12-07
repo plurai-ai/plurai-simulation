@@ -207,7 +207,7 @@ print("unavailable" if isinstance(d.get("unavailable"), dict) or d.get("terminal
 # Record the terminal outcome in the loop log, from the script that OBSERVED it. A bookkeeping
 # call left to the model is one nothing forces, and a skipped one leaves no trace of the job at
 # all; this waiter cannot be skipped without skipping the wait (the principle
-# `hooks/pending_register.py` documents). Best-effort in every direction: it never changes this
+# `hooklib/pending_register.py` documents). Best-effort in every direction: it never changes this
 # script's exit code, never prints on failure, and `append_loop_log.py` REFUSES rather than
 # creating an artifacts tree in an arbitrary repo, so a job polled from outside an agent checkout
 # writes nothing.

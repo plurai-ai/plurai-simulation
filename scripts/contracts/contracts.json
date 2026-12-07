@@ -2134,6 +2134,8 @@
           "count",
           "interest",
           "adapt_request",
+          "adapt_graph_delta",
+          "scenario_asks",
           "steering_demands",
           "random_seed",
           "document_generation",
@@ -2176,6 +2178,7 @@
           "world_state_markdown"
         ],
         "control": [
+          "adapt_graph_delta",
           "adapt_request",
           "additional_bundle_id",
           "adopt_from_scenario_set_id",
@@ -2202,6 +2205,7 @@
           "previous_scenario_set_id",
           "random_seed",
           "redraws",
+          "scenario_asks",
           "shape",
           "steering_demands",
           "workspace_id"

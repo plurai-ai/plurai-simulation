@@ -2331,7 +2331,7 @@ def _origin(url: str) -> tuple[str, str, int] | None:
     """`(scheme, host, port)` of an absolute http(s) URL, else None.
 
     A spelling two parsers read differently (backslash, userinfo, `%` in the authority, whitespace or
-    control characters) is None, as in `hooks/session_pin.py`.
+    control characters) is None, as in `hooklib/session_pin.py`.
     """
     text = (url or '').strip()
     if '\\' in text or any(ord(char) <= 0x20 or ord(char) == 0x7F for char in text):
@@ -2365,9 +2365,9 @@ def _recorded_origin() -> tuple[str, str, int] | None:
 
 
 def _plugin_url_guard():
-    """`hooks/url_guard.py` of the plugin this file ships in, or None for a copy outside it."""
+    """`hooklib/url_guard.py` of the plugin this file ships in, or None for a copy outside it."""
     root = Path(__file__).resolve().parents[3]
-    hooks = root / 'hooks'
+    hooks = root / 'hooklib'
     # The plugin's own tree has its manifest beside `hooks/`; three directories above a copy in a project
     # is whatever the project has there, and it is not run.
     if not (root / '.claude-plugin' / 'plugin.json').is_file():
@@ -2395,7 +2395,7 @@ def _plugin_url_guard():
 def _is_backend_url(url: str) -> bool:
     """Whether the bearer may be sent to `url`.
 
-    Inside the plugin the answer is `hooks/url_guard.py`'s: loopback, or an origin the session pin
+    Inside the plugin the answer is `hooklib/url_guard.py`'s: loopback, or an origin the session pin
     recorded when the session started. The environment of the command that runs this is not read, so
     a command prefix cannot name its own destination. A copy in the customer's workdir has no session
     pin to read, so it holds the narrower rule that needs none: exactly the origin recorded beside it
@@ -2693,7 +2693,7 @@ WINDOWS = os.name == 'nt'
 
 
 def utf8_stdio() -> None:
-    """``hooks/_utf8_stdio.py:utf8_stdio``, repeated because this file runs from its workdir copy: on Windows only,
+    """``hooklib/_utf8_stdio.py:utf8_stdio``, repeated because this file runs from its workdir copy: on Windows only,
     a standard stream that is not UTF-8 (a cp1252 pipe) becomes UTF-8 with ``errors='replace'``."""
     if not WINDOWS:
         return

@@ -9,7 +9,7 @@ types something.
 
 This hook records the fact and nothing else. It writes ``.flow_dropped`` beside the window when a
 turn of an ARMED flow ended on an API error a later attempt can actually get past.
-``hooks/flow_heartbeat.py`` is the only reader, and that marker is the ONLY thing that lets the
+``hooklib/flow_heartbeat.py`` is the only reader, and that marker is the ONLY thing that lets the
 flow's heartbeat cron reach the model — which is what keeps the heartbeat free: with no marker a
 firing is blocked before any API call is made.
 

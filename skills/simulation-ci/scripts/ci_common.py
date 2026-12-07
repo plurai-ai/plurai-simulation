@@ -26,7 +26,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 from _stdio import utf8_child_text  # noqa: E402 - scripts/_stdio.py, found through the path entry above
 
-HOOKS = Path(__file__).resolve().parents[3] / 'hooks'
+HOOKS = Path(__file__).resolve().parents[3] / 'hooklib'
 
 #: The managed-block revision the rendered workflow carries. The simulation action warns when a workflow's revision is older
 #: than the one its release expects, so the two numbers move together.

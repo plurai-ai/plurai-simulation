@@ -143,7 +143,7 @@ within seconds when the session ends), and returns at once; the tracked work is 
 read-only poll of at most 540 s, re-armed on exit 2. Re-arming it after any stop is always correct: it
 starts nothing. The same holds for `poll_job.sh` on a backend job, which the backend owns.
 
-**You do not register anything by hand.** `hooks/pending_register.py` records the work when it
+**You do not register anything by hand.** `hooklib/pending_register.py` records the work when it
 observes the `run_in_background` Bash call, the `Task` spawn or the `Monitor` watch (PostToolUse)
 — on Copilot, a `bash` call in `mode: "async"`, ended by the `read_bash` result whose last line reports the
 command finished, or by the `<system_notification>` prompt Copilot injects when it exits (an async call that names
@@ -167,9 +167,9 @@ launcher never re-announces — a critic runs across several turns and `/analyze
 requires a brand-new one each pass, so nothing re-registers it — while a lease lasts exactly as
 long as its holder.
 
-Making both an observation rather than a written claim is deliberate: an earlier cut had the
-skills write the marker, and a model could then satisfy the gate by writing a file and doing no
-work — the model-cooperative link `hooks/flow_arm.py` exists to remove.
+Making both an observation rather than a written claim is deliberate: a marker the skills wrote
+could be satisfied by writing a file and doing no work — the model-cooperative link
+`hooklib/flow_arm.py` exists to remove.
 
 ## Dropped turns — the heartbeat
 
@@ -180,9 +180,9 @@ the flow is left with nothing scheduled to re-invoke it. Observed live: a suite 
 
 Two hooks close that path, and neither is a timer you have to reason about:
 
-- `hooks/flow_interrupt.py` (`StopFailure`) writes `$FLOWDIR/.flow_dropped` when a turn of an
+- `hooklib/flow_interrupt.py` (`StopFailure`) writes `$FLOWDIR/.flow_dropped` when a turn of an
   ARMED flow died on an error a later attempt can get past.
-- `hooks/flow_heartbeat.py` (`UserPromptSubmit`) gates the cron the flow schedules at Step 0. A
+- `hooklib/flow_heartbeat.py` (`UserPromptSubmit`) gates the cron the flow schedules at Step 0. A
   firing reaches the model **only** when `.flow_dropped` is present; every other firing is blocked
   before any API call, and the record is consumed by the firing it releases.
 
@@ -197,7 +197,7 @@ possible transport drop and decided by the transcript, never silently refused: a
 is typically a socket/connection failure, which is exactly what this exists to rescue.
 
 **Auto permission mode.** Auto mode denies session-cron creation, so under it the heartbeat
-does not exist — and the call is never attempted. `hooks/cron_gate.py` (PreToolUse on
+does not exist — and the call is never attempted. `hooklib/cron_gate.py` (PreToolUse on
 `Bash|CronCreate`) stamps `$FLOWDIR/.flow_heartbeat_unavailable` when it sees the arm's own Bash
 call announced: PreToolUse runs before that command, so the script reads the sentinel moments
 later and prints a status line instead of the `CronCreate` instruction. Nothing is called and

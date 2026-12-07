@@ -12,13 +12,13 @@ copy sits inside a list item).
 A refusal's text is what the customer reads first, so no model turn may sit between the check and that text. The check's
 call therefore carries the window's close (`backend_check.py --close {command}`) and the block names no separate close step
 for exit 7 or 8. A heartbeat set in step 1 is left alone: a closed window makes its firings inert, since
-`hooks/flow_heartbeat.py` blocks every firing that finds no armed window before any model call, so no tool call is needed
+`hooklib/flow_heartbeat.py` blocks every firing that finds no armed window before any model call, so no tool call is needed
 after the refusal text.
 
 The block is harness-neutral, except for one rule that names Cursor CLI: the `first session` and `headless run` lines
 only Cursor CLI prints carry their own instructions, so the block holds that one short rule, which also relays the `WARN (cursor build)` line. What "set the heartbeat" means
 on each harness lives in the SessionStart
-glossary (`hooks/session_glossary.py`), not here.
+glossary (`hooklib/session_glossary.py`), not here.
 
 The `arm` and `ready` code block itself stays in each skill: prose specific to that flow (what arming stamps,
 who owns the marker, which gates it sanctions) sits between that code block and this one.

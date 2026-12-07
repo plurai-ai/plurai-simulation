@@ -13,7 +13,7 @@ file, rows that are not that harness's format (another harness's transcript, or 
 transcript at all), a thread that breaks inside the bounded tail it read. A caller treats ``None`` as
 "no evidence", never as an answer, and never reads one harness's file with another's reader.
 
-Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooks/_hookfail.py``
+Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooklib/_hookfail.py``
 explains the floor).
 """
 

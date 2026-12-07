@@ -6952,7 +6952,7 @@ def _run_driver_block(args: argparse.Namespace) -> dict | None:
     anywhere in it.
     """
     try:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'hooks'))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'hooklib'))
         import _run_driver  # noqa: PLC0415 - hooks/ is only on sys.path here
     except ImportError as exc:
         # NAMED, not defaulted. `None` means "an ordinary human run", and this arm is the
@@ -6965,7 +6965,7 @@ def _run_driver_block(args: argparse.Namespace) -> dict | None:
         # never the silent hand-mirror wearing a new name.
         _UNREAD_BLOCKS.append(
             f'`run_driver` — hooks/_run_driver is not importable from '
-            f'{Path(__file__).resolve().parents[3] / "hooks"} ({type(exc).__name__}: {exc}), which is this '
+            f'{Path(__file__).resolve().parents[3] / "hooklib"} ({type(exc).__name__}: {exc}), which is this '
             f'file running as a COPY outside its plugin checkout. A headless round therefore reports here '
             f'exactly as a human one does, and its run_driver_input_required findings are not in this file'
         )

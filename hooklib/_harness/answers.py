@@ -6,7 +6,7 @@ false "unanswered" costs one re-ask and corrects itself at the next Stop, while 
 retires the in-flight marker and lets the model fabricate the user's reply. A result a reader does not
 recognise is therefore unanswered.
 
-Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooks/_hookfail.py``
+Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooklib/_hookfail.py``
 explains the floor).
 """
 

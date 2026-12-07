@@ -244,8 +244,8 @@ def sdk_refusal_from_output(output: str) -> Refusal:
 def _hooks_module(name: str) -> Any:  # a hooks module, imported where it lives
     """``hooks/<name>``, imported on first use so the callers of this module that never need it do not pay for it; raises
     when this copy of the plugin has no such module."""
-    if str(PLUGIN_ROOT / "hooks") not in sys.path:
-        sys.path.insert(0, str(PLUGIN_ROOT / "hooks"))
+    if str(PLUGIN_ROOT / "hooklib") not in sys.path:
+        sys.path.insert(0, str(PLUGIN_ROOT / "hooklib"))
     return importlib.import_module(name)
 
 

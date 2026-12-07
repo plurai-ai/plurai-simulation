@@ -29,7 +29,7 @@ from typing import Any, List, Mapping, Optional, Tuple
 
 # Importable on its own: the sibling scripts and the hooks' state folder reader come from this file's own location.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooklib"))
 
 import _client_handshake  # noqa: E402
 import _install_record  # noqa: E402

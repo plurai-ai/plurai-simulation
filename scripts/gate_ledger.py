@@ -785,11 +785,11 @@ def _now() -> str:
 def session_id() -> str:
     """The session id of the harness running this process, for the ledger line's ``session``.
 
-    ``hooks/_workdir.py`` owns the variable order (Copilot, Codex and Claude Code each export their own),
+    ``hooklib/_workdir.py`` owns the variable order (Copilot, Codex and Claude Code each export their own),
     so a script run under any harness stamps the id that harness's hooks key their markers under. It is the empty string
     when no harness exported one.
     """
-    hooks = str(Path(__file__).resolve().parent.parent / 'hooks')
+    hooks = str(Path(__file__).resolve().parent.parent / 'hooklib')
     if hooks not in sys.path:
         sys.path.insert(0, hooks)
     from _workdir import session_id as resolved  # noqa: PLC0415 - hooks/ is only on sys.path here

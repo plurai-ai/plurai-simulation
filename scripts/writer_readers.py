@@ -370,7 +370,7 @@ def confirmation_errors(config: dict[str, Any]) -> list[str]:
     return errors
 
 
-#: The ask hook's verbatim record of every answered question (`hooks/ask_answered.py` ASK_ANSWERS), in `<workdir>/artifacts`.
+#: The ask hook's verbatim record of every answered question (`hooklib/ask_answered.py` ASK_ANSWERS), in `<workdir>/artifacts`.
 ASK_ANSWERS = '.ask_answers.jsonl'
 #: A store question's answers ("Yes — run it live" / "No — simulate it", plural and "None — simulate all" too), and the stem
 #: every store question carries.

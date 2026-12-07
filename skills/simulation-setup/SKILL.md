@@ -964,14 +964,14 @@ exports the variable globally cannot un-interactive a human's run. Absent ⇒ `i
 Resolve it once, here:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/hooks/_run_driver.py" mode   # -> "<mode> <source>"
+python3 "${CLAUDE_PLUGIN_ROOT}/hooklib/_run_driver.py" mode   # -> "<mode> <source>"
 ```
 
 Under `headless`, do NOT stop and do NOT ask the user: proceed with the plan you
 analyzed — keep the per-tool modes you inferred (default any genuinely-ambiguous tool to
 `mock`), print the plan to stdout for the run log, and continue straight to Step 8.
 Confirmation is for interactive runs only. Every other gate in every command follows the
-same rule mechanically (`hooks/ask_guard.py` answers it, or files a typed
+same rule mechanically (`hooklib/ask_guard.py` answers it, or files a typed
 `run_driver_input_required` finding) — this step states it because it runs before any window is
 armed.
 

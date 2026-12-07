@@ -11,7 +11,7 @@ replaces it: the copies of one run start within moments of each other, and a cop
 
 Every function is best-effort and never raises: a record that cannot be written is a check that finds one copy, which
 is the state before the record existed. Stdlib only, importable under the oldest interpreter ``python3`` can resolve to
-(``hooks/_hookfail.py`` explains the floor).
+(``hooklib/_hookfail.py`` explains the floor).
 """
 
 from __future__ import annotations

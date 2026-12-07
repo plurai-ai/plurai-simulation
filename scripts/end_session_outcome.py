@@ -106,9 +106,8 @@ def _trail(body: dict) -> str:
 def _log_outcome(outcome: str, reason: object, trail: str = '') -> None:
     """Record the session's terminal outcome in the loop log, from the reader that OBSERVED it.
 
-    Here rather than in the skill for the reason `hooks/pending_register.py` gives: a note the
-    model is asked to write is an assertion it can skip, and a refused publish left no trace at
-    all across a whole build. This reader runs on EVERY `end_edit_session` — the skill cannot
+    Here rather than in the skill for the reason `hooklib/pending_register.py` gives: a note the
+    model is asked to write is an assertion it can skip. This reader runs on EVERY `end_edit_session` — the skill cannot
     branch on the outcome without it — so the record rides the work.
 
     Best-effort: never changes the exit code, never prints, and `append_loop_log.py` refuses

@@ -7,7 +7,7 @@ Without a harness name it takes the one the session variables name. The backend 
 else the url of the saved login, else a placeholder: the same rule the SDK's ``plurai login`` follows, so the command
 takes no url of its own.
 
-Each flow's Step 0 refuses to start when one of these is missing (``hooks/_readiness.py``), and
+Each flow's Step 0 refuses to start when one of these is missing (``hooklib/_readiness.py``), and
 names this command. Exit 0 prints the text; exit 64 is a usage error.
 """
 
@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "hooks"))
+sys.path.insert(0, str(ROOT / "hooklib"))
 
 import _login_store
 import _platform

@@ -41,6 +41,6 @@ text. It holds no token, no credential value and no file from the user's project
 - Never read or print `~/.plurai/credentials.json`, the token or a `.env` file to help the user contact support.
 - The text after the code block is at most the one pointer line. Advice, a note on which
   reference to quote and an offer to help further all belong to a later turn, never to this message. A Stop hook
-  (`hooks/report_guard.py`) refuses a message that has more than one line after the block, and a message with no
+  (`hooklib/report_guard.py`) refuses a message that has more than one line after the block, and a message with no
   line outside the block that names the support email from step 2.
 - If the SDK is missing, the bundle says so and names the install line; that is already in the block.

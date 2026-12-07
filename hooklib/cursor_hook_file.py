@@ -9,7 +9,7 @@ when the file has none for that event, so the next session in the workspace runs
 Cursor CLI reads its hook files once, when the session starts and before this hook runs, so the session that writes the
 entries runs without them. The hook records what it did in the session's flow directory (``RECORD``, JSON: ``state`` is
 ``wrote``, ``unparseable``, ``unloadable`` or ``unwritable``, ``file`` names the workspace's hook file, and on ``wrote`` ``added``
-lists the events the hook added), and Step 0 reads it (``hooks/_readiness.py``): a session whose ``stop`` entry the hook added is
+lists the events the hook added), and Step 0 reads it (``hooklib/_readiness.py``): a session whose ``stop`` entry the hook added is
 told once that its turn-end check is off, and a file the hook cannot use is a named refusal that shows the lines to add.
 
 Cursor CLI drops a whole hook file whose ``version`` is not an integer of at least 1. A file with entries and no usable
@@ -34,7 +34,7 @@ The same hook records the Cursor CLI build the start payload names (``BUILD_RECO
 it writes a hook file, and Step 0 warns once when that build is not ``MEASURED_BUILD``.
 
 Registered open and best-effort: any failure leaves the file as it was and the session going. Stdlib only, importable under
-the oldest interpreter ``python3`` can resolve to (``hooks/_hookfail.py`` explains the floor).
+the oldest interpreter ``python3`` can resolve to (``hooklib/_hookfail.py`` explains the floor).
 """
 
 from __future__ import annotations
@@ -336,7 +336,7 @@ def read_record(flow_directory: Path) -> Record:
 #: Cursor CLI's version is its release date and a build id (``2026.11.22-e9042b2``); the editor's is a semantic version.
 _DATE_STAMP = re.compile(r"\d{4}\.\d{1,2}\.\d{1,2}(-|$)")
 
-#: The Cursor CLI build the plugin's behaviour was measured on. Step 0 (``hooks/_readiness.py``) warns once in a session that runs
+#: The Cursor CLI build the plugin's behaviour was measured on. Step 0 (``hooklib/_readiness.py``) warns once in a session that runs
 #: another build.
 MEASURED_BUILD = "2026.11.22-e9042b2"
 

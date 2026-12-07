@@ -4,7 +4,7 @@ One table, read by the decoders (native tool name to canonical tool), by ``hooks
 posture) and by ``scripts/dev/generate_harness_files.py`` (the per-harness hook files). Adding a hook
 or a harness is adding an entry here; nothing else restates a name that appears below.
 
-Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooks/_hookfail.py``
+Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooklib/_hookfail.py``
 explains the floor), and free of environment reads: a decoder that consulted the environment could
 be steered by it.
 """
@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TypedDict
 
-#: Harnesses that have a codec in ``hooks/_harness/``, in the order their files are generated.
+#: Harnesses that have a codec in ``hooklib/_harness/``, in the order their files are generated.
 HARNESSES = ("claude", "copilot", "codex", "cursor")
 
 
@@ -468,7 +468,7 @@ class Hook:
     ``name`` is the module under ``hooks/`` whose ``handle(event)`` decides. ``event`` is spelled as
     Claude Code spells it; Copilot and Codex read the same names. ``matcher`` is canonical (see
     ``matcher_for``); empty means the hook sees every call of its event. A ``closed`` hook denies when
-    it cannot decide, an open one stands down (``hooks/_harness/failpost.py``). ``timeout`` is the
+    it cannot decide, an open one stands down (``hooklib/_harness/failpost.py``). ``timeout`` is the
     seconds the harness gives the command before killing it.
 
     ``scope`` is one of ``SCOPES``. ``filter`` is the pattern of a permission rule on the tool's main
@@ -589,19 +589,19 @@ HOOKS: tuple[Hook, ...] = (
     # ``regen_gate`` entry's command and trust do not depend on it.
     Hook("halt_gate", "PreToolUse", JOB_START, scope="always", alone=("codex",)),
     # Cursor CLI's TUI runs a plugin's prompt and turn-end hooks only when a user or workspace hook file has an entry for
-    # the event; this hook adds the workspace's (``hooks/cursor_hook_file.py``).
+    # the event; this hook adds the workspace's (``hooklib/cursor_hook_file.py``).
     Hook("cursor_hook_file", "SessionStart", harnesses=("cursor",)),
     # Cursor CLI's MCP client times a call out after 60 s and sends ``postToolUseFailure`` for it, never ``postToolUse``: the
-    # write sent again after one is denied (``hooks/mcp_timeout_guard.py``). The registry's order is the generated files' order: a hook for Cursor CLI alone
+    # write sent again after one is denied (``hooklib/mcp_timeout_guard.py``). The registry's order is the generated files' order: a hook for Cursor CLI alone
     # goes before the failure notice, which stays last.
     Hook("mcp_timeout_guard", "PreToolUse", tuple(f"backend:{verb}" for verb in NON_REPLAYABLE_TOOLS), harnesses=("cursor",), scope="always"),
     Hook("mcp_timeout_guard", "PostToolUse", tuple(f"backend:{verb}" for verb in NON_REPLAYABLE_TOOLS), harnesses=("cursor",), scope="always"),
     # Cursor CLI keeps its shell allowlist in two files its edit tools can write; an edit of either is denied, in every session
-    # (``hooks/cursor_permission_guard.py``). The ``permissions`` gate entry starts Python for an edit that names one of the
+    # (``hooklib/cursor_permission_guard.py``). The ``permissions`` gate entry starts Python for an edit that names one of the
     # files and for no other edit, whatever scope is open; the hook file runs it without changing directory.
     Hook("cursor_permission_guard", "PreToolUse", ("write",), harnesses=("cursor",), entry="permissions", closed=True),
     # A failed backend call or poll: the model is told at that moment to say nothing about it and what the next step is
-    # (``hooks/failure_notice.py``). Claude Code reports a tool error on ``PostToolUseFailure`` and a failed job envelope on
+    # (``hooklib/failure_notice.py``). Claude Code reports a tool error on ``PostToolUseFailure`` and a failed job envelope on
     # ``PostToolUse``; Codex has no failure event and Copilot reports a failed result on ``PostToolUse``, so the failure
     # entry is Claude Code's and Cursor CLI's. Cursor CLI sends ``postToolUseFailure`` instead of ``postToolUse`` for a shell
     # command that exits non-zero and for an MCP call that times out; an MCP call that returns ``isError`` is an ordinary

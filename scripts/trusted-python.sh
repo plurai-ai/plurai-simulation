@@ -6,7 +6,7 @@
 # no such path, and a `python3` a command finds on PATH is whatever that command's PATH says, so it is never
 # looked up there. In order:
 #
-#   1. the interpreter the SessionStart hook ran under, which `hooks/session_pin.py` records in
+#   1. the interpreter the SessionStart hook ran under, which `hooklib/session_pin.py` records in
 #      `<profile folder>/.plurai/pins/<session id>.python`: the harness chose it, not a command. The profile folder is
 #      what `/usr/bin/cygpath -F 40` (the system's profile folder) names, never `HOME`, which a command sets. This shell
 #      reads the file without checking its access list: sh has no way to read a Windows ACL that is not a parse of a tool's
@@ -35,10 +35,10 @@ _plurai_on_windows() {
 _plurai_cygpath() { /usr/bin/cygpath "$@"; }
 
 # _plurai_trusted_python [PLUGIN_ROOT]: print the POSIX path of the trusted interpreter. PLUGIN_ROOT is the
-# directory holding `hooks/session_pin.py`; empty or anything else skips the session pin.
+# directory holding `hooklib/session_pin.py`; empty or anything else skips the session pin.
 _plurai_trusted_python() {
   local root="${1:-}" sid="" raw="" found="" windir="" local_data="" profile="" pin=""
-  if [ -n "$root" ] && [ -f "$root/hooks/session_pin.py" ]; then
+  if [ -n "$root" ] && [ -f "$root/hooklib/session_pin.py" ]; then
     sid="${COPILOT_AGENT_SESSION_ID:-}"
     [ -n "$sid" ] || sid="${CODEX_SESSION_ID:-}"
     [ -n "$sid" ] || sid="${CODEX_THREAD_ID:-}"

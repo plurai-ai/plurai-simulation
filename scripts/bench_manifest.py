@@ -268,7 +268,7 @@ ATTEMPTED = 'attempted'
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooks'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooklib'))
 import _platform  # noqa: E402 - the plugin's one answer to "is this native Windows"
 from harness_fingerprint import detect_lang, find_workdir, resolve_workdir  # noqa: E402, F401 - the ONE cascade, bound not copied
 from harness_fingerprint import fingerprint as harness_fingerprint  # noqa: E402 - the ONE harness identity
@@ -855,7 +855,7 @@ def _waiver_problem(entry: dict[str, Any], workdir: Path, doc: dict[str, Any], r
 def _hooks_module(name: str) -> Any:
     """A module of the plugin's `hooks/` (only on sys.path here), or None when it cannot be imported."""
     try:
-        hooks = str(plugin_root() / 'hooks')
+        hooks = str(plugin_root() / 'hooklib')
         if hooks not in sys.path:
             sys.path.insert(0, hooks)
         return importlib.import_module(name)
@@ -864,7 +864,7 @@ def _hooks_module(name: str) -> Any:
 
 
 def _scope_gates() -> dict[str, frozenset[str]]:
-    """`hooks/_run_driver.py` SCOPE_GATES: the gates whose record may back a scope cut. Empty when unreadable."""
+    """`hooklib/_run_driver.py` SCOPE_GATES: the gates whose record may back a scope cut. Empty when unreadable."""
     run_driver = _hooks_module('_run_driver')
     return dict(run_driver.SCOPE_GATES) if run_driver is not None else {}
 
@@ -888,9 +888,9 @@ def _scope_inventory(workdir: Path, doc: dict[str, Any] | None = None, inventory
 
 
 def run_driver_record(workdir: Path, inventory: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """The records that may back a scope cut (`hooks/_run_driver.py` FINDINGS_MARKER rows, across the session's flow
+    """The records that may back a scope cut (`hooklib/_run_driver.py` FINDINGS_MARKER rows, across the session's flow
     dir and `<workdir>/artifacts`): per scope gate (`SCOPE_GATES`), its LATEST answered or defaulted row — an approval
-    (`hooks/ask_answered.py`) or a default the declaration applied (`_run_driver.scope_of_default`), each carrying the
+    (`hooklib/ask_answered.py`) or a default the declaration applied (`_run_driver.scope_of_default`), each carrying the
     typed items the scope proposal named. A later decline or a bare default revokes an earlier one, so what backs is
     what the run's end and run.json name. Any other gate backs nothing: a `blocker`'s answer is never a scope approval.
 
@@ -2362,10 +2362,10 @@ def agent_input_root(workdir: Path) -> Path:
 
 
 def _run_driver_declared_keys() -> tuple[frozenset[str], frozenset[str]]:
-    """The top-level config keys only the run driver writes (`hooks/_run_driver.py` DECLARED_BY_CONFIG), and the retired
+    """The top-level config keys only the run driver writes (`hooklib/_run_driver.py` DECLARED_BY_CONFIG), and the retired
     ones that answer nothing any more (`RETIRED_DECLARATION_KEYS`); both empty if unreadable."""
     try:
-        hooks = str(plugin_root() / 'hooks')
+        hooks = str(plugin_root() / 'hooklib')
         if hooks not in sys.path:
             sys.path.insert(0, hooks)
         import _run_driver  # noqa: PLC0415 - hooks/ is only on sys.path here
@@ -3111,7 +3111,7 @@ def read_denials(workdir: Path) -> list[dict[str, Any]]:
     # `denial_watch` writes BESIDE it is under $HOME, not under the bench. Both are read: which
     # one exists is a property of how the session was launched, not of this bench.
     try:
-        sys.path.insert(0, str(plugin_root() / 'hooks'))
+        sys.path.insert(0, str(plugin_root() / 'hooklib'))
         from _workdir import flow_dir  # noqa: PLC0415 - hooks/ is only on sys.path here
 
         if (flow := flow_dir()) is not None:
@@ -5299,7 +5299,7 @@ def _unbacked_answer(workdir: Path, phase: str) -> str | None:
     (`_run_driver.GATE_OUTCOME_PHASE`) is `run_driver_ask_answered` — a sanctioned ask that came back
     answered. A default, a STOP, an unanswered ask, or no event at all is no person's answer.
     """
-    sys.path.insert(0, str(plugin_root() / 'hooks'))
+    sys.path.insert(0, str(plugin_root() / 'hooklib'))
     import _run_driver  # noqa: PLC0415 - hooks/ is only on sys.path here
 
     gates = [gate for gate, outcome in _run_driver.GATE_OUTCOME_PHASE.items() if outcome == phase]
@@ -5343,7 +5343,7 @@ def _record_gate_outcome(workdir: Path, phase: str, applied: str | None) -> None
     Written by this producer, durably under `artifacts/`."""
     if applied is None:
         return
-    sys.path.insert(0, str(plugin_root() / 'hooks'))
+    sys.path.insert(0, str(plugin_root() / 'hooklib'))
     import _run_driver  # noqa: PLC0415 - hooks/ is only on sys.path here
 
     art = workdir / 'artifacts'
@@ -5508,9 +5508,9 @@ def _report_marker_disagreements(workdir: Path, doc: dict[str, Any]) -> int:
 
 
 def _suite_window():  # noqa: ANN202 - a module
-    """THE owner of the claim store (`hooks/_suite_window.py`) — its release runs where a suite's
+    """THE owner of the claim store (`hooklib/_suite_window.py`) — its release runs where a suite's
     flow window closes, which is hook and shell code, so the store cannot live here."""
-    sys.path.insert(0, str(plugin_root() / 'hooks'))
+    sys.path.insert(0, str(plugin_root() / 'hooklib'))
     import _suite_window  # noqa: PLC0415 - hooks/ is only on sys.path here
 
     return _suite_window

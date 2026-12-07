@@ -479,7 +479,7 @@ def _refusal(workdir: Path, reasons: list[str]) -> str:
 
 def _hooks() -> None:
     """Put hooks/ on sys.path: the flow window's owners live there."""
-    hooks = str(Path(__file__).resolve().parents[1] / 'hooks')
+    hooks = str(Path(__file__).resolve().parents[1] / 'hooklib')
     if hooks not in sys.path:
         sys.path.insert(0, hooks)
 

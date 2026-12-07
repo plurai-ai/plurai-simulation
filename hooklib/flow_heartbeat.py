@@ -2,7 +2,7 @@
 """The dropped-turn heartbeat's gate (UserPromptSubmit hook).
 
 A flow whose turn died on a transient API error has nothing scheduled to re-drive it — see
-``hooks/flow_interrupt.py`` for why the Stop-hook pending contract cannot cover that path. The
+``hooklib/flow_interrupt.py`` for why the Stop-hook pending contract cannot cover that path. The
 recovery is a session cron the flow schedules at Step 0, firing one fixed sentinel prompt. THIS
 hook decides whether a firing reaches the model, and the answer is almost always no.
 

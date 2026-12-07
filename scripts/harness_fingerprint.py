@@ -406,7 +406,7 @@ def find_workdir(explicit: str | None) -> Path | None:
     env = os.environ.get('WORKDIR') or os.environ.get('PLURAI_DIR')
     if env:
         return None if agent_root_refused() else Path(env)
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooks'))
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooklib'))
     try:
         from _workdir import resolve_workdir as _resolve  # noqa: PLC0415 - hooks/ is only on sys.path here
     except Exception:

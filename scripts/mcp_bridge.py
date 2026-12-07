@@ -16,11 +16,11 @@ fragment). Every request is made to that exact url, re-parsed before the bearer 
 redirect is followed: a 3xx is an error. A tool call carries arguments to the backend and nothing that
 names a destination.
 
-Where the token comes from. The resolved pair (``hooks/_login_store.py``): the environment's, else the private
+Where the token comes from. The resolved pair (``hooklib/_login_store.py``): the environment's, else the private
 credential file's. The token is never written to stdout or stderr. A loopback backend is dialled
 without a bearer when there is no token; a remote one is refused.
 
-What is added. A job start or an upload carries the command run id of the command in progress (``hooks/_command_run.py``),
+What is added. A job start or an upload carries the command run id of the command in progress (``hooklib/_command_run.py``),
 unless the call names one. Nothing else is changed in a call.
 
 What is not decided here. A job start is guarded by the PreToolUse hooks (``regen_gate``, ``halt_gate``), which the harness runs
@@ -29,7 +29,7 @@ them: a second decision would run each guard twice on a direct call, and Cursor 
 environment, so a check that fails closed would refuse every Cursor CLI start. Where the hooks do not run (a Copilot CLI folder that
 is not trusted, Codex CLI hooks that are not trusted), the baseline ``regen_spent`` writes does not exist and Step 0 refuses the
 flow, so a check here would add nothing. ``scripts/mcp_call.py`` is the path no hook sees, and under Cursor CLI asks the
-hooks itself (``hooks/_job_start.py``).
+hooks itself (``hooklib/_job_start.py``).
 
 What is forwarded. Requests ``initialize``, ``ping``, ``tools/list``, ``tools/call`` and the
 notifications ``notifications/initialized`` and ``notifications/cancelled``; every other method is
@@ -97,7 +97,7 @@ from typing import Any
 
 # `python3 -I` (how the manifests start this file) leaves the script directory off sys.path.
 _PLUGIN = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_PLUGIN / "hooks"))
+sys.path.insert(0, str(_PLUGIN / "hooklib"))
 sys.path.insert(0, str(_PLUGIN / "scripts"))
 
 import _client_handshake

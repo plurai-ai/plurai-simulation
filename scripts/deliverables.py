@@ -51,7 +51,7 @@ from typing import Any, Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verdicts_file  # noqa: E402 - sibling script: the verdicts file's one name
 
-sys.path.append(str(Path(__file__).resolve().parent.parent / 'hooks'))
+sys.path.append(str(Path(__file__).resolve().parent.parent / 'hooklib'))
 import _platform  # noqa: E402 - is_local_drive_path: the plugin's one UNC gate
 
 

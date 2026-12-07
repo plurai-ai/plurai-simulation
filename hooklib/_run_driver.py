@@ -23,7 +23,7 @@ one headless switch and the two cannot disagree. The precedence:
 
 DECLARED, NEVER SNIFFED. No TTY probe, no ``CI=true`` heuristic, no command-name special case: a
 sniff passes a fixture test and fails the real case, and it cannot be flipped on one repo to prove
-the mechanism. ``hooks/cron_gate.py``'s read of ``permission_mode`` is the one precedent in the
+the mechanism. ``hooklib/cron_gate.py``'s read of ``permission_mode`` is the one precedent in the
 tree for a DECLARED session signal, and it is the shape this follows.
 
 THE GATE TAXONOMY — DECISION vs PREREQUISITE
@@ -41,7 +41,7 @@ vocabulary that could drift from them:
   default from :data:`PREREQUISITE_DEFAULTS` (the guarded step does not run) and continues; a gate
   with NO safe default files a typed ``run_driver_input_required`` finding and stops. **It never
   guesses**, and every finding is written
-  BY THE HOOK: ``hooks/ask_answered.py`` records what this system does when an ask cannot complete.
+  BY THE HOOK: ``hooklib/ask_answered.py`` records what this system does when an ask cannot complete.
   A model pressed not to stall can invent the answer to an ask it could not make, and an invented
   corpus scope becomes the product universe of every scenario in the suite. A model asked to emit
   its own "I could not ask" finding is under exactly that pressure; a hook is not.
@@ -70,7 +70,7 @@ MODE_HEADLESS = "headless"
 MODES = (MODE_INTERACTIVE, MODE_HEADLESS)
 #: The THIRD mode, and deliberately NOT in :data:`MODES`: nobody declares it. It is in force only
 #: while a ``/simulate`` run's plan file is live (:func:`autonomous_plan`), and only ``ask_guard``
-#: and ``hooks/simulate_continue.py`` read it. :func:`resolve` never returns it, so the config
+#: and ``hooklib/simulate_continue.py`` read it. :func:`resolve` never returns it, so the config
 #: validator, the arm-time stamp and the run record are unchanged. Precedence: a declared headless
 #: run driver, then this, then interactive.
 MODE_AUTONOMOUS = "autonomous"
@@ -87,7 +87,7 @@ SUB_KEY = "run_driver"
 #: The mode in force for the armed flow, stamped beside the window by whichever half armed it.
 #: A SEPARATE file, deliberately: `.plurai_flow_active` holds one command name and is compared
 #: WHOLE-FILE by `scripts/flow-window.sh`, so a second line there makes every arm read the window
-#: as foreign (see hooks/flow_arm.py's note on exactly that).
+#: as foreign (see hooklib/flow_arm.py's note on exactly that).
 MODE_MARKER = ".run_driver"
 #: The typed findings this run filed, one JSON object per line. Hook-written.
 FINDINGS_MARKER = ".run_driver_findings.jsonl"
@@ -125,7 +125,7 @@ SOURCE_SDK_CALL = "sdk-call"
 SOURCE_MCP_CALL = "mcp-call"
 SOURCE_MCP_BRIDGE = "mcp-bridge"
 REFUSAL_SOURCES = (SOURCE_BACKEND_CHECK, SOURCE_SDK_RESOLVER, SOURCE_SDK_CALL, SOURCE_MCP_CALL, SOURCE_MCP_BRIDGE)
-#: The INTERACTIVE pair, filed by `hooks/ask_answered.py` at PostToolUse. Both of the kinds above
+#: The INTERACTIVE pair, filed by `hooklib/ask_answered.py` at PostToolUse. Both of the kinds above
 #: are written inside `ask_guard._headless_deny`, so on the interactive path a sanctioned gate was
 #: consumed, ALLOWED, and — answered or not — nothing typed was ever written. That silence is
 #: published: `build_run_json._run_driver_block` then returns `None`, which its own docstring calls
@@ -339,7 +339,7 @@ WHY_FIRST_SESSION = "first-session"
 #: The gates whose question carries a SCOPE — the inputs, switches and tools the simulation proposes to leave out,
 #: typed in ``<workdir>/artifacts/scope_proposal.json`` (``scripts/scope_proposal.py`` writes it before the gate) —
 #: mapped to the defaults of theirs that approve it. Only these gates' records back a scope cut, and only for the items
-#: the proposal named: an answer that approves (``hooks/ask_answered.py``) or one of these defaults, applied because the
+#: the proposal named: an answer that approves (``hooklib/ask_answered.py``) or one of these defaults, applied because the
 #: run driver is headless or a live ``/simulate`` run takes it (:func:`scope_of_default`). Every other gate backs no cut:
 #: a prerequisite (``blocker``) is never a scope approval.
 SCOPE_GATES: dict[str, frozenset[str]] = {"topology-approval": frozenset({"approve-no-probe"})}
@@ -652,7 +652,7 @@ def gate_disposition(gate: str, *, art: Path | None) -> Disposition | None:
 # ── autonomous: a live /simulate run answers its decisions, and still asks what only the user has ──
 
 #: The ``/simulate`` run's plan, beside the flow window (``$FLOWDIR``). Its one writer is
-#: ``hooks/simulate_continue.py`` — behind ``flow-window.sh simulate …`` and ``report_guard``'s two calls.
+#: ``hooklib/simulate_continue.py`` — behind ``flow-window.sh simulate …`` and ``report_guard``'s two calls.
 PLAN_MARKER = ".plurai_simulate.json"
 PLAN_SCHEMA = "plurai-simulate-plan/1"
 #: A plan nobody has written for this long is no longer a live run. Every write refreshes it.
@@ -1580,7 +1580,7 @@ def _main(argv: list[str]) -> int:
         print(f"no ask possible for '{gate}' — SAFE default '{default}' applied ({where}).{prerequisite_rule(gate, default)}"
               " Say so in ONE line and continue the flow." + said)
         return 0
-    # THE REAL FILE NAME, derived rather than spelled: there is no `hooks/_run_driver.py` (that
+    # THE REAL FILE NAME, derived rather than spelled: there is no `hooklib/_run_driver.py` (that
     # spelling is only the in-hook `import _run_driver` alias), and both real
     # callers — `scripts/flow-window.sh` and `simulation-setup/SKILL.md` — invoke this file. An
     # run driver who copies a usage line naming a file that does not exist runs nothing.

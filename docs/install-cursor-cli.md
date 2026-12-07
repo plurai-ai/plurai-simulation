@@ -63,7 +63,7 @@ To have the plugin's prompt and turn-end hooks in the first session of a workspa
 `agent` start there. It writes the workspace hook file ([below](#the-workspace-hook-file)) that the start hook writes:
 
 ```bash
-python3 <plugin root>/hooks/cursor_hook_file.py prepare <workspace>
+python3 <plugin root>/hooklib/cursor_hook_file.py prepare <workspace>
 agent --plugin-dir <plugin root> --approve-mcps     # with a native install: agent --approve-mcps
 ```
 

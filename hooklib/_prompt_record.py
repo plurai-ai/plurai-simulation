@@ -19,7 +19,7 @@ A prompt that two copies of the plugin both see (an imported copy beside a nativ
 Every function is best-effort and never raises: a record that cannot be written leaves the turn-end check without a
 time, which it reads as "no evidence", never as a failure.
 
-Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooks/_hookfail.py`` explains the
+Stdlib only, importable under the oldest interpreter ``python3`` can resolve to (``hooklib/_hookfail.py`` explains the
 floor).
 """
 

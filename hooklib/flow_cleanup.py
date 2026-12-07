@@ -51,7 +51,7 @@ if TYPE_CHECKING:
 
 _MARKERS = (
     ".plurai_flow_active",
-    # Who armed the window and where (hooks/_open_flow.py OWNER), and that a later session told the user about it.
+    # Who armed the window and where (hooklib/_open_flow.py OWNER), and that a later session told the user about it.
     ".flow_owner",
     ".flow_announced",
     ".ask_sanctioned",
@@ -72,44 +72,44 @@ _MARKERS = (
     # directory alive until the 14-day prune, while a workdir-armed log accumulated across scans
     # and fed last month's denials into this scan's integrity line.
     ".denials.jsonl",
-    # The run driver record and the typed findings a headless flow leaves (hooks/_run_driver.py).
+    # The run driver record and the typed findings a headless flow leaves (hooklib/_run_driver.py).
     # Session-scoped like everything above, and unlisted they would be the two files that keep every
     # session directory non-empty — so the rmdir below silently fails and the whole sweep stops
     # collecting, exactly as `.denials.jsonl` did.
     ".run_driver",
     ".run_driver_findings.jsonl",
-    # The suite claim's key (hooks/_suite_window.py) and the entry hook's epoch decision
+    # The suite claim's key (hooklib/_suite_window.py) and the entry hook's epoch decision
     # (scripts/open_epoch.py): session-scoped records, read by this session's close and Step-0 arm.
     ".suite_claim",
     ".epoch_opened",
-    # The command run id and the command scope (hooks/_command_run.py): swept with the window they belong to.
+    # The command run id and the command scope (hooklib/_command_run.py): swept with the window they belong to.
     ".command_run_id",
     ".plurai_command_scope",
-    # SessionStart's proof that the hooks run (hooks/session_glossary.py); the next SessionStart writes it again.
+    # SessionStart's proof that the hooks run (hooklib/session_glossary.py); the next SessionStart writes it again.
     HOOKS_READY_MARKER,
-    # Step 0's record that the session ran in limited mode (hooks/_readiness.py), swept with the marker it stands in for.
+    # Step 0's record that the session ran in limited mode (hooklib/_readiness.py), swept with the marker it stands in for.
     HOOKS_DEGRADED_MARKER,
     # The Stop block reason a harness may hand back as a prompt, and the full reason behind a note (_harness/reinject.py).
     _LAST_BLOCK_REASON,
     _LAST_BLOCK_DETAIL,
-    # The backend writes whose call never finished on Cursor CLI (hooks/mcp_timeout_guard.py).
+    # The backend writes whose call never finished on Cursor CLI (hooklib/mcp_timeout_guard.py).
     _MCP_UNFINISHED,
-    # The prompt marker and the typed turns' times (hooks/_prompt_record.py): what the prompt hook saw of this process's run.
+    # The prompt marker and the typed turns' times (hooklib/_prompt_record.py): what the prompt hook saw of this process's run.
     PROMPT_MARKER,
     TURN_TIMES,
-    # The folders of the copies of the plugin that started the session (hooks/_plugin_roots.py), which Step 0 reads.
+    # The folders of the copies of the plugin that started the session (hooklib/_plugin_roots.py), which Step 0 reads.
     _PLUGIN_ROOTS,
-    # What the Cursor CLI hook-file writer did at session start (hooks/cursor_hook_file.py), which Step 0 reads.
+    # What the Cursor CLI hook-file writer did at session start (hooklib/cursor_hook_file.py), which Step 0 reads.
     _HOOK_FILE_RECORD,
-    # The Cursor CLI build the session started on, and that Step 0 said it differs from the measured one (hooks/cursor_hook_file.py).
+    # The Cursor CLI build the session started on, and that Step 0 said it differs from the measured one (hooklib/cursor_hook_file.py).
     _CURSOR_BUILD,
     _CURSOR_BUILD_SAID,
-    # A /simulate run's plan (hooks/simulate_continue.py) and the overview page's URL waiting for the
+    # A /simulate run's plan (hooklib/simulate_continue.py) and the overview page's URL waiting for the
     # scan to adopt it (scripts/publish_report.py). Session-scoped flow state like the window: kept
     # with it on a resume (_FLOW_OWNED), swept otherwise — unlisted, they kept the directory non-empty.
     ".plurai_simulate.json",
     ".plurai_simulate_seen",
-    # When a person last typed to the run (hooks/simulate_continue.py USER_TURN_MARKER); `simulate end` reads it
+    # When a person last typed to the run (hooklib/simulate_continue.py USER_TURN_MARKER); `simulate end` reads it
     # beside the plan. Swept with the plan's other session state, not kept: a resumed run takes the message the
     # user types next, and an old one must not license its `end`.
     ".plurai_simulate_user",

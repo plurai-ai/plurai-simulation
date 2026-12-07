@@ -8,7 +8,7 @@ plugin knows (its version, the harness, the operating system and Python). Then, 
 ``plurai diagnose`` is installed, it runs that command in the current directory and prints its bundle. Otherwise it
 says the SDK is missing or too old, names the install line, and prints what the plugin can see itself: whether a
 credentials file, ``PLURAI_URL`` and ``PLURAI_TOKEN`` are present (never their values), and the newest local support
-references (``hooks/_support_refs.py``), which is where a failed install and a refused hook decision leave their ref.
+references (``hooklib/_support_refs.py``), which is where a failed install and a refused hook decision leave their ref.
 
 Nothing in the text comes from the user's project. Every line is built from a version, a presence flag, a url origin or
 a reference this plugin wrote, and the finished text has the saved and the exported token removed, the SDK's output
@@ -29,7 +29,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 _PLUGIN = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(_PLUGIN / "hooks"))
+sys.path.insert(0, str(_PLUGIN / "hooklib"))
 sys.path.insert(0, str(_PLUGIN / "scripts"))
 
 import _client_handshake

@@ -4,11 +4,11 @@
 A scope approval (the topology-approval ask) used to approve "the map" — and the scan then waived every input and
 switched every capability off on that one answer. This writes `<workdir>/artifacts/scope_proposal.json` before the ask:
 the inputs it proposes not to model, the switches it proposes to leave off and the tools those switches hold. The ask
-hook (`hooks/ask_answered.py`) copies the items onto the recorded answer only when the answer approves, and
+hook (`hooklib/ask_answered.py`) copies the items onto the recorded answer only when the answer approves, and
 `bench_manifest.py validate` accepts an `operator_answer:<gate>` waiver or a capability override for a named item only.
 
 A content part the agent takes (an image, a file) is never proposable: its kind is modelled (`input_scope_cut`). Only a
-gate whose question carries a scope (`hooks/_run_driver.py` SCOPE_GATES) takes a proposal: a prerequisite such as `blocker`
+gate whose question carries a scope (`hooklib/_run_driver.py` SCOPE_GATES) takes a proposal: a prerequisite such as `blocker`
 never approves a cut. When that gate takes its default (a headless run driver, a live `/simulate` run) the default backs the
 same items, so the proposal is written before the gate is sanctioned either way.
 
@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_inventory  # noqa: E402
 
-_HOOKS = str(Path(__file__).resolve().parent.parent / 'hooks')
+_HOOKS = str(Path(__file__).resolve().parent.parent / 'hooklib')
 if _HOOKS not in sys.path:
     sys.path.append(_HOOKS)
 from _run_driver import SCOPE_GATES  # noqa: E402 - the one declaration of the gates that carry a scope

@@ -26,7 +26,7 @@ A hook is selected as the harness selects it: the hook names the tool in its mat
 session's flow directory or the workdir). A hook that names ``backend:*`` is advice for the model after any backend call and
 decides nothing about a start, so it is not asked.
 
-How a hook runs. Each handler runs under ``hooks/_harness/failpost.guard`` with what is left of ``run.DEADLINE_SECONDS``, the
+How a hook runs. Each handler runs under ``hooklib/_harness/failpost.guard`` with what is left of ``run.DEADLINE_SECONDS``, the
 mechanism and the budget ``hooks/run.py`` gives a handler, so a hung hook does not hang the script. A hook that raises, overruns
 or answers wrongly decides as it does under ``run.py``: an open hook (``regen_gate``, ``halt_gate`` and ``regen_spent`` are
 open) stands down, one line on stderr says so, and the start goes on; a hook the registry marks closed denies the start. The
@@ -49,11 +49,18 @@ from __future__ import annotations
 import contextlib
 import importlib
 import os
+import sys
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+# The entry point (`run`, whose handler budget this borrows) stays in the sibling hooks/ folder; a script that put only this
+# folder on the path, as `scripts/mcp_call.py` does, finds it there.
+_ENTRY_POINT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks")
+if _ENTRY_POINT_DIR not in sys.path:
+    sys.path.append(_ENTRY_POINT_DIR)
 
 import _command_run
 import _workdir

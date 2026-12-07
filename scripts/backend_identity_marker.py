@@ -78,7 +78,7 @@ def _workdir() -> Path | None:
 
     `$WORKDIR` is exported by `resolve-workdir.sh`, and a skill snippet that sources it and then
     runs one of these scripts in the SAME Bash call hands it over for free — which is the common
-    case and costs no `git rev-parse` and no glob. `hooks/_workdir.py` is the maintained python
+    case and costs no `git rev-parse` and no glob. `hooklib/_workdir.py` is the maintained python
     port of that cascade, so a script invoked bare gets the same answer rather than a third
     implementation of it.
     """
@@ -86,7 +86,7 @@ def _workdir() -> Path | None:
         value = (os.environ.get(name) or '').strip()
         if value:
             return Path(value)
-    hooks = str(Path(__file__).resolve().parent.parent / 'hooks')
+    hooks = str(Path(__file__).resolve().parent.parent / 'hooklib')
     if hooks not in sys.path:
         sys.path.insert(0, hooks)
     try:

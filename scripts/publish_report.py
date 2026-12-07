@@ -114,7 +114,7 @@ below) it is only named. Cursor CLI also names it, instead of calling it open, w
 (:func:`_open_and_confirm`), and treats a ``CI`` runner as nobody watching; it opens the page once per session, and a
 second start says it is open without a second tab.
 It stays across a session's end, so a tab open through a pause and a resume keeps polling it and a tab open on a finished run
-still refreshes; a ``/clear`` during the run and the TTL prune sweep it (``hooks/flow_cleanup.py``), so the closing names the workdir's page instead. ``anchor`` is the step's section, or null when that section is one
+still refreshes; a ``/clear`` during the run and the TTL prune sweep it (``hooklib/flow_cleanup.py``), so the closing names the workdir's page instead. ``anchor`` is the step's section, or null when that section is one
 the page draws only with content it does not have yet (``GATED_ANCHORS``).
 
 MILESTONES (``milestone: True``: ``scan-map``, ``scan-described``, ``scan-harness``, ``scan-users``, ``scan-checks``,
@@ -186,7 +186,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(1, str(Path(__file__).resolve().parent.parent / 'hooks'))
+sys.path.insert(1, str(Path(__file__).resolve().parent.parent / 'hooklib'))
 import _no_redirect  # noqa: E402
 import _platform  # noqa: E402 - is_local_drive_path: the plugin's one UNC gate
 import _workdir  # noqa: E402 - which harness owns the shell
@@ -200,7 +200,7 @@ import check_customer_numbers  # noqa: E402 - every number on the page equals C7
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 VENDORED = REPO_ROOT / 'scripts' / 'report'
-FLOW_ARM = REPO_ROOT / 'hooks' / 'flow_arm.py'
+FLOW_ARM = REPO_ROOT / 'hooklib' / 'flow_arm.py'
 
 #: Every stage a /simulate plan may hold, in run order (``hooks/simulate_continue.STAGES``): the
 #: name the page's own rail uses, and the step ``flow_progress.json`` names while that stage runs from its start.
@@ -649,7 +649,7 @@ def fetch_job(job_id: str) -> dict | None:
     request = urllib.request.Request(f'{base}/jobs/{urllib.parse.quote(job_id, safe="")}', headers={'Accept': 'application/json'})
     token = url_guard.bearer(base)
     if token:
-        # The bearer goes only to a backend the session was bound to (the session pin, hooks/session_pin.py).
+        # The bearer goes only to a backend the session was bound to (the session pin, hooklib/session_pin.py).
         if not url_guard.is_backend_url(base):
             return None
         request.add_header('Authorization', f'Bearer {token}')
@@ -2041,6 +2041,27 @@ def _published_signature(workdir: Path, flowdir: Path | None) -> str | None:
     return signature if isinstance(signature, str) else None
 
 
+def _vendored_page(vendored: Path, into: Path) -> Path:
+    """The page the fill reads. The vendored page is stored in pieces, ``index.html.00`` and on
+    (``scripts/dev/vendor_report.py``): they are joined into ``into`` and must hash to ``_vendor.json``'s sha256 of
+    ``index.html``. A whole ``index.html`` beside them is read as it is. Missing or torn pieces give a path that does not
+    exist, so the fill fails as it does for a missing page."""
+    whole = vendored / 'index.html'
+    pieces = sorted(vendored.glob('index.html.[0-9][0-9]'))
+    if whole.is_file() or not pieces:
+        return whole
+    data = b''.join(piece.read_bytes() for piece in pieces)
+    try:
+        pinned = json.loads((vendored / '_vendor.json').read_text('utf-8'))['sha256']['index.html']
+    except (OSError, ValueError, KeyError, TypeError):
+        return whole
+    if hashlib.sha256(data).hexdigest() != pinned:
+        return whole
+    page = into / 'index.html'
+    page.write_bytes(data)
+    return page
+
+
 def _fill_page(workdir: Path, seeded: bool, page_file: Path, vendored: Path, line: dict[str, Any], progress: dict | None,
                hidden: set[str] | frozenset = frozenset(), replaced: dict[str, str] | None = None, *,
                refresh: bool = False, flowdir: Path | None = None, publish_copy: Path | None = None) -> tuple[str | None, str]:
@@ -2057,7 +2078,7 @@ def _fill_page(workdir: Path, seeded: bool, page_file: Path, vendored: Path, lin
     fill_dir = page_file.with_name(f'.{page_file.stem}.fill.{os.getpid()}')
     filled = fill_dir / page_file.name  # created by the fill, so it keeps the usual mode
     try:
-        with tempfile.TemporaryDirectory() as seed:
+        with tempfile.TemporaryDirectory() as seed, tempfile.TemporaryDirectory() as page_dir:
             source = Path(seed) if seeded else page_view(workdir, Path(seed), hidden, replaced, page_runs(workdir, hidden))
             if seeded:
                 (source / 'artifacts').mkdir()
@@ -2065,8 +2086,9 @@ def _fill_page(workdir: Path, seeded: bool, page_file: Path, vendored: Path, lin
                     (source / 'artifacts' / PROGRESS_FILE).write_text(json.dumps(progress, ensure_ascii=False, indent=2) + '\n', 'utf-8')
             shutil.rmtree(fill_dir, ignore_errors=True)  # a dead run's leftover under a reused pid
             fill_dir.mkdir()
+            page = _vendored_page(vendored, Path(page_dir))
             done = subprocess.run(
-                [sys.executable, str(vendored / 'fill_report.py'), str(vendored / 'index.html'), str(source), str(filled)],
+                [sys.executable, str(vendored / 'fill_report.py'), str(page), str(source), str(filled)],
                 capture_output=True,
                 text=True,
                 check=False,

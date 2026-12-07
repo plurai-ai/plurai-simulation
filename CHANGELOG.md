@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.3]
+
+- The plugin directory's policy scan can read the plugin. The hook modules live in `hooklib/` beside `hooks/`, which keeps only the hook files, `gate.sh` and `run.py`; no hook command changes. The vendored report page is stored in pieces (`scripts/report/index.html.00` and on), joined and checked against its pinned sha before a fill; the published page is unchanged. The `plugin.json` description says what goes to the Plurai backend, what the hooks do and that the plugin checks GitHub for a newer release once a day (`PLURAI_NO_UPDATE_NOTICE=1` turns it off); the README names the check too.
+- The plugin remembers the specific scenarios a user asks for, and their set-wide guidance, in `plurai_sim/.scenario_asks.json` (`scripts/scenario_asks.py`). Every scenario generation, the refine lane included, sends the ask list as `scenario_asks` (asks not yet delivered first) and the guidance inside `interest`; a generation call that leaves out an ask the ledger sends is refused, naming it. After each scenarios job the plugin records which of the user's asks the set delivered and tells the user which it did not, and why.
+- `/refine-scenarios` passes `end_scenarios_session`'s `adapt_graph_delta` to `generate_scenarios_start` beside `adapt_request`, so a backend that accepts it builds the set on the graph the user previewed; when the delta does not fit, the build re-adapts from `adapt_request` and the job warns. The refine lane's `interest` carries only the stored guidance.
+- The suite's repair rule tells an unsampled flow from a missing one: a flow in the graph that no scenario walked is steered with `interest` or a `flow_walked` demand; a flow or task the graph does not have goes in `scenario_asks`, a refinement (`/refine-scenarios`) or a PRD edit.
+
 ## [1.1.2]
 
 - A finding has one severity, judged by one rubric: the harm one occurrence does to the end customer or to security, never how many scenarios or checks failed. The rubric is in `scripts/severity_rubric.py`; `/simulation-generate-suite` writes this agent's own examples of each level to `artifacts/severity_rubric.md`, each naming its source. The reader of a scored run states each finding's severity with one line of why, an impact line and the check that best describes it, and merges replies that share a root behavior into one finding. `record_finding.py` takes the same as `--severity-why`, `--impact` and `--primary-eval`. A title or an impact line off its rule (`scripts/gap_copy.py`) is a warning, never a refusal.

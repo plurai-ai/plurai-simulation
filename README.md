@@ -209,3 +209,7 @@ modify, redistribute or reuse it, or use it to build a competing product. The fi
 
 What the plugin uploads, how you control it and what it keeps on your machine are in
 [Data & privacy](docs/data-and-privacy.md).
+
+Once a day, when the backend has accepted the plugin, the plugin checks the public GitHub repository for a newer release
+(one unauthenticated GET of `https://api.github.com/repos/plurai-ai/plurai-simulation/tags` that carries only the plugin's
+name and version). Set `PLURAI_NO_UPDATE_NOTICE=1` in the environment that starts your session to turn it off.
