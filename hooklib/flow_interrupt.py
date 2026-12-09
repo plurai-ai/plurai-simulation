@@ -8,7 +8,8 @@ flow is then idle with nothing scheduled to re-drive it, and it stays that way u
 types something.
 
 This hook records the fact and nothing else. It writes ``.flow_dropped`` beside the window when a
-turn of an ARMED flow ended on an API error a later attempt can actually get past.
+turn of an ARMED flow ended on an API error a later attempt can actually get past, and the context
+hold's overflow marker when that error was a request over the model's limit (below).
 ``hooklib/flow_heartbeat.py`` is the only reader, and that marker is the ONLY thing that lets the
 flow's heartbeat cron reach the model — which is what keeps the heartbeat free: with no marker a
 firing is blocked before any API call is made.
@@ -40,6 +41,19 @@ is undocumented but verified against the real transcripts above). So a renamed o
 FIELD still gets the rescue. It does not widen the vocabulary: both paths refuse the same explicit
 non-recoverable classes, and everything else is treated as a transport failure.
 
+AN OVERFLOW is the one ``invalid_request`` a later attempt gets past. Inside a flow window the context hold
+(``compact_gate``) blocks Claude Code's automatic compaction, so a request can exceed a limit the hold did not see (a
+route that enforces a smaller one). The first such failure of a session writes the hold's overflow marker into the
+session's flow directory, which turns the hold off for the rest of the session, and records the turn as dropped: the
+next attempt compacts and fits, so the rescue resumes the flow once. A later overflow finds the marker standing and
+stays a stop, so the rescue cannot loop. A headless run (``claude -p``) ends on the failed turn and cuts this hook off
+before it writes anything; there ``compact_gate`` reads the refusal from the transcript when the session is resumed.
+A SUBAGENT's refusal fires this hook too, with ``agent_id`` and the MAIN session's transcript: the subagent ends, but the
+main turn gets a failed tool result and goes on. That writes the marker and nothing else, no drop record and no halted
+page, so the next subagent and the main session compact as Claude Code would, and the subagent's own transcript (not
+the main one) is the second signal. What a refusal looks like, the subagent's file and the marker's one writer are in
+``_context_overflow`` and ``_transcript``.
+
 Fail-SAFE rather than fail-open or fail-closed: any error → no marker. A missing marker leaves
 today's behaviour untouched (the flow waits for a human), which is always safer than a marker
 written for a turn that did not really drop.
@@ -51,6 +65,8 @@ import time
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from _harness.model import Decision, Event
 
 FLOW_MARKER = ".plurai_flow_active"
@@ -87,25 +103,54 @@ NON_RECOVERABLE = frozenset(
 _TAIL_BYTES = 65536
 
 
-def _dropped_in_transcript(path_str: str) -> bool:
-    """True when the transcript's last MAIN-THREAD assistant row is a recoverable API error.
+def _last_error_row(path_str: str, *, main: bool = True) -> dict[str, Any] | None:
+    """The transcript's last MAIN-THREAD assistant row when it is an API error row, else None.
 
-    The independent second signal (see the docstring). Only the last such row counts: an earlier
-    error in the same session is history, and a turn that recovered from one has a normal row
-    after it. Sidechain (subagent) rows are skipped — they belong to another thread's turn, and
-    only the main thread's ending is this hook's business. A row that does not parse ends the read
-    (``_transcript.rows_newest_first``), so a truncated tail reads as "no drop" and lets the payload
-    path decide.
+    Only the last such row counts: an earlier error in the same session is history, and a turn
+    that recovered from one has a normal row after it. Sidechain (subagent) rows are skipped — they
+    belong to another thread's turn, and only the main thread's ending is this hook's business. A
+    row that does not parse ends the read (``_transcript.rows_newest_first``), so a truncated tail
+    reads as "no error row" and lets the payload path decide. ``main=False`` reads a subagent's own
+    file, where every row is a sidechain row.
     """
     from _transcript import rows_newest_first  # noqa: PLC0415 - hooks/ is on sys.path at call time
 
     for row in rows_newest_first(path_str, tail_bytes=_TAIL_BYTES):
-        if not isinstance(row, dict) or row.get("type") != "assistant" or row.get("isSidechain"):
+        if not isinstance(row, dict) or row.get("type") != "assistant" or (main and row.get("isSidechain")):
             continue
-        if not row.get("isApiErrorMessage"):
-            return False  # the turn ended normally
-        return str(row.get("error") or "").strip() not in NON_RECOVERABLE
-    return False
+        return row if row.get("isApiErrorMessage") else None  # a normal row: the turn ended normally
+    return None
+
+
+def _dropped_in_transcript(path_str: str) -> bool:
+    """True when the transcript's last MAIN-THREAD assistant row is a recoverable API error: the
+    independent second signal (see the docstring)."""
+    row = _last_error_row(path_str)
+    return row is not None and str(row.get("error") or "").strip() not in NON_RECOVERABLE
+
+
+def _overflowed(payload: dict[str, Any]) -> bool:
+    """Did this turn fail because its request was longer than the model's limit?
+
+    Claude Code reports that refusal as ``invalid_request`` with the text "Prompt is too long" (or the API's
+    "prompt is too long: N tokens > M maximum"). The text arrives in ``last_assistant_message`` or
+    ``error_details`` and as the transcript's synthetic error row; the row may still be unwritten when this hook
+    runs, so the payload is read first. A payload of another known class is not an overflow, whatever its text
+    says; a missing or unknown class defers to the row, as for the recoverable classes.
+    """
+    from _context_overflow import OVERFLOW_CLASS, is_overflow_row, says_overflow  # noqa: PLC0415 - hooks/ is on sys.path at call time
+    from _transcript import subagent_transcript  # noqa: PLC0415 - hooks/ is on sys.path at call time
+
+    error_class = _error_class(payload)
+    if error_class == OVERFLOW_CLASS:
+        if any(says_overflow(payload.get(key)) for key in ("last_assistant_message", "error_details")):
+            return True
+    elif error_class in RECOVERABLE or error_class in NON_RECOVERABLE:
+        return False
+    main = str(payload.get("transcript_path") or "")
+    if not payload.get("agent_id"):
+        return is_overflow_row(_last_error_row(main))
+    return is_overflow_row(_last_error_row(subagent_transcript(main, payload.get("agent_id")) or "", main=False))
 
 
 def _error_class(payload: dict[str, Any]) -> str:
@@ -140,25 +185,39 @@ def handle(event: Event) -> Decision:
 
 
 def _record(event: Event) -> None:
-    from _workdir import find_marker, marker_dirs
+    from _context_overflow import OVERFLOW_CLASS, mark  # noqa: PLC0415 - hooks/ is on sys.path at call time
+    from _workdir import find_marker, flow_dir, marker_dirs
 
     payload = event.raw
     bases = marker_dirs({"session_id": event.session_id})
     marker = find_marker(FLOW_MARKER, bases)
     if marker is None:
         return  # no flow of ours was running → nothing to resume, nothing to record
+    if _overflowed(payload):
+        flow = flow_dir({"session_id": event.session_id})
+        created = flow is not None and mark(flow)
+        if payload.get("agent_id"):
+            return  # a subagent's refusal: the main turn goes on, so there is no drop to rescue and no stop to show
+        # Only a marker this call created buys the one rescue: the hold is off from then on, so the next attempt compacts
+        # and fits, while a second overflow would fail the same way. A marker it cannot write leaves the turn a stop.
+        if created:
+            _write_dropped(marker, OVERFLOW_CLASS)
+            return
     if not _recoverable(payload):
         # The flow has stopped, not stalled: the page's running stage reads halted, with its default sentence.
         import simulate_continue  # noqa: PLC0415 - hooks/ is on sys.path at call time
 
         simulate_continue.halt_page(event, bases, None)
         return
-    # Beside the window that was actually found, so the reader's union sees it wherever this
-    # flow was armed (the session directory, or the agent-directory fallback). The content is
-    # diagnostic only and is never read back: "unclassified" is the honest stamp when the
-    # transcript decided rather than the payload.
+    # "unclassified" is the honest stamp when the transcript decided rather than the payload.
+    _write_dropped(marker, _error_class(payload) or "unclassified")
+
+
+def _write_dropped(marker: Path, stamp: str) -> None:
+    """``.flow_dropped`` beside the window that was actually found, so the reader's union sees it wherever this flow was
+    armed (the session directory, or the agent-directory fallback). The content is diagnostic only and is never read
+    back."""
     try:
-        stamp = _error_class(payload) or "unclassified"
         (marker.parent / DROPPED).write_text(f"{stamp} {int(time.time())}\n", encoding="utf-8")
     except OSError:
         pass  # an unwritable marker degrades to today's behaviour, never to an error

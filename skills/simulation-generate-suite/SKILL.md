@@ -357,7 +357,7 @@ retry, no word — the next fill catches the page up.
 
 A suite window grows to hundreds of thousands of tokens, and per-call latency tracks context size,
 so most of a suite's model time is round-trip LATENCY, not deliberation and not waiting on jobs.
-Four rules, and they cost nothing to follow:
+Three rules, and they cost nothing to follow:
 
 1. **Route bulk payloads to FILES and read excerpts.** Job envelopes, critic reports (tens of KB
    each), edit-session responses and promoted YAML all land in context by default and stay
@@ -366,20 +366,16 @@ Four rules, and they cost nothing to follow:
    arrives as a task notification you can save before quoting; `plurai fetch policies`
    already writes the YAML to disk rather than through the window. **Never `cat` a whole
    artifact to see one field.**
-2. **COMPACT deliberately before the critic phase.** The critic phase is where a window dies:
-   it is the deepest point of the run and the most expensive per call. Compact BEFORE spawning
-   the pass, not when the harness forces it — a forced compaction mid-loop sends the model back
-   to re-read this skill through the shell and regrows the context.
-3. **Re-read this skill BY SECTION, never whole.** A rule about the SECOND read and after: when
+2. **Re-read this skill BY SECTION, never whole.** A rule about the SECOND read and after: when
    you need a rule again, `Read` with an offset around the step you are in, or around the section
    of the deliverable file that owns Steps 3b-7. Re-reading either file whole to recover one
    sentence — this one is ~155 KB, the deliverable ~105 KB — is the single cheapest thing to
    stop doing. It does not touch the two FIRST reads, which are both in
    full and both mandatory — this file at invocation, the deliverable file once at Step 3b —
    because a step reconstructed from memory is a different and more expensive failure.
-4. **One account window runs ONE suite.** Two suites started eleven seconds apart in one window
-   both died on the same reset; the suite that ran alone consumed MORE and survived. Claim the
-   window at Step 0 (below) so the condition is at least visible:
+3. **One account window runs ONE suite.** Two suites in one window draw on the same limit and
+   both stop at the same reset. Claim the window at Step 0 (below) so the condition is at least
+   visible:
 
    ```bash
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"

@@ -33,3 +33,8 @@ Three steps set a run up to work without it.
 
    Undeclared, the flow runs as interactive, and a run it starts in the background dies with the turn. See
    [Headless runs](install-shared.md#headless-runs).
+
+A flow keeps its full context in a headless run too, up to about 900K tokens. If a route enforces a smaller limit, the
+run ends with "Prompt is too long" and exit code 1; resuming the same session recovers it. To avoid it, set
+`PLURAI_SIM_CONTEXT_HOLD=0`.
+See [Long flows and automatic compaction](troubleshooting.md#long-flows-and-automatic-compaction).

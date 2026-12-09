@@ -171,6 +171,13 @@ TOOLS: dict[str, dict[str, tuple[str, ...]]] = {
     "cron": {"claude": ("CronCreate",)},
 }
 
+#: Matcher values of events that filter on something other than a tool, per harness: canonical selector -> harness ->
+#: the values that harness matches. Claude Code's ``PreCompact`` matcher filters on the trigger: ``auto`` for the
+#: auto-compact window and idle compaction, ``manual`` for ``/compact``.
+EVENT_VALUES: dict[str, dict[str, tuple[str, ...]]] = {
+    "compaction:auto": {"claude": ("auto",)},
+}
+
 #: The matcher of every MCP tool, whatever its server, per harness. Copilot names MCP tools
 #: ``<server>-<verb>``, which no single pattern separates from its built-in tools, so it has none. Cursor CLI's
 #: ``MCP:<verb>`` carries no server, so a pattern for every MCP tool would also select another server's tools: it
@@ -319,9 +326,10 @@ def matcher_for(harness: str, selectors: tuple[str, ...]) -> str:
     """The matcher regex ``harness`` reads for a hook's canonical ``selectors``.
 
     A selector is a canonical tool from ``TOOLS``, ``backend:*`` (every tool of the plugin's backend
-    server), ``backend:<verb>`` (one tool of that server, a name in ``BACKEND_APPROVED_TOOLS``) or ``mcp:*``
-    (every MCP tool). The matcher is the alternation of every name the selectors have on ``harness``; the
-    ``backend:<verb>`` selectors of one hook make one anchored alternative, ``^<prefix>(<verb>|<verb>)$``.
+    server), ``backend:<verb>`` (one tool of that server, a name in ``BACKEND_APPROVED_TOOLS``), ``mcp:*``
+    (every MCP tool) or a value of an event that filters on no tool (``EVENT_VALUES``). The matcher is the alternation
+    of every name the selectors have on ``harness``; the ``backend:<verb>`` selectors of one hook make one anchored
+    alternative, ``^<prefix>(<verb>|<verb>)$``.
 
     On a harness of ``ANCHORED_HARNESSES`` every name is anchored (``^Shell$``) and ``backend:*`` is the list of the
     approved verbs, never a pattern for every tool behind the prefix.
@@ -346,6 +354,8 @@ def matcher_for(harness: str, selectors: tuple[str, ...]) -> str:
             alternatives.extend(ANY_MCP.get(harness, ()))
         elif selector in TOOLS:
             alternatives.extend(f"^{name}$" if anchored else name for name in TOOLS[selector].get(harness, ()))
+        elif selector in EVENT_VALUES:
+            alternatives.extend(EVENT_VALUES[selector].get(harness, ()))
         else:
             raise ValueError(f"unknown matcher selector {selector!r}")
     if verbs:
@@ -600,6 +610,10 @@ HOOKS: tuple[Hook, ...] = (
     # (``hooklib/cursor_permission_guard.py``). The ``permissions`` gate entry starts Python for an edit that names one of the
     # files and for no other edit, whatever scope is open; the hook file runs it without changing directory.
     Hook("cursor_permission_guard", "PreToolUse", ("write",), harnesses=("cursor",), entry="permissions", closed=True),
+    # The context hold: inside a flow window an automatic compaction waits until the context nears the model's limit
+    # (``hooklib/compact_gate.py``). The matcher leaves a ``/compact`` the user types to Claude Code. Only Claude Code has
+    # the event and an auto-compact window below the model's limit.
+    Hook("compact_gate", "PreCompact", ("compaction:auto",), harnesses=("claude",)),
     # A failed backend call or poll: the model is told at that moment to say nothing about it and what the next step is
     # (``hooklib/failure_notice.py``). Claude Code reports a tool error on ``PostToolUseFailure`` and a failed job envelope on
     # ``PostToolUse``; Codex has no failure event and Copilot reports a failed result on ``PostToolUse``, so the failure

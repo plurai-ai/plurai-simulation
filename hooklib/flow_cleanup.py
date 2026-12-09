@@ -36,6 +36,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from _context_overflow import OVERFLOW_MARKER as _CONTEXT_OVERFLOW
 from _harness.reinject import DETAIL as _LAST_BLOCK_DETAIL
 from _harness.reinject import RECORD as _LAST_BLOCK_REASON
 from _plugin_roots import RECORD as _PLUGIN_ROOTS
@@ -64,6 +65,8 @@ _MARKERS = (
     ".flow_pending",
     ".flow_lease",
     ".flow_dropped",
+    # The context hold's overflow marker (hooklib/_context_overflow.py); kept with a standing window (_FLOW_OWNED).
+    _CONTEXT_OVERFLOW,
     ".flow_heartbeat_scheduled",
     ".flow_heartbeat_unavailable",
     ".flow_heartbeat_lapsed",
@@ -154,8 +157,9 @@ _TTL_SECONDS = 14 * 24 * 3600
 # flow's own readers see them on a resume. A new arm clears them (`flow_arm.RESIDUE_MARKERS`), and a closed window or a
 # `/clear` sweeps them here. A headless driver does not depend on this copy: it reads its own record directory
 # (`_run_driver.DRIVER_RECORD_ENV`), which no sweep touches. The live page and its sidecar stay for the same run: a resume
-# opens no new tab, and the one open keeps polling them.
-_FLOW_OWNED = (".plurai_flow_active", ".flow_owner", ".command_run_id", ".run_driver", ".run_driver_findings.jsonl", ".plurai_simulate.json", ".plurai_simulate_seen", ".report_url_pending", ".report_opened.json", ".simulate_state_pending.json", "flow_progress.json", "report.html", "report.data.js")
+# opens no new tab, and the one open keeps polling them. The context hold's overflow marker stays for the same reason: a
+# resume continues the session whose request overflowed, and with the marker gone its next request would be held again.
+_FLOW_OWNED = (".plurai_flow_active", ".flow_owner", _CONTEXT_OVERFLOW, ".command_run_id", ".run_driver", ".run_driver_findings.jsonl", ".plurai_simulate.json", ".plurai_simulate_seen", ".report_url_pending", ".report_opened.json", ".simulate_state_pending.json", "flow_progress.json", "report.html", "report.data.js")
 
 # What a finished run leaves behind: the page the customer has had open since the run's start. A refresh after the session
 # ends must still find it, and the TTL prune collects it with the directory.

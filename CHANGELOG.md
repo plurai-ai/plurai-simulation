@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.4]
+
+- Claude Code: a flow keeps its full context. Inside a flow window a `PreCompact` hook (`hooklib/compact_gate.py`) blocks Claude Code's automatic compaction while the newest model of the measured context is Fable, Sonnet 5 or later, Haiku 5.5 or later or Opus 4.7 or later, `CLAUDE_CODE_DISABLE_1M_CONTEXT` is not set, and the context is estimated below 900K tokens, for the flow's subagents too and also when a smaller auto-compact window is set. Inside a flow a request can carry up to about 900K tokens of context. A `/compact` the user types is never blocked. When a request overflows a smaller limit (a gateway that enforces one), the turn fails once with "Prompt is too long" and the hold is off for the rest of the session; a subagent that overflows fails once the same way and the main turn continues. Where the session can resume itself after a failed turn it does so once; a headless run exits 1 and its resume compacts and continues. `PLURAI_SIM_CONTEXT_HOLD=0` turns the hold off. See [Long flows and automatic compaction](docs/troubleshooting.md#long-flows-and-automatic-compaction).
+- `/simulation-generate-suite` drops its rule to compact before the critic phase: the model has no way to compact, and the hold keeps the context on purpose. The context budget has three rules.
+
 ## [1.1.3]
 
 - The plugin directory's policy scan can read the plugin. The hook modules live in `hooklib/` beside `hooks/`, which keeps only the hook files, `gate.sh` and `run.py`; no hook command changes. The vendored report page is stored in pieces (`scripts/report/index.html.00` and on), joined and checked against its pinned sha before a fill; the published page is unchanged. The `plugin.json` description says what goes to the Plurai backend, what the hooks do and that the plugin checks GitHub for a newer release once a day (`PLURAI_NO_UPDATE_NOTICE=1` turns it off); the README names the check too.
