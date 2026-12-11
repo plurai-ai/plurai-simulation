@@ -2,37 +2,42 @@
 name: manage-envs
 user-invocable: false  # internal building block of the simulation-* product commands; hidden from the / menu (still model-invocable)
 description: >-
-  Save, switch between and list named simulation environments under plurai_sim/envs/. Triggered by natural language such as "save this as env <name>", "switch to env <name>" and "list envs"; there are no slash commands.
+  Save, switch and list workspaces (named setups under plurai_sim/envs/); history, versions, what changed, use an older version. Natural language: "save this as env <name>", "switch to env <name>", "list envs", or with "workspace".
 allowed-tools: Read, Grep, Glob, Write, Edit, Bash
 ---
 
-# Manage simulation environments
+# Manage workspaces
 
-You are the LOCAL Claude Code agent. An **environment** is a committable,
+You are the LOCAL Claude Code agent. A **workspace** is a committable,
 switchable bundle that ties the customer's local input artifacts to the exact
-backend-generated env / scenarios / evals they were produced against, so the
+backend-generated env / scenarios / evals they were produced against (each named by a commit), so the
 customer can version it in git, switch between several, and reproduce later.
+"Env" means only the mock environment inside a workspace. The customer's older phrases "save this as env",
+"switch to env" and "list envs" name the same operations; answer them in the word "workspace".
+The folders and files keep their names (`plurai_sim/envs/`, `plurai.env.yaml`, `.active-env`).
 
 ```
 plurai_sim/
   envs/
     billing-happy/                # local alias (the directory name)
-      plurai.env.yaml             # MANIFEST: env_id + set ids + fingerprints (committed)
+      plurai.env.yaml             # MANIFEST: workspace_id + env/scenario/eval shas + fingerprints (committed)
       plurai.config.yaml          # aligned inputs (committed)
       simulation_prd.md
       scenario_variables.yaml
       scenario_state_schema.yaml
       eval_intent.yaml / policies_config.yaml / simulate.py ...
-    refunds-edge/                 # a second coexisting env
+    refunds-edge/                 # a second coexisting workspace
       plurai.env.yaml ...
   .active-env                     # one line = active alias (gitignored, local state)
   .mock_service_url               # runtime handle written at activation (gitignored)
 ```
 
-The **directory name is a local alias**; the manifest's `env_id` (+ the set
-ids) is the canonical key. Backend mock-env *definitions* are persistent and
-keyed by `env_id` — switching to an env re-deploys it by id (it does NOT need
-regeneration). Only the live deployment is ephemeral.
+The **directory name is a local alias**; the manifest's `workspace_id` and its three commit shas
+(`env_sha`, `scenario_sha`, `eval_sha`) are the canonical key. The backend keeps every commit of the env, the
+scenario set and the eval set, and runs one mock per env commit at `/mock/<workspace_id>/<env_sha>/` —
+switching to a workspace wakes the mock of the env commit its manifest names (it does NOT need
+regeneration). Only the running mock is ephemeral. A workspace built before commits holds ids instead; the
+first call after the update links them (see the first-call link below).
 
 <!-- BEGIN backend-check: generated from ${CLAUDE_PLUGIN_ROOT}/docs/backend-check-block.md; edit there -->
 ## Check the backend first
@@ -148,7 +153,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the
@@ -234,56 +239,77 @@ $PY "$EM" read plurai_sim/envs/<name>
 $PY "$EM" check plurai_sim/envs/<name>
 ```
 
-## The active-env resolver (shared rule)
+## The first-call link
+
+A workspace built before commits holds the ids of its env, scenario set and eval set. The first call after the update
+hands each id to the backend, which stores the artifact's last accepted state as the workspace's first commit and
+returns its sha; the writer then holds the sha and drops the id. Run it before any step below that reads a
+commit, in the workspace the step works in:
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" ensure --workdir "$WORKDIR" || exit $?
+```
+
+It makes no backend call when the workspace holds no id to hand over, so it is safe to run every time. Exit 3, 7 or 8
+is a login, version or credit refusal: follow the error posture for that exit code. Any other non-zero exit names the
+kind it could not link (an open edit session holds it): carry on with the kinds that linked, and say in one plain line
+that the rest links on the next call, after the edit is finished. Never write a sha by hand: `write_id_file.py` is the
+one writer, and it holds the sha in the manifest of a named workspace and in `plurai_sim/.scenario_sha`,
+`.eval_sha` and `.env_sha` of the default workspace.
+
+## The active-workspace resolver (shared rule)
 
 Every skill that reads/writes artifacts resolves its working dir like this:
 
-1. If `plurai_sim/envs/` exists, the **active env dir** is
+1. If `plurai_sim/envs/` exists, the **active workspace dir** is
    `plurai_sim/envs/$(cat plurai_sim/.active-env)`.
-2. If `.active-env` is missing but exactly one env exists, use it (and write
+2. If `.active-env` is missing but exactly one workspace exists, use it (and write
    `.active-env`).
 3. If `plurai_sim/envs/` does NOT exist, fall back to bare `plurai_sim/`
-   (back-compat for single-env repos that predate this feature).
+   (back-compat for single-workspace repos that predate this feature).
 
-A committed id (scenario set, eval set, env) is read with `read_id.py <scenarios|evals|env>`, never with `cat`: it takes
-the active env folder's marker, then its manifest key, then the root marker, the order CI reads them in.
+A commit (scenario set, eval set, env) is read with `read_id.py <scenarios|evals|env>`, never with `cat`. A named workspace
+holds its commits in its manifest, the one file CI reads; the default workspace holds them in the markers of `plurai_sim/`.
+In `plurai_sim/` the reader takes the folder `ci.yaml` names first, then the root marker.
 
-### The env IS the workspace — its 3 input artifacts are scoped to it
+### The workspace owns its 3 input artifacts
 
-An env owns its **corpus**, **traces (trace brief)**, and **uploaded documents**. Direct to a
-specific env by switching to it (the USE operation below); if none is directed the backend uses the **latest**. Each is
-kept per-env so switching envs switches all three:
+A workspace owns its **corpus**, **traces (trace brief)**, and **uploaded documents**. Direct to a
+specific workspace by switching to it (the USE operation below); if none is directed the backend uses the **latest**. Each is
+kept per workspace so switching workspaces switches all three:
 
-- **Corpus** — `corpus_id` / `knowledge_bases` on the env manifest (already), passed explicitly to
+- **Corpus** — `corpus_id` / `knowledge_bases` on the workspace manifest (already), passed explicitly to
   `generate_scenarios_start`.
-- **Docs** — `doc_examples_set_id` on the env manifest (recorded by `/upload-doc-examples`), read
-  per-env by `/generate-scenarios`.
+- **Docs** — `doc_examples_set_id` on the workspace manifest (recorded by `/upload-doc-examples`), read
+  per workspace by `/generate-scenarios`.
 - **Trace brief** — the backend stores it per workspace; pass **`workspace_id=<bench workspace id>`**
   (the stdout of `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/workspace_id.py"`,
-  which composes `<bench_id>.<alias>` for the active env) on `ground_workspace_start` (publish), on
+  which composes `<bench_id>.<alias>` for the active workspace) on `ground_workspace_start` (publish), on
   `generate_env_start` / `generate_scenarios_start` / `generate_evals_start` (consume), and on the
   edit/refine openers `refine_scenarios_start` / `edit_session_start` (remembered on the session, so
-  its `include_trace_brief` turns stay on this env). Never omit it: an omitted id is the box-wide
+  its `include_trace_brief` turns stay on this workspace). Never omit it: an omitted id is the box-wide
   `default` slot any other bench can read or overwrite.
 
-The env's own id travels with them: `generate_scenarios_start` takes `env_id`, read from the active env's `.env_id`
-marker, and the set plants only the faults that env injects. Switching envs switches the marker, so the call never
-carries another env's id.
+The mock env's commit travels with them: `generate_scenarios_start` takes `env_sha`, read with `read_id.py env` from the active
+workspace's manifest (or marker), and the set plants only the faults that env commit injects. Switching workspaces switches the manifest,
+so the call never carries another workspace's env commit.
 
 ---
 
-## Operation: SAVE  (natural language: "save this as env `<name>`")
+## Operation: SAVE  (natural language: "save this as env `<name>`", "save this as workspace `<name>`")
 
 Snapshot the CURRENT artifacts + backend ids into `plurai_sim/envs/<name>/`.
 
-1. Resolve the current source dir (the active env dir, or bare `plurai_sim/`).
+1. Resolve the current source dir (the active workspace dir, or bare `plurai_sim/`).
 2. Create `plurai_sim/envs/<name>/` and COPY the aligned artifacts that exist:
    `plurai.config.yaml`, `simulation_prd.md`, `scenario_variables.yaml`,
    `scenario_state_schema.yaml`, `eval_intent.yaml`, `policies_config.yaml`,
    `simulate.py`, `bridge/` (never `bridge/runtime/node_modules/`), `test_mock_contract.py`,
    `verify_*.py`.
    Then copy the grounding ledger's mirror and the suite's pin beside them, in the same step and
-   BEFORE the manifest is written (the manifest records the pin that sits in the env directory):
+   BEFORE the manifest is written (the manifest records the pin that sits in the workspace folder):
 
    ```bash
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
@@ -294,29 +320,29 @@ Snapshot the CURRENT artifacts + backend ids into `plurai_sim/envs/<name>/`.
 
    It copies `grounding_ledger.yaml` and `.ledger_version`, byte for byte, and prints
    `GROUNDING=saved …` or `GROUNDING=ungrounded notice=…` (nothing to copy yet: saving is still fine, the inputs are
-   the point, but the env has no pin; see below). Both files are committed with the env. The mirror is never edited here; see
+   the point, but the workspace has no pin; see below). Both files are committed with the workspace. The mirror is never edited here; see
    `${CLAUDE_PLUGIN_ROOT}/docs/grounding-mirror.md`.
 
-   A mirror belongs to the workspace it was delivered under, and the env's own workspace is `<bench id>.<name>`: a
+   A mirror belongs to the workspace it was delivered under, and the workspace's own id is `<bench id>.<name>`: a
    pin from another workspace is refused by every generator (`other_workspace`). Saving the bare workdir's mirror
    under a new name is that case. The command then exits 3 with one line naming both workspaces and copies neither
-   file; a bare workdir with no mirror yet prints `GROUNDING=ungrounded notice=…`. Either way the env has no pin and
+   file; a bare workdir with no mirror yet prints `GROUNDING=ungrounded notice=…`. Either way the workspace has no pin and
    would stop at generation with `ledger_version refused (missing)`. SAVE goes on without them, and tells the user
    in one plain line (the script's wording, in product terms): the grounding pin was not saved, why (the saved
    description belongs to another workspace, or none was delivered yet), and the next step, the delivery-only repair
-   below, naming no workspace id or file (the repair grounds the env on its description files only: traces and a corpus
-   delivered under the bare workspace are not carried over). Offer that repair; do not run it unasked, because it sends the env's description files to the backend. Never
+   below, naming no workspace id or file (the repair grounds the workspace on its description files only: traces and a corpus
+   delivered under the default workspace are not carried over). Offer that repair; do not run it unasked, because it sends the workspace's description files to the backend. Never
    copy the mirror or the pin by hand.
 
-   **Delivery-only repair** (the user said yes; no scan rerun). Deliver the env's own description files under the
-   env's workspace, then pull and pin:
+   **Delivery-only repair** (the user said yes; no scan rerun). Deliver the workspace's own description files under the
+   workspace's id, then pull and pin:
 
-   1. Make the env active (`plurai_sim/.active-env` = `<name>`; the manifest is written in step 4) so `$WORKDIR`
-      resolves to the env directory and `workspace_id.py` gives `<bench id>.<name>`.
+   1. Make the workspace active (`plurai_sim/.active-env` = `<name>`; the manifest is written in step 4) so `$WORKDIR`
+      resolves to the workspace folder and `workspace_id.py` gives `<bench id>.<name>`.
    2. Run `/simulation-scan-agent` Step 4b items 3, 4 and 5 as written (the `ingest-descriptions` block, then
       `ground_workspace_start` with `PREVIOUS=` from `grounding_delivery.py previous` and `ADDED=` from
       `grounding_delivery.py added`, then `grounding_delivery.py record`), with `ground_workspace_start`'s
-      `workspace_id` the env's own. A new workspace has no previous version: leave `previous` out.
+      `workspace_id` the workspace's own. A new workspace has no previous version: leave `previous` out.
    3. Wait for the job (item 6 there), run Step 4c's pull block, then
       `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/grounding_mirror.py" pin --workdir "$WORKDIR"`. It pins only a settled
       version (exit 4 when it is not): then tell the user the pin comes with the next `/simulation-generate-suite`,
@@ -325,16 +351,28 @@ Snapshot the CURRENT artifacts + backend ids into `plurai_sim/envs/<name>/`.
    The manifest records the pin itself when it exists (`pin` writes `ledger_version` into it); run step 4 first if the repair
    is run before the manifest is written. `pin` exit 3 means the manifest cannot record it: say the pin was not saved.
 
-3. The backend handles are the current dotfiles, if present
-   (`.env_id` from `/generate-mock-env`; before the world has been stood up, i.e.
-   between `/simulation-scan-agent` and `/simulation-generate-suite`, there is no id yet and
-   the manifest records none — saving then is fine, the inputs are the point, but that env
-   cannot be switched-to until a suite run mints its world. Plus `.scenario_set_id`,
-   `.eval_set_id`, `.corpus_id`, `.doc_examples_set_id`, and — for a per-tenant
-   multi-corpus setup — `.corpus_ids` and `.knowledge_bases`).
+3. The backend handles are the current commits and dotfiles, if present: the env, scenario and eval commits
+   (`read_id.py <kind>`; before the world has been stood up, i.e.
+   between `/simulation-scan-agent` and `/simulation-generate-suite`, there is no env commit yet and
+   the manifest records none — saving then is fine, the inputs are the point, but that workspace
+   cannot be switched-to until a suite run makes its env), plus `.corpus_id`, `.doc_examples_set_id`, and — for a per-tenant
+   multi-corpus setup — `.corpus_ids` and `.knowledge_bases`. The three commits travel to the new workspace on the
+   backend first, under the same shas (a source that still holds ids is linked first, as the first-call link says):
+
+   ```bash
+   source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+   source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+   "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" copy --workdir "$WORKDIR" \
+     --to-env-dir "${WORKDIR%%/plurai_sim*}/plurai_sim/envs/<name>" || exit $?
+   ```
+
+   Exit 3, 7 and 8 are refusals the error posture handles. Any other non-zero exit names the commit that was not
+   copied: do not write the manifest, tell the user in one plain line that the copy did not finish and that saving
+   again completes it (the copy is repeatable and changes nothing already there).
 4. Write the manifest from them, with the logged-in backend's url as `backend_url`; the id-file writer reads the
-   dotfiles itself, then writes the env folder's own id markers from the manifest, so the saved env holds every copy
-   of each id that CI compares. The manifest records the pinned grounding version as `ledger_version` by itself: it reads the pin
+   commits and dotfiles itself, records `workspace_id` and the three shas in the manifest, then writes the workspace folder's own
+   markers from it, so the saved workspace holds every copy of each id that CI compares. A kind with no commit yet is
+   recorded by its id. The manifest records the pinned grounding version as `ledger_version` by itself: it reads the pin
    copied in step 2.
 
    ```bash
@@ -342,49 +380,56 @@ Snapshot the CURRENT artifacts + backend ids into `plurai_sim/envs/<name>/`.
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-plurai-urls.sh" || exit 1   # $SERVER_URL — the configured backend
    "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" to-manifest --env-dir "${WORKDIR%%/plurai_sim*}/plurai_sim/envs/<name>" \
-     --name <name> --backend-url "$SERVER_URL" --from-dir "$WORKDIR"
+     --name <name> --backend-url "${SERVER_URL%/}" --from-dir "$WORKDIR"
    ```
 5. Set `plurai_sim/.active-env` to `<name>`.
 6. Tell the user to `git add plurai_sim/envs/<name>/` (the manifest + artifacts +
    the backend-identity markers are meant to be committed; the machine-local
    handles are gitignored — see below).
 
-## Operation: USE  (natural language: "switch to env `<name>`")
+## Operation: USE  (natural language: "switch to env `<name>`", "switch to workspace `<name>`")
 
-Switch the active environment and make sure its mock is live.
+Switch the active workspace and make sure its mock is live.
 
-1. Resolve the env dir: by directory name `<name>`, OR by scanning
-   `plurai_sim/envs/*/plurai.env.yaml` for a manifest whose `env_id` matches.
-   If neither matches, list available envs and stop.
+1. Resolve the workspace folder: by directory name `<name>`, OR by scanning
+   `plurai_sim/envs/*/plurai.env.yaml` for a manifest whose `workspace_id` or `env_sha` matches.
+   If neither matches, list available workspaces and stop.
 2. **Drift check** (warn, don't block): run `env_manifest.py check`. For each
    drift entry, warn the user, e.g.:
-   `⚠ plurai.config.yaml changed since this env was generated — its mock,
+   `⚠ plurai.config.yaml changed since this workspace was generated — its mock,
    scenarios, and evals may be stale. Regenerate them or proceed knowingly.`
-3. **Ensure the mock is deployed**: call the MCP tool
-   `deploy_env(env_id=<manifest env_id>)`. It is idempotent — returns the
-   existing `mock_service_url` if already live, or re-spins it from the stored
-   `simulation_env/` at the SAME stable server-RELATIVE `/mock/<env_id>/` path.
-   Then run the seed check, accepted + read back (`/generate-mock-env` Step 6.6).
-   If `deploy_env` reports the definition doesn't exist (deleted / different
-   backend), tell the user in plain terms that this environment's mock is no
-   longer available and that `/simulation-generate-suite` stands up a replacement — don't quote
-   the raw error text.
-4. **Verify the sets still exist** (warn if missing): `list_artifacts(kind='scenarios')` /
-   `list_artifacts(kind='evals')` and check the manifest's `scenario_set_id` / `eval_set_id`
-   are present; warn if a referenced set was deleted on the backend.
-5. Write runtime handles into the active location for back-compat with the run
-   skills. `.mock_service_url` holds an ABSOLUTE URL, but `deploy_env` returns a
-   server-RELATIVE path, so join it first (the `/generate-mock-env` Step 5.5 rule,
-   restated because this operation never opens that skill):
-   `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-plurai-urls.sh" || exit 1`, then
-   `${SERVER_URL%/}` + that path — the whole base and its path prefix, never a rebuild
-   from scheme+host, and the `|| exit 1` is what stops a tokenless remote base from
-   saving a URL the run cannot reach. Then the id dotfiles from the manifest with the
-   id-file writer (`.env_id`, `.scenario_set_id`, `.eval_set_id`, `.corpus_id`, and `.corpus_ids` when the manifest carries
-   a `corpus_ids` list): `.env_id` so `/simulation-generate-suite` Step 0c takes its cheap re-deploy branch
-   straight after a switch, `.corpus_ids` so `/generate-scenarios` can pick up the per-tenant corpora — it is one of the
-   three shapes `scripts/corpus_coordinate.py` reads, and the only one a per-tenant env has. The command is in step 6:
-   it runs once the active env is set, so the resolver names the env directory.
+3. **Link the ids a workspace holds, then wake its mock.** The workspace may still hold ids in place of commits (the first-call link
+   above): run `artifact_link.py ensure --workdir "<the workspace folder>"` first. Then take the mock of the env commit
+   the manifest names. The command builds its address (`/mock/<workspace_id>/<env_sha>/`, joined to the backend's
+   base), writes it to the workspace folder's `.mock_service_url` (an ABSOLUTE URL, one line) and makes the health call that
+   starts the mock when it is not running:
+
+   ```bash
+   source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+   source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+   source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-plurai-urls.sh" || exit 1   # $SERVER_URL — the whole base and its path prefix
+   ENV_DIR="${WORKDIR%%/plurai_sim*}/plurai_sim/envs/<name>"
+   "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" ensure --workdir "$ENV_DIR" || exit $?
+   "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" mock-url --env-dir "$ENV_DIR" --workdir "$ENV_DIR" --server-url "${SERVER_URL%/}" --write --wake
+   ```
+
+   The `|| exit 1` stops a tokenless remote base from saving a URL the run cannot reach. Exit 1 with a line that the
+   workspace names no env commit means no world has been stood up yet: tell the user in plain terms that
+   `/simulation-generate-suite` makes one, and stop. Exit 1 after the URL was printed means the mock did not answer
+   its health check: retry once after `bash "${CLAUDE_PLUGIN_ROOT}/scripts/wait.sh" 45 --quiet`, then say in plain
+   terms that this workspace's mock is not available and that `/simulation-generate-suite` stands up a replacement,
+   without the raw error text. Then run the seed check, accepted + read back (`/generate-mock-env` Step 6.6).
+4. **Verify the commits still exist** (warn if missing): `get_artifact_history(workspace_id=<the manifest's workspace_id>, kind)`
+   for `scenarios` and `evals`, and check the manifest's `scenario_sha` / `eval_sha` are listed; warn if a referenced
+   commit is gone from the backend. A commit is never replaced by a newer one here: the manifest names what the
+   customer's branch uses.
+5. The runtime handle `.mock_service_url` was written by step 3 into the workspace folder, the active location once
+   step 6 sets it. The id dotfiles come from the manifest with the id-file writer (`.corpus_id`, and `.corpus_ids` when the manifest
+   carries a `corpus_ids` list; the env, scenario and eval commits stay in the manifest, which `read_id.py` reads):
+   `.corpus_ids` so `/generate-scenarios` can pick up the per-tenant
+   corpora — it is one of the three shapes `scripts/corpus_coordinate.py` reads, and the only one a per-tenant workspace has. The
+   command is in step 6:
+   it runs once the active workspace is set, so the resolver names the workspace folder.
 6. Set `plurai_sim/.active-env` to the resolved alias, then write the id dotfiles of step 5:
 
    ```bash
@@ -392,8 +437,8 @@ Switch the active environment and make sure its mock is live.
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
    "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" from-manifest --env-dir "${WORKDIR%%/plurai_sim*}/plurai_sim/envs/<name>"
    ```
-7. **Restore the grounding.** The env's mirror and pin come back with it. Run this AFTER step 6, so
-   `$WORKDIR` is the env directory:
+7. **Restore the grounding.** The workspace's mirror and pin come back with it. Run this AFTER step 6, so
+   `$WORKDIR` is the workspace folder:
 
    ```bash
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
@@ -401,17 +446,17 @@ Switch the active environment and make sure its mock is live.
      --workspace-id "$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/workspace_id.py")"
    ```
 
-   `GROUNDING=restored …` means the mirror is on disk and the pin is written from the env's marker, else
-   from its manifest's `ledger_version`. `GROUNDING=other_workspace mirror_workspace=… workspace=…` means the env was
+   `GROUNDING=restored …` means the mirror is on disk and the pin is written from the workspace's marker, else
+   from its manifest's `ledger_version`. `GROUNDING=other_workspace mirror_workspace=… workspace=…` means the workspace was
    saved with a mirror of another workspace: its pin would be refused by every generator, so neither came back. Warn once,
-   `⚠ this env's grounding was saved from another workspace — it is read again from the backend`, then run the pull block
-   of this skill's last step now. The workdir holds no delivery of this env, so the pull asks the backend for the env's own
-   workspace by its id; the pin stays empty until a suite pins the version it builds on. `GROUNDING=ungrounded ungrounded, deliver first` means this env
-   was saved without a mirror: warn once, `⚠ ungrounded, deliver first — this env has no grounding
+   `⚠ this workspace's grounding was saved from another workspace — it is read again from the backend`, then run the pull block
+   of this skill's last step now. The workdir holds no delivery of this workspace, so the pull asks the backend for the workspace's own
+   version by its id; the pin stays empty until a suite pins the version it builds on. `GROUNDING=ungrounded ungrounded, deliver first` means this workspace
+   was saved without a mirror: warn once, `⚠ ungrounded, deliver first — this workspace has no grounding
    recorded; /simulation-scan-agent delivers the agent's setup`, and carry on. Switching never moves one
-   env's pin into another: an env with no pin leaves the workdir with none.
+   workspace's pin into another: a workspace with no pin leaves the workdir with none.
    **Ledger staleness** (warn, don't block). Run this AFTER the restore above, so the pin and the mirror are
-   this env's own. An empty runner is allowed here: the check then runs offline.
+   this workspace's own. An empty runner is allowed here: the check then runs offline.
 
    ```bash
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
@@ -422,22 +467,76 @@ Switch the active environment and make sure its mock is live.
    ```
 
    `STALENESS=current` or `ungrounded`: say nothing. `unverified`: nothing to compare with, say nothing.
-   `STALENESS=moved` with counts: warn once, `⚠ the agent's grounding has moved since this env was built:
+   `STALENESS=moved` with counts: warn once, `⚠ the agent's grounding has moved since this workspace was built:
    <entries_added> facts added, <entries_changed> changed, <entries_removed> removed, <findings_added> findings
    — what moved is in artifacts/ledger_moved.yaml`; with `detail=unavailable` (offline, or the backend did not
    answer): warn that the mirror's version differs from the pinned one as of the last pull, and that what moved needs
    the backend. The pin stays; adopting the newer version is the edit path's job, never a switch's.
-8. Report the active env, the absolute URL just written to `.mock_service_url`, and any
+8. Report the active workspace, the absolute URL just written to `.mock_service_url`, and any
    drift/missing-set/grounding warnings.
 
-## Operation: LIST  (natural language: "list envs")
+## Operation: LIST  (natural language: "list envs", "list workspaces")
 
 1. Enumerate `plurai_sim/envs/*/plurai.env.yaml`; read each manifest.
-2. Annotate with backend status: `list_artifacts(kind='env')` (deployed? exists?),
-   `list_artifacts(kind='scenarios')` / `list_artifacts(kind='evals')` (referenced set still present?).
-3. Print a table: alias, env_id (short), deployed?, scenario/eval present?,
-   drift? (run `check` per env), and which one is `.active-env`.
+2. Annotate with backend status: `get_artifact_history(workspace_id, kind)` for `env`, `scenarios` and `evals` (is the
+   manifest's commit listed?). A workspace that still holds ids is linked first with `artifact_link.py ensure --workdir
+   "<the workspace folder>"` (the backend lists nothing by id), then annotated the same way.
+3. Print a table: alias, env commit (first 8 characters of `env_sha`), env/scenario/eval commit present?,
+   drift? (run `check` per workspace), and which one is `.active-env`.
    Read-only — does not deploy or generate anything.
+
+## Operation: HISTORY  (natural language: "show the history of my scenarios", "what versions of the env exist", "list the commits of my evals")
+
+List the versions (commits) one artifact of the active workspace has, newest first. Read-only; nothing is changed.
+
+1. Pick the kind from the request: `env` (the mock environment), `scenarios` or `evals`. When the request names none,
+   ask which one, once, naming all three.
+2. Run the first-call link (above) in the workspace folder, then call
+   `get_artifact_history(workspace_id=<the manifest's workspace_id>, kind)`. The workspace id is the stdout of
+   `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/workspace_id.py"`.
+3. Print one row per version: the first 8 characters of its `sha`, the kind of change (`change`: `import` is "first
+   version, imported from before versions existed"; otherwise the edit that made it, in plain words), when it was made
+   (`committed_at`), and its parent's first 8 characters. Mark the version the workspace uses now (`read_id.py <kind>`)
+   as "in use". Two versions with the same parent are two edits made from one version: say so in one line.
+4. Say that every version stays; nothing here removes one.
+
+## Operation: DIFF  (natural language: "what changed between these two versions", "compare the evals to the earlier ones")
+
+Show what changed between two versions of one artifact. Read-only.
+
+1. Resolve the kind and the two versions. A version is named by a sha, by the first characters of one the history
+   (HISTORY above) lists, or by "the one in use" and "the one before it". Resolve every name to the full 40-character `sha`
+   from the history list; when a name matches no version or more than one, list the candidates and ask once.
+2. Call `get_artifact_diff(workspace_id, kind, old_sha, new_sha)`, the older version as `old_sha`.
+3. Summarise it, never the raw answer: one line per changed file (`path` and whether it was added, modified or deleted),
+   then a sentence on what the change means for the customer in product terms. A binary file is listed with no patch.
+   When `truncated` is true, say in one line that the answer is cut and what the `note` says was left out.
+4. Show a patch only when the customer asks for it ("show me the lines", "the full diff"), for the file they name and
+   in a code block. Never print every patch at once.
+
+## Operation: USE A VERSION  (natural language: "use the older scenarios", "go back to the earlier env", "use version `<sha>`")
+
+Make the workspace use an older version of one artifact. Nothing is removed from the history, the newer versions
+stay, and there is no restore step: naming the sha is the whole change. Switching back is the same operation with the
+newer sha.
+
+1. Resolve the kind and the version as DIFF step 1 does, to a full 40-character `sha` that the history lists. A sha the
+   history does not list is never written.
+2. Write it with the id-file writer, in the workspace folder; it holds the sha in the manifest of a named workspace and in
+   the root marker of the default one, and changes no other entry:
+
+   ```bash
+   source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+   source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+   "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" set --kind <env|scenarios|evals> <sha> --workdir "$WORKDIR"
+   ```
+
+3. For `env`, switch to the mock of that version: the same `mock-url` command as USE step 3, with `--write --wake`.
+   The mock is the one at `/mock/<workspace_id>/<sha>/`, so an older version needs no regeneration. For `scenarios` and
+   `evals` there is no mock to switch.
+4. Say which version is now in use (first 8 characters, its change and date) and that the newer versions are still
+   there. When the kind is `env`, say that the scenarios and evals built on a different version of the env may no longer
+   match it, and name `/simulation-generate-suite` as the way to rebuild them; never rebuild unasked.
 
 ---
 
@@ -464,18 +563,19 @@ a fact is changed in the agent's descriptions.
 Nothing to write here. The repo root's `.gitignore` carries ONE managed block, authored by
 `/simulation-scan-agent` Step 5 — that is the canonical spelling and the only `.gitignore` in
 play. It commits `envs/**/plurai.env.yaml`, the aligned artifacts, and the backend-identity
-markers (`.scenario_set_id`, `.eval_set_id`, `.corpus_id` / `.corpus_ids`,
+markers (`.corpus_id` / `.corpus_ids`,
 `.knowledge_bases`, …); it ignores the machine-local handles (`.active-env`,
-`.mock_service_url`, `.env_id`) and every extracted-content directory. If the repo's block is
+`.mock_service_url`) and every extracted-content directory. A named workspace holds its commits in the
+manifest; the default workspace's three commit markers (`.scenario_sha`, `.eval_sha`, `.env_sha`) are committed too. If the repo's block is
 missing or its BEGIN line carries an older rev, re-run `/simulation-scan-agent` Step 5 rather
 than hand-writing rules.
 
 ## Notes
 
 - Names are local aliases (unique within a repo, since they're directory
-  names). The same alias in two repos refers to two different envs; the
-  `env_id` is globally unique.
-- Multiple envs coexist in one repo (e.g. one per component under test). A
-  repo can also be dedicated to a single env — both work.
-- Switching never regenerates: `deploy_env(env_id)` revives the stored mock.
+  names). The same alias in two repos refers to two different workspaces; the
+  workspace id (`<bench id>.<alias>`) is globally unique.
+- Multiple workspaces coexist in one repo (e.g. one per component under test). A
+  repo can also be dedicated to a single workspace — both work.
+- Switching never regenerates: a health call at the env commit's address starts its mock.
   Regeneration is only needed when drift makes you WANT fresh artifacts.

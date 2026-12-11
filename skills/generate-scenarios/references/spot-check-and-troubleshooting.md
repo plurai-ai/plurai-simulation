@@ -58,14 +58,13 @@ emits only when the set actually plants probes), not a correct rejection.
 
 The runner takes scenarios **by id** and runs the ones you name
 (`--scenario-id`, repeatable). First **enumerate the set's scenario
-ids**: call the `get_artifact_meta(id=<new_id>)` MCP
+ids**: call the `get_artifact_meta(workspace_id=<workspace id>, kind='scenarios', sha=<scenario sha>)` MCP
 tool (it returns a Job envelope) and collect each `detail.scenarios[].name`.
 For a spot-check, pick a small
 subset of those ids (the ones you most want to sanity-check); pass every
 id to run the whole set.
 
 ```bash
-SCENARIO_SET_ID=<new_id>
 AGENT_PATH=<customer-simulate.py>
 OUT_DIR=/tmp/plurai-spotcheck-$(date +%Y%m%dT%H%M%S)
 
@@ -79,17 +78,20 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-plurai-urls.sh" || exit 1
 # Mock service URL: explicit --mock-service-url else the saved .mock_service_url.
 MOCK_URL="${MOCK_URL:-$(cat "$PLURAI_DIR/.mock_service_url" 2>/dev/null || true)}"
 
-# Eval set (optional): explicit --eval-set-id wins, else the saved .eval_set_id.
-[ -n "${EVAL_SET_ID:-}" ] || EVAL_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals --absent '')" || exit $?
+# The commits the run measures: the workspace id, the scenarios commit and, when the workspace names one, the eval commit.
+WORKSPACE_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run_address.py" workspace --workdir "$WORKDIR")" || exit $?
+SCENARIO_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?
+EVAL_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals --absent '')" || exit $?
 
 # SCENARIO_ID_FLAGS = one --scenario-id per name from get_artifact_meta, e.g.
 #   --scenario-id generated_dataset_scenario_01 --scenario-id generated_dataset_scenario_02
 # Write the flags LITERALLY — one --scenario-id per name from get_artifact_meta; do NOT
 # expand a variable like $SCENARIO_ID_FLAGS (zsh does not word-split it — one glued
-# argument). Append --eval-set-id "$EVAL_SET_ID" literally only when it resolved. NEVER
+# argument). Append --eval-sha "$EVAL_SHA" literally only when it resolved. NEVER
 # pass the bearer token as an argument — the runner resolves the token itself.
 plurai-run-simulation \
-    --scenario-set-id "$SCENARIO_SET_ID" \
+    --workspace-id "$WORKSPACE_ID" \
+    --scenario-sha "$SCENARIO_SHA" \
     --scenario-id <set>_scenario_01 --scenario-id <set>_scenario_02 \
     --agent-module-path "$AGENT_PATH" \
     --mock-service-url "$MOCK_URL" \
@@ -141,12 +143,12 @@ jargon, no finding text); otherwise don't mention it.
 
 **`plurai-run-simulation` selects scenarios BY ID.** `--scenario-id`
 (required, repeatable) IS the per-scenario selector: enumerate the
-set's ids via `get_artifact_meta(id=<id>)` (a Job envelope;
+set's ids via `get_artifact_meta(workspace_id=<workspace id>, kind='scenarios', sha=<scenario sha>)` (a Job envelope;
 read `detail.scenarios[].name`), then pass
 one `--scenario-id` per name. To run the whole set, pass every id; to
 spot-check or re-run failures, pass just the subset you want — there's
 NO separate run-all shortcut and no `--scenario-name` / `--filter`.
-There is **no local-directory mode**. Scenarios are resolved by `--scenario-set-id` +
+There is **no local-directory mode**. Scenarios are resolved by `--workspace-id` + `--scenario-sha` +
 `--scenario-id` from the backend, never from a local folder, so you
 cannot point the runner at a directory on the customer's machine. The
 runner is concurrent (bounded `asyncio.gather`); the concurrency knob is
@@ -163,17 +165,17 @@ This table is CLASSIFICATION material for you, not text to relay — the user se
 | `generate_scenarios_start` raises `ValueError("count N exceeds scenario_job_max_count=M")` | Backend caps single-batch size. | Lower `count` to M or below and retry silently; if the user genuinely needs a larger set, tell them to ask for a cap raise at support@plurai.ai or on Discord (https://discord.gg/bg34gh76uJ); a request is not the contact hand-off. |
 | `status='failed'` with `error='scenario generation failed in <phase>'` | LLM-side issue or PRD parse failure. | Read the error yourself. Transient stall → retry once silently. Parse failure → describe in plain product terms what in the PRD to fix (don't paste the error). |
 | `status='failed'` with `error='all N scenarios failed during evolution'` | LLM stall on every scenario (rate limit / thinking-mode stall on the backend's model). | Retry once silently; if it fails again, nothing here fixes it: run the contact hand-off (`stop_message.py contact --done`). |
-| Stale `scenario_set_id` (`status='failed'` with "not found") | Server restarted and lost the in-memory entry, OR the customer's plurai_sim/.scenario_set_id points at a deleted set. | Start a new job silently; no recovery for the old one. |
+| A `sha` the backend does not hold (a refusal naming it) | The workspace's scenarios were deleted (`delete_workspace_artifact`), or the manifest names a commit of another box. | `get_artifact_history(workspace_id, 'scenarios')` lists the commits; a workspace with none is generated again as a first draw (no `sha`). |
 
 ## Glossary
 
-- **scenario set** — one batch of generated scenarios identified by
-  `scenario_set_id`. Persists on the backend as canonical GT.
+- **scenario set** — a workspace's generated scenarios, named by `workspace_id`, kind `scenarios` and a
+  commit sha. Each batch is a new commit; they persist on the backend as canonical GT.
 - **dimension graph** — flow nodes + weighted edges derived from the
   PRD; the source of walks the scenarios are stratified over.
 - **`/list-scenarios`** — sibling skill that renders per-scenario
   metadata for a set without running anything.
 - **`/simulation-run`** — downstream skill that consumes
-  the scenario_set_id and runs `plurai-run-simulation
-  --scenario-set-id <id> --scenario-id <name>...` against the
+  the scenario commit and runs `plurai-run-simulation
+  --workspace-id <id> --scenario-sha <sha> --scenario-id <name>...` against the
   customer's agent.

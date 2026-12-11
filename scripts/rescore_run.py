@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Re-score every item of a saved run against the backend eval set: all calls submitted at once, `rescore='changed'`.
 
-    rescore_run.py --run-dir "$OUT" --eval-set-id <id> --scenario-set-id <id> --run-upload-id <id> \
-        --results-dir <dir> [--resume] [--harness-fingerprint <fp>] [--summary] [--pin "$WORKDIR"] [--art "$ART"] [--set-corpus-ids a,b]
+    rescore_run.py --run-dir "$OUT" --run-upload-id <id> --results-dir <dir> [--workdir "$WORKDIR"] \
+        [--resume] [--harness-fingerprint <fp>] [--summary] [--pin "$WORKDIR"] [--art "$ART"] [--set-corpus-ids a,b]
+
+ADDRESS. Every call names the eval set and the scenario set it scores by commit: `workspace_id`, `eval_sha` and `scenario_sha`.
+They come from the workdir's manifest (`run_address.py`; `--workdir` defaults to `$WORKDIR`, else the resolver cascade), or from
+`--workspace-id`, `--eval-sha` and `--scenario-sha`, which beat it.
 
 ITEMS are every scenario, every trial and every stability retry of the run, under the backend's item
 names (``red_cells.run_items``: ``$OUT/trial_<k>/<scenario>/`` is item ``<scenario>/trial_<k>``,
@@ -42,11 +46,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import mcp_call  # noqa: E402 - the one call of a backend tool over plain HTTP
 import red_cells  # noqa: E402 - after the sys.path line it depends on
 from apply_rescore import baseline_cells  # noqa: E402 - the one baseline every call is given
 from _stdio import utf8_child_text  # noqa: E402 - sibling script: UTF-8 children on Windows
 
-MCP_CALL = HERE / 'mcp_call.py'
 APPLY = HERE / 'apply_rescore.py'
 
 #: ``(tool, arguments, result file) -> (exit code, stderr)``; the result JSON lands in the file.
@@ -54,12 +58,10 @@ Caller = Callable[[str, Dict[str, Any], Path], Tuple[int, str]]
 
 
 def mcp_caller(tool: str, arguments: Dict[str, Any], result: Path) -> Tuple[int, str]:
-    """One ``mcp_call.py`` subprocess; its arguments travel as a file (a long call can pass ARG_MAX)."""
-    args_file = result.with_name(result.name + '.args')
-    args_file.write_text(json.dumps(arguments), encoding='utf-8')
-    with result.open('w', encoding='utf-8') as out:
-        proc = subprocess.run([sys.executable, str(MCP_CALL), tool, f'@{args_file}'], stdout=out, stderr=subprocess.PIPE, text=True, **utf8_child_text(), check=False)
-    return proc.returncode, proc.stderr
+    """One ``mcp_call.py`` subprocess (``mcp_call.call``); its stdout, the tool's JSON payload, is the result file."""
+    code, out, err = mcp_call.call(tool, arguments)
+    result.write_text(out, encoding='utf-8')
+    return code, err
 
 
 def result_path(results_dir: Path, item: str) -> Path:
@@ -111,11 +113,36 @@ def apply_result(result: Path, out: Path, item_dir: Path, passthrough: Sequence[
     return proc.returncode, (proc.stderr or proc.stdout).strip()
 
 
+def scored_address(args: argparse.Namespace) -> Dict[str, str]:
+    """The arguments that name what a `score_run` call scores against: the commits of a workspace.
+
+    Raises `ValueError` with what to change when the flags and the workdir name no commit.
+    """
+    shas = {'workspace_id': args.workspace_id, 'eval_sha': args.eval_sha, 'scenario_sha': args.scenario_sha}
+    import harness_fingerprint  # noqa: PLC0415 - sibling script: the workdir resolver cascade lives there
+    import read_id  # noqa: PLC0415 - sibling scripts: the readers of the manifest and their errors
+    import run_address  # noqa: PLC0415
+    import write_id_file  # noqa: PLC0415
+
+    try:
+        named = run_address.resolve(None if all(shas.values()) else harness_fingerprint.resolve_workdir(args.workdir), shas)
+    except (read_id.ConflictError, write_id_file.Refused, OSError) as exc:
+        raise ValueError(str(exc)) from exc
+    missing = [key for key, value in named.items() if not value]
+    if missing:
+        raise ValueError(
+            f'no {", ".join(missing)}: the workdir manifest names none. Pass --workspace-id, --eval-sha and --scenario-sha'
+        )
+    return named
+
+
 def main(argv: Optional[Sequence[str]] = None, *, caller: Caller = mcp_caller) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n', 1)[0])
     ap.add_argument('--run-dir', required=True, help='the local run dir ($OUT)')
-    ap.add_argument('--eval-set-id', required=True)
-    ap.add_argument('--scenario-set-id', required=True)
+    ap.add_argument('--workdir', help='the plurai_sim directory or a workspace folder whose manifest names the commits (default: $WORKDIR, else the resolver cascade)')
+    ap.add_argument('--workspace-id', help='the workspace the commits belong to (default: the workdir manifest)')
+    ap.add_argument('--eval-sha', help='the eval commit to score with (default: the workdir manifest)')
+    ap.add_argument('--scenario-sha', help='the scenario commit the run used (default: the workdir manifest)')
     ap.add_argument('--run-upload-id', required=True, help="the run's upload (upload_run_artifacts_start)")
     ap.add_argument('--results-dir', required=True, help='one <item>.json score_run result per item lands here')
     ap.add_argument('--resume', action='store_true', help='re-read a result file that already holds cells instead of re-scoring it')
@@ -130,10 +157,14 @@ def main(argv: Optional[Sequence[str]] = None, *, caller: Caller = mcp_caller) -
     if not out.is_dir():
         print(f'rescore_run: {out} is not a run directory', file=sys.stderr)
         return 2
+    try:
+        named = scored_address(args)
+    except ValueError as exc:
+        print(f'rescore_run: {exc}', file=sys.stderr)
+        return 2
     items = red_cells.run_items(out)
     arguments: Dict[str, Any] = {
-        'eval_set_id': args.eval_set_id,
-        'scenario_set_id': args.scenario_set_id,
+        **named,
         'run_upload_id': args.run_upload_id,
         'summary': bool(args.summary),
         'rescore': 'changed',

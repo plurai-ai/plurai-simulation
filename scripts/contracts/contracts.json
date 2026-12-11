@@ -50,8 +50,8 @@
         "floor_header": "X-Plurai-Min-Client",
         "header": "X-Plurai-Client",
         "minimum_versions": {
-          "plurai-simulation": "1.1.0",
-          "plurai-simulation-sdk": "1.1.0"
+          "plurai-simulation": "1.2.0-dev.0",
+          "plurai-simulation-sdk": "1.2.0-dev.0"
         },
         "refusal": {
           "error": "client_upgrade_required",
@@ -81,7 +81,7 @@
       ]
     },
     "descriptor_return_types": {
-      "note": "A mocked tool's `returns.type` vocabulary (token -> gloss; `|` joins a union, `unknown` stands alone) and the `returns.type_source` values, best evidence first.",
+      "note": "A mocked tool's `returns.type` vocabulary (token -> gloss; `|` joins a union, `unknown` stands alone), the `returns.type_source` values, best evidence first, and the optional `returns.<variants.key>` block of a delegated model call answering in one shape per value of an input: `{<variants.by>: <arg>, <value>: {<field>: {type, description}}, <variants.every_call>: {...}}`, the call answering in the entry its arg value names, else the every-call entry.",
       "value": {
         "type_sources": [
           "plugin",
@@ -105,6 +105,11 @@
           "null": "`None`: the tool returns nothing, never a record or a message",
           "str": "plain text; `content` is a str",
           "unknown": "not derivable from the code (`returns.unknown_reason` names why, e.g. an external response passed through)"
+        },
+        "variants": {
+          "by": "by",
+          "every_call": "*",
+          "key": "variants"
         }
       }
     },
@@ -293,6 +298,16 @@
             "evidence_keys": [
               "undecided",
               "unproven"
+            ],
+            "holds": false,
+            "why": ""
+          },
+          "env.runtime_probe_advisory": {
+            "authority": "advisory",
+            "carriers": [],
+            "client_computable": false,
+            "evidence_keys": [
+              "check"
             ],
             "holds": false,
             "why": ""
@@ -1494,7 +1509,6 @@
             ],
             "client_computable": false,
             "evidence_keys": [
-              "base_gt_revision",
               "field_path",
               "rule",
               "scenario",
@@ -1511,7 +1525,6 @@
             ],
             "client_computable": false,
             "evidence_keys": [
-              "base_gt_revision",
               "field_path",
               "scenario",
               "scenario_set_id",
@@ -2117,9 +2130,10 @@
       }
     },
     "generate_scenarios_arguments": {
-      "note": "Every generate_scenarios_start argument, classified as an input document, a control key or a backfilled one, and the input documents grouped into the logical documents a regeneration naming previous_scenario_set_id must re-send.",
+      "note": "Every generate_scenarios_start argument, classified as an input document, a control key or a backfilled one, and the input documents grouped into the logical documents a regeneration naming a parent sha must re-send.",
       "value": {
         "arguments": [
+          "workspace_id",
           "variables_yaml",
           "prd_markdown",
           "variables_upload_id",
@@ -2141,7 +2155,6 @@
           "document_generation",
           "document_fields",
           "doc_examples_set_id",
-          "workspace_id",
           "scenario_bundle_id",
           "additional_bundle_id",
           "bundle_only",
@@ -2163,15 +2176,15 @@
           "memory_challenge",
           "happy_path_min_ratio",
           "mandated_flows",
-          "adopt_from_scenario_set_id",
-          "previous_scenario_set_id",
-          "eval_set_id",
           "scan_contract_upload_id",
           "world_reference_rows",
           "overrules",
           "ledger_version",
-          "env_id",
-          "command_run_id"
+          "command_run_id",
+          "sha",
+          "top_up",
+          "env_sha",
+          "eval_sha"
         ],
         "backfilled": [
           "user_style_markdown",
@@ -2181,7 +2194,6 @@
           "adapt_graph_delta",
           "adapt_request",
           "additional_bundle_id",
-          "adopt_from_scenario_set_id",
           "artifact_feedback",
           "augmentation_level",
           "bundle_only",
@@ -2190,8 +2202,8 @@
           "dataset_description",
           "dataset_name",
           "document_generation",
-          "env_id",
-          "eval_set_id",
+          "env_sha",
+          "eval_sha",
           "happy_path_min_ratio",
           "interest",
           "intervention_point",
@@ -2202,12 +2214,13 @@
           "max_seed_nodes",
           "memory_challenge",
           "overrules",
-          "previous_scenario_set_id",
           "random_seed",
           "redraws",
           "scenario_asks",
+          "sha",
           "shape",
           "steering_demands",
+          "top_up",
           "workspace_id"
         ],
         "input_document_groups": {

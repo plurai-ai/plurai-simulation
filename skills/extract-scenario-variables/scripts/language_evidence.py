@@ -222,7 +222,7 @@ def _prd_evidence(prd: Path, evidence: Evidence) -> None:
 
 
 def agent_root(workdir: Path) -> Path:
-    """The agent's directory: the one holding `plurai_sim/` (named envs included)."""
+    """The agent's directory: the one holding `plurai_sim/` (named workspaces included)."""
     parts = workdir.resolve().parts
     return Path(*parts[: parts.index('plurai_sim')]) if 'plurai_sim' in parts else workdir.resolve()
 

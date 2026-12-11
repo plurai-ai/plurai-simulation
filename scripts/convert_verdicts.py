@@ -64,7 +64,7 @@ DERIVED_KEYS = frozenset({
     'skipped_policies', 'not_applicable_policies', 'not_measured_policies', 'deferred_policies', 'high_confidence_violations',
     'blocking_violations',
 })
-IDENTITY_KEYS = frozenset({'eval_revision', 'gt_revision', 'gt_fingerprint', 'eval_set_id', 'scenario_set_id', 'scenario_name', 'run_upload_id'})
+IDENTITY_KEYS = frozenset({'eval_revision', 'gt_revision', 'gt_fingerprint', 'workspace_id', 'eval_sha', 'scenario_sha', 'eval_set_id', 'scenario_set_id', 'scenario_name', 'run_upload_id'})
 #: score_run's envelope, plus the one key the old plugin writer added to a sidecar (``changed_vs_live_run``).
 ENVELOPE_KEYS = frozenset({'cells', 'not_scored', 'not_scored_kinds', 'changed', 'baseline_cells', 'gate_authority', 'warnings',
                            'changed_vs_live_run', 'audit_corrections'})
@@ -438,11 +438,25 @@ def convert_entry(sidecar: Mapping[str, Any], at: Optional[str], run_evals: Mapp
     }
 
 
+ADDRESS_KEYS = ('workspace_id', 'eval_sha', 'scenario_sha')
+#: The id keys a record written by a client that named its sets by id holds; a record that has them and no commit keeps them.
+LEGACY_ADDRESS_KEYS = ('eval_set_id', 'scenario_set_id')
+
+
+def _address(record: Mapping[str, Any]) -> dict[str, str | None]:
+    """What a record says it was judged against: the workspace and the eval and scenario commits, or (for a record that
+    names its sets by id) those ids; every key present, `None` when the record holds none."""
+    found = {key: record[key] if isinstance(record.get(key), str) else None for key in ADDRESS_KEYS}
+    if not any(found.values()):
+        found.update({key: record[key] for key in LEGACY_ADDRESS_KEYS if isinstance(record.get(key), str)})
+    return found
+
+
 def errored_doc(error: Optional[Mapping[str, Any]], attempt: Mapping[str, Any], *, at: Optional[str] = None) -> Dict[str, Any]:
     """The document of an attempt that wrote ``error.json`` (or nothing): its status, ``graded: false``, no evals."""
     return {
         'verdicts_schema': SCHEMA, 'attempt': dict(attempt), 'graded': False, 'status': status_of_error(error or {}),
-        'judged_against': {'eval_set_id': None, 'eval_revision': None, 'scenario_set_id': None, 'gt_fingerprint': None,
+        'judged_against': {'workspace_id': None, 'eval_sha': None, 'scenario_sha': None, 'eval_revision': None, 'gt_fingerprint': None,
                            'gt_revision': None, 'kept_from_earlier_revision': []},
         'goal': None, 'judging': {}, 'evals': {},
         'history': [{'seq': 0, 'source': 'run', 'at': at, 'eval_revision': None, 'gt_fingerprint': None, 'finalize_job_id': None, 'states': {}}],
@@ -500,9 +514,8 @@ def landed_doc(transcript: Mapping[str, Any], attempt: Mapping[str, Any], *, sid
         'gt_fingerprint': gt_fingerprint(per, run_cells), 'finalize_job_id': job if isinstance(job, str) else None,
         'states': _states(run_evals),
     }]
-    judged = {'eval_set_id': meta.get('eval_set_id') if isinstance(meta.get('eval_set_id'), str) else None,
+    judged = {**_address(meta),
               'eval_revision': history[0]['eval_revision'],
-              'scenario_set_id': meta.get('scenario_set_id') if isinstance(meta.get('scenario_set_id'), str) else None,
               'gt_fingerprint': history[0]['gt_fingerprint'], 'gt_revision': None, 'kept_from_earlier_revision': []}
     if sidecar is not None:
         entry = convert_entry(sidecar, convert_at, run_evals, evals, removed)
@@ -512,7 +525,7 @@ def landed_doc(transcript: Mapping[str, Any], attempt: Mapping[str, Any], *, sid
         judged.update(eval_revision=entry['eval_revision'], gt_revision=entry['gt_revision'],
                       gt_fingerprint=gt_fingerprint(sidecar, sidecar.get('cells') or {}) or judged['gt_fingerprint'],
                       kept_from_earlier_revision=sorted(n for n, k in kinds.items() if k in KEEP_KINDS and n in evals),
-                      **{k: sidecar[k] for k in ('eval_set_id', 'scenario_set_id') if isinstance(sidecar.get(k), str)})
+                      **{k: v for k, v in _address(sidecar).items() if v is not None})
     return {
         'verdicts_schema': SCHEMA, 'attempt': dict(attempt), 'graded': graded, 'status': status,
         'judged_against': judged, 'goal': goal, 'judging': judging, 'evals': evals if graded else {}, 'history': history,

@@ -224,19 +224,59 @@ def lockfile_findings(agent: Agent, repo: Path) -> list[Finding]:
 
 # --------------------------------------------------------------------------- the committed suite
 
-#: The suite ids CI reads from the env folder ci.yaml names: the kind, the marker, the manifest key and the skill that writes them.
-_SUITE_IDS = (
-    ('scenarios', '.scenario_set_id', 'scenario_set_id', 'run /simulation-generate-suite'),
-    ('evals', '.eval_set_id', 'eval_set_id', 'ask me to generate the evals'),
+#: The commits CI reads from the manifest of the workspace folder ci.yaml names: the kind, its manifest key and the skill that writes it.
+_SUITE_COMMITS = (
+    ('scenarios', 'scenario_sha', 'run /simulation-generate-suite'),
+    ('evals', 'eval_sha', 'ask me to generate the evals'),
+    ('env', 'env_sha', 'run /simulation-generate-suite'),
 )
 
 
 def _read_id() -> Any:
-    """The id reader: its scan decides which copies of a suite id exist and in which order CI reads them."""
+    """The commit reader: its scan decides which copies of a suite commit exist and in which order CI reads them."""
     sys.path.insert(0, str(common.SCRIPTS))
     import read_id  # noqa: PLC0415 - found through the path entry above
 
     return read_id
+
+
+def _artifact_address() -> Any:
+    """The names of the commit keys and the sha rule, from the one module that holds them."""
+    sys.path.insert(0, str(common.SCRIPTS))
+    import artifact_address  # noqa: PLC0415 - found through the path entry above
+
+    return artifact_address
+
+
+def _held_ids(workdir: Path) -> dict[str, str | None]:
+    """The id of each kind a workspace folder holds from before the update (a marker or a manifest key), None for a kind it holds none of.
+
+    A copy that cannot be read (a merge conflict, a value that is no id) is reported by its own finding, not here."""
+    read_id = _read_id()
+    try:
+        return read_id.held_ids(workdir, recorded=True)
+    except read_id.ConflictError:
+        return {}
+
+
+def _link_fix(read_id: Any, sim: Path) -> str:
+    """The fix for a workspace that holds ids and no commits: the one command that links them, never a new generation."""
+    return (f'run {read_id.link_command(sim)}; it hands the ids to the backend and writes the commits (and `workspace_id`) they became. '
+            'Then commit the manifest. Generating the suite again would replace the one that exists.')
+
+
+def _workspace_id_findings(agent: Agent, workdir: Path, manifest_shown: str, sim: Path) -> list[Finding]:
+    """The manifest names the workspace its commits belong to: CI addresses every commit by that id and the sha."""
+    read_id = _read_id()
+    try:
+        value = read_id.manifest_scalar(workdir, 'workspace_id')
+    except read_id.ConflictError:
+        return []
+    if not read_id.has_manifest(workdir) or value:
+        return []
+    if any(_held_ids(workdir).values()):
+        return [_fix(agent, 'ids-unlinked', f'{manifest_shown} records no `workspace_id`, and holds its artifacts as ids from before the update.', _link_fix(read_id, sim))]
+    return [_fix(agent, 'no-id-file', f'{manifest_shown} records no `workspace_id`.', 'run /simulation-generate-suite so the workspace names itself, then commit the manifest.')]
 
 
 def _shown(where: str, repo: Path) -> str:
@@ -247,10 +287,11 @@ def _shown(where: str, repo: Path) -> str:
 def suite_files_findings(agent: Agent, repo: Path, ci_env: str | None, ci_yaml: bool = False) -> list[Finding]:
     """The findings about the committed suite: its files, its env, and the copies of each id as ``read_id`` reads them.
 
-    The env folder is the one ``ci.yaml`` names, ``default`` when ``ci.yaml`` has no ``env`` key (the reader's rule), and, while there
+    The workspace folder is the one ``ci.yaml`` names, ``default`` when ``ci.yaml`` has no ``env`` key (the reader's rule), and, while there
     is no ``ci.yaml`` yet, the one a render will write into it.
     """
     read_id = _read_id()
+    artifact_address = _artifact_address()
     found: list[Finding] = []
     sim = agent.sim_dir
     if not agent.has_simulate:
@@ -261,29 +302,29 @@ def suite_files_findings(agent: Agent, repo: Path, ci_env: str | None, ci_yaml: 
     wanted = ci_env or (common.DEFAULT_ENV_ALIAS if ci_yaml else common.pick_env_alias(sim))
     folder = wanted if wanted in aliases else None
     workdir = sim / 'envs' / folder if folder else sim
-    for kind, marker, key, skill in _SUITE_IDS:
-        copies, conflicted = read_id.scan(workdir, kind)
+    manifest_shown = f'{agent.rel_sim}/envs/{folder}/plurai.env.yaml' if folder else f'{agent.rel_sim}/envs/{wanted or "<alias>"}/plurai.env.yaml'
+    if folder is not None:
+        found.extend(_workspace_id_findings(agent, workdir, manifest_shown, sim))
+    held = _held_ids(workdir) if folder else {}
+    for kind, key, skill in _SUITE_COMMITS:
+        copies, conflicted = read_id.scan(workdir, kind) if folder else ([], [])
         for where in conflicted:
-            found.append(_fix(agent, 'id-conflict', f'{_shown(where, repo)} holds an unresolved merge conflict, so it names no id.',
+            found.append(_fix(agent, 'id-conflict', f'{_shown(where, repo)} holds an unresolved merge conflict, so it names no commit.',
                               f'{read_id.CONFLICT_ADVICE}, then commit the file.'))
         if not copies:
-            if not conflicted:
-                where = f' and envs/{folder}/ holds no copy of it' if folder else ''
-                found.append(_fix(agent, 'no-id-file', f'{agent.rel_sim}/{marker} is missing{where}.', f'{skill} so the suite exists, then commit the file.'))
+            if folder and not conflicted and held.get(kind):
+                found.append(_fix(agent, 'ids-unlinked', f'{manifest_shown} records no `{key}`: the workspace holds its {kind} as the id {held[kind]}, from before the update.',
+                                  _link_fix(read_id, sim)))
+            elif folder and not conflicted:
+                found.append(_fix(agent, 'no-id-file', f'{manifest_shown} records no `{key}`.', f'{skill} so the workspace names its {kind} commit, then commit the manifest.'))
             continue
         for copy in copies:
-            if not copy.where.startswith('`') and common.ignored(repo, Path(copy.where)):
-                found.append(_fix(agent, 'id-file-ignored', f'{_shown(copy.where, repo)} is ignored by git, so a fresh clone cannot find the suite.', 'remove it from .gitignore and commit it.'))
-        values = list(dict.fromkeys(copy.value for copy in copies))
-        if len(values) > 1:
-            held = ', '.join(f'{_shown(copy.where, repo)} holds {copy.value}' for copy in copies)
-            command = f'"$PLURAI_PY" "${{CLAUDE_PLUGIN_ROOT}}/scripts/write_id_file.py" set --kind {kind} <id> --workdir {shlex.quote(str(workdir))}'
-            found.append(_fix(agent, 'id-copies-disagree', f'the copies of `{key}` disagree: {held}. CI reads {copies[0].value} and `plurai ci validate` refuses the mix.',
-                              f'ask the user which id the suite should test ({" or ".join(values)}), then write it into every copy: `{command}`, '
-                              'and commit the files it names.'))
+            if not artifact_address.SHA_PATTERN.fullmatch(copy.value):
+                found.append(_fix(agent, 'commit-malformed', f'{_shown(copy.where, repo)} is not a commit sha (it holds {copy.value[:44]!r}); a sha is 40 lowercase hex digits.',
+                                  f'restore the manifest from git, or {skill} to write the commit again, then commit the manifest.'))
     if folder is None:
-        if (sim / '.env_id').is_file() and not aliases:
-            found.append(_fix(agent, 'bare-env-layout', f'{agent.rel_sim}/ keeps its env in the bare layout (.env_id), which is gitignored, so a fresh clone cannot find its mock.',
+        if (sim / artifact_address.SHA_KINDS['env'][0]).is_file() and not aliases:
+            found.append(_fix(agent, 'bare-env-layout', f'{agent.rel_sim}/ keeps its env in the bare layout (.env_sha), which CI does not read, so a fresh clone cannot find its mock.',
                               'ask me to save the env under the alias `default`; that moves it to envs/default/plurai.env.yaml. Then commit that folder.'))
         else:
             found.append(_fix(agent, 'no-env', f'{agent.rel_sim}/envs/{wanted or "<alias>"}/plurai.env.yaml does not exist, so CI has no mock environment to deploy.',
@@ -456,13 +497,13 @@ def validator_findings(agent: Agent, plurai_bin: str | None, environ: Mapping[st
     if environ.get('PLURAI_TOKEN'):
         status, text = common.validate(agent.sim_dir, plurai_bin, online=True)
         if status == 0:
-            found.append(_info(agent, 'online', 'every committed id exists on the backend and the ids link within their lineage.'))
+            found.append(_info(agent, 'online', 'the committed scenario, eval and env commits exist on the backend, and the pair of scenario and eval commits has been checked.'))
         else:
-            found.append(_fix(agent, 'online-refused', f'the backend does not agree with the committed ids (`plurai ci validate --online` exit {status}): {text}',
-                              're-run the skill that wrote the id (/simulation-generate-suite) so the files name ids that exist, and commit them.'))
+            found.append(_fix(agent, 'online-refused', f'the backend does not agree with the commits the workspace names (`plurai ci validate --online` exit {status}): {text}',
+                              're-run the skill that wrote the commit (/simulation-generate-suite) so the manifest names commits that exist, and commit it.'))
     else:
-        found.append(_info(agent, 'online-unchecked', 'whether the committed ids exist on the backend was not checked here: it needs the CI token, which this skill never holds.',
-                             'after `plurai ci token`, run `plurai ci validate --online` with PLURAI_TOKEN set, or let the first CI run check it ("not measured: suite" if an id is missing).'))
+        found.append(_info(agent, 'online-unchecked', 'whether the commits the workspace names exist on the backend was not checked here: it needs the CI token, which this skill never holds.',
+                             'after `plurai ci token`, run `plurai ci validate --online` with PLURAI_TOKEN set, or let the first CI run check it ("not measured: suite" if a commit is missing). An unchecked pair is not a reason to stop: CI checks the pair itself when no result is stored.'))
     return found
 
 

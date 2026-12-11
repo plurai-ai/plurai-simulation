@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What the final draw must carry so the qualification's coverage holes close INSIDE the loop.
 
-    coverage_closure.py --diagnostics <job_status.json> --scenario-set-id <id> --topology <agent_topology.json>
+    coverage_closure.py --diagnostics <job_status.json> --scenario-sha <sha> --topology <agent_topology.json>
                         --policies <policies_config.yaml>
 
 Reads the finished ``suite_diagnostics`` job of the pass that judged the CURRENT (qualification) set, the
@@ -47,6 +47,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import set_key  # noqa: E402 - sibling script: the name a set goes by in the records
+
 SCHEMA = 'coverage-closure-v1'
 #: The causes the backend's coverage-gap computation writes on a ``tool_coverage.uncovered`` row.
 CAUSE_IN_NO_FLOW, CAUSE_ONLY_UNWALKED, CAUSE_WALKED_NEVER_CALLED = 'in_no_flow', 'only_unwalked_flows', 'walked_never_called'
@@ -77,16 +80,16 @@ def _read_json(path: Path) -> Any:
         raise Refused(f'{path} is unreadable ({type(exc).__name__}: {exc})') from exc
 
 
-def diagnostics_detail(envelope: Any, scenario_set_id: str) -> dict[str, Any]:
-    """The ``detail`` of a ``done`` ``suite_diagnostics`` job about ``scenario_set_id``; refused otherwise."""
+def diagnostics_detail(envelope: Any, scenario_sha: str) -> dict[str, Any]:
+    """The ``detail`` of a ``done`` ``suite_diagnostics`` job about the scenarios commit ``scenario_sha``; refused otherwise."""
     if not isinstance(envelope, dict) or not isinstance(envelope.get('detail'), dict):
         raise Refused('the diagnostics file is not a job_status envelope with a `detail`')
     if envelope.get('status') not in (None, 'done'):
         raise Refused(f'the diagnostics job is `{envelope.get("status")}`, not `done`')
     detail = envelope['detail']
-    theirs, ours = str(detail.get('scenario_set_id') or '').strip(), str(scenario_set_id or '').strip()
+    theirs, ours = str(set_key.identity_of_diagnostics(detail) or '').strip(), str(scenario_sha or '').strip()
     if not theirs or not ours or theirs != ours:
-        raise Refused(f'the diagnostics job is about set {theirs or "<none>"!r}, not the current set {ours or "<none>"!r}')
+        raise Refused(f'the diagnostics job is about commit {theirs or "<none>"!r}, not the current commit {ours or "<none>"!r}')
     return detail
 
 
@@ -203,7 +206,7 @@ def closure(detail: dict[str, Any], topology: Any, policies: Any) -> dict[str, A
     premise_asks, eval_basis = applicability_asks(detail.get('coverage'), policies)
     return {
         'schema': SCHEMA,
-        'scenario_set_id': detail.get('scenario_set_id'),
+        'scenario_sha': set_key.identity_of_diagnostics(detail),
         'steering_demands': [*demands, *dealt],
         'interest': interest,
         'eval_asks': [*grader_asks, *premise_asks],
@@ -227,12 +230,12 @@ def read_policies(path: Path) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n', 1)[0])
     parser.add_argument('--diagnostics', required=True, type=Path, help="the qualification suite_diagnostics job's job_status JSON")
-    parser.add_argument('--scenario-set-id', required=True, help='the CURRENT .scenario_set_id the diagnostics must be about')
+    parser.add_argument('--scenario-sha', required=True, help='the CURRENT scenarios commit the diagnostics must be about')
     parser.add_argument('--topology', required=True, type=Path, help='$ART/agent_topology.json')
     parser.add_argument('--policies', required=True, type=Path, help='$WORKDIR/policies_config.yaml, the CURRENT mirror')
     args = parser.parse_args(argv)
     try:
-        detail = diagnostics_detail(_read_json(args.diagnostics), args.scenario_set_id)
+        detail = diagnostics_detail(_read_json(args.diagnostics), args.scenario_sha)
         topology = _read_json(args.topology)
         policies = read_policies(args.policies)
     except Refused as exc:

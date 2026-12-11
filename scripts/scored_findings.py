@@ -1925,11 +1925,12 @@ def _superseded_finals(workdir: Path, run_dir: Path) -> list[Path]:
 
     runs = {str(r.get('name')): r for r in (index.get('runs') if isinstance(index, dict) else None) or [] if isinstance(r, dict)}
     scored, mine = runs.get(run_dir.name), env(run_dir.name)
-    if scored is None or mine is None or not scored.get('scenario_set_id'):
+    scored_set = scored.get('scenario_sha') or scored.get('scenario_set_id') if scored is not None else None  # an index that names its set by id
+    if scored is None or mine is None or not scored_set:
         return []
     latest: dict[int, str] = {}  # per env epoch, the final run the next env edit superseded: never one a same-epoch re-run replaced
     for _, _, name, epoch in sorted((e[1], str(r.get('written_at') or ''), name, e[1]) for name, r in runs.items()
-                                    if name != run_dir.name and r.get('stage') == 'final' and r.get('scenario_set_id') == scored['scenario_set_id']
+                                    if name != run_dir.name and r.get('stage') == 'final' and (r.get('scenario_sha') or r.get('scenario_set_id')) == scored_set
                                     and (e := env(name)) is not None and e[0] == mine[0] and e[1] < mine[1]):
         latest[epoch] = name
     return [run_dir.parent / name for _, name in sorted(latest.items()) if (run_dir.parent / name).is_dir()]

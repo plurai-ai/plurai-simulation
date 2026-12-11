@@ -57,7 +57,7 @@ the release gate and is read off the ONE older gate it carries (:func:`report_ga
 both the rung and the banner use): a suite_diagnostics report's final coverage `ship_gate`. ANY final gate that blocks reads `Suite: not yet qualified`;
 a clear one reads `Suite: qualified`, and a final block is the rebuild banner, anything else none.
 
-    scripts/release_verdict.py render --report <saved suite_diagnostics envelope> [--out <run dir>]
+    scripts/release_verdict.py render --report <saved suite_diagnostics envelope> [--out <run dir>] [--workdir <plurai_sim>]
 
 prints the CUSTOMER banner (nothing when the verdict licenses none) and, with `--out`, writes it at the head
 of `analytics.md` in the run dir and in every trial dir `run_summary.json` lists — replacing any
@@ -65,7 +65,9 @@ banner an earlier render left, so rendering twice changes nothing. The customer 
 says about their agent, never the suite's own standing (:data:`RISK_AUDIENCE`): `release_verdict.json` keeps the
 full reading as `banner` (internal) and the customer's as `customer_banner`. Beside every `analytics.md` it
 touches it writes `release_verdict.json` (:func:`verdict_object`, atomically, keys sorted): the typed
-verdict the banner line is taken from, for readers that must not parse prose.
+verdict the banner line is taken from, for readers that must not parse prose. The agent's own model-driven parts the
+config mocks (`simulated_parts`, read off the workdir's `plurai.config.yaml` and agent map) are named at the end of the
+customer's banner: their decisions were not tested, whatever the verdict.
 
 A `suite_defect` named risk ("not counted against your agent") is a discount, and the backend decides it once, against
 the C5 audit the run uploaded: `release_gate.suite_defects` (`SuiteDefectDecision`). The rung, the internal banner
@@ -949,6 +951,97 @@ def run_workdir(run_dir: Path | None) -> Path | None:
         return None
     out = Path(run_dir).resolve()
     return out.parents[2] if out.parent.name == 'runs' and out.parent.parent.name == 'artifacts' else None
+
+
+#: The verdict key naming the agent's own model-driven parts (map `subagents[]`) the run simulated, and the customer's
+#: sentence for them — appended to `customer_banner` (:func:`_with_simulated_parts`). No digits: the banner is scanned for
+#: numbers, so a part whose name carries one is said by the generic phrase instead (`simulated_parts` keeps every name).
+SIMULATED_PARTS = 'simulated_parts'
+SIMULATED_PARTS_TEXT = 'These parts of your agent were simulated, so their decisions were not tested: {}.'
+SIMULATED_PARTS_OTHERS = ' and others'
+SIMULATED_PARTS_GENERIC = 'Some of your agent\'s own model-driven parts were simulated, so their decisions were not tested.'
+_DIGIT = re.compile(r'\d')
+#: A flow mapping's `mode:` (`plan_route: {mode: real}`), read off the tool's own line.
+_FLOW_MODE = re.compile(r'[{,]\s*[\'"]?mode[\'"]?\s*:\s*[\'"]?([*&]?[\w-]+)')
+#: The mode of a tool the line reader cannot resolve (a YAML alias or anchor): neither `mock` nor live, so never named simulated.
+_UNKNOWN_MODE = 'unknown'
+
+
+def _mode_value(value: str) -> str:
+    """A `mode:` value as written; an alias or anchor (`*A`, `&A ...`) is :data:`_UNKNOWN_MODE`, absent is `mock`."""
+    value = value.split('#', 1)[0].strip().strip('\'"')
+    return _UNKNOWN_MODE if value[:1] in ('*', '&') else value or 'mock'
+TOPOLOGY_FILE = Path('artifacts') / 'agent_topology.json'
+CONFIG_FILE = 'plurai.config.yaml'
+
+
+def _tool_modes_by_line(text: str) -> dict[str, str]:
+    """`{tool: mode}` off the top-level `tools:` block of `plurai.config.yaml`, line by line (a bare interpreter has no
+    PyYAML): each key one level under `tools:` is a tool, and its own `mode:` child its mode (absent: `mock`). A YAML
+    alias or anchor where the entry or its mode is read (`*A`, `&A`) is :data:`_UNKNOWN_MODE`: no alias is resolved."""
+    modes: dict[str, str] = {}
+    explicit: set[str | None] = set()
+    inside, tool, tool_indent, child_indent = False, None, None, None
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith('#'):
+            continue
+        depth = _indent_of(raw)
+        if depth == 0:
+            inside, tool, tool_indent, child_indent = raw.rstrip().startswith('tools:'), None, None, None
+            continue
+        if not inside:
+            continue
+        key, _, value = raw.strip().partition(':')
+        if tool_indent is None or depth <= tool_indent:
+            tool_indent, child_indent, tool = depth, None, key.strip().strip('\'"')
+            entry = value.split('#', 1)[0].strip()
+            flow = _FLOW_MODE.search(entry) if entry.startswith('{') else None
+            modes[tool] = _UNKNOWN_MODE if entry[:1] in ('*', '&') else _mode_value(flow.group(1)) if flow else 'mock'
+        elif child_indent is None or depth <= child_indent:
+            child_indent = depth
+            if key.strip() == 'mode':
+                modes[tool] = _mode_value(value)
+                explicit.add(tool)
+            elif key.strip() == '<<' and tool not in explicit:
+                modes[tool] = _UNKNOWN_MODE  # a merge key may carry the mode; no alias is resolved
+    return modes
+
+
+def _tool_modes(text: str) -> dict[str, str]:
+    """`{tool: mode}` of `plurai.config.yaml` `tools` — PyYAML when importable and the file parses, else line by line."""
+    try:
+        import yaml  # noqa: PLC0415 - optional: the scripts run on a bare interpreter too
+    except ImportError:
+        return _tool_modes_by_line(text)
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return _tool_modes_by_line(text)
+    tools = doc.get('tools') if isinstance(doc, dict) else None
+    return {str(name): str(entry.get('mode') or 'mock') for name, entry in tools.items() if isinstance(entry, dict)} if isinstance(tools, dict) else {}
+
+
+def simulated_parts(workdir: Path | None) -> list[str] | None:
+    """The agent's own model-driven parts the run simulated: each `artifacts/agent_topology.json` `subagents[]` entry
+    whose `call` names a `plurai.config.yaml` `tools` entry in `mode: mock` — the config is the truth; the map's own
+    `status` decides only an entry whose `call` names no config tool. None when either file is missing or unreadable."""
+    if workdir is None:
+        return None
+    try:
+        topology = json.loads((Path(workdir) / TOPOLOGY_FILE).read_text(encoding='utf-8'))
+        modes = _tool_modes((Path(workdir) / CONFIG_FILE).read_text(encoding='utf-8-sig'))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    entries = topology.get('subagents') if isinstance(topology, dict) else None
+    names: list[str] = []
+    for entry in entries if isinstance(entries, list) else []:
+        name = ' '.join(str(entry.get('name') or '').split()) if isinstance(entry, dict) else ''  # one line: it joins the banner
+        if not name or name in names:
+            continue
+        call = entry['call'].strip() if isinstance(entry.get('call'), str) else ''
+        if modes[call] == 'mock' if call in modes else entry.get('status') == 'mocked':
+            names.append(name)
+    return names
 
 
 #: The name of a `suite_defect` risk keyed on its scenario (the backend files a goal-check dispute with `policy == subject`,
@@ -2117,7 +2210,7 @@ VERDICT_SCHEMA = 'plurai-release-verdict/1'
 VERDICT_FILE = 'release_verdict.json'
 VERDICT_KEYS = ('schema', 'stage', 'rung', 'banner', 'customer_banner', 'typed', 'older_gate', 'blocking', 'remedy', 'block_causes',
                 'named_risks', 'deterministic_losses', 'provisional', 'audit', 'audit_sha', 'suite_defects', 'agent', 'agent_line',
-                ADVISORY_NEW)
+                ADVISORY_NEW, SIMULATED_PARTS)
 #: The audit state a landed FINAL verdict needs (`red_cell_audit.state`).
 AUDIT_LANDED = 'uploaded'
 #: One `named_risks[]` entry's keys, and one `observed_reds` object's.
@@ -2151,7 +2244,8 @@ def _risk_entry(risk: object) -> dict:
 
 
 def verdict_object(gate: dict | None, report: dict | None = None, *, stage: str | None = None, audit: str | None = None,
-                   audit_sha: str | None = None, scores: dict | None = None, names: dict[str, str] | None = None) -> dict:
+                   audit_sha: str | None = None, scores: dict | None = None, names: dict[str, str] | None = None,
+                   simulated: list[str] | None = None) -> dict:
     """The release verdict as ONE typed object — what `release_verdict.json` holds and :func:`banner` reads.
 
     Pure: `gate` is :func:`report_gate`'s reading of `report`, and `stage` is the run's own stage
@@ -2170,16 +2264,19 @@ def verdict_object(gate: dict | None, report: dict | None = None, *, stage: str 
     Neither depends on the gate. `advisory_new` is the gate's :data:`ADVISORY_NEW` (checks minted from a quality-loop
     finding, never a named risk), null when the gate was not read against its workdir. `uncovered_gaps` (present only
     when there is one) lists each gap of the final run's receipt with no check for the next run (:func:`uncovered_gaps`).
+    `simulated_parts` is `simulated` (:func:`simulated_parts`; null: not read), and a non-empty one is said at the end of
+    `customer_banner` (:func:`_with_simulated_parts`), on any gate or none.
     """
     agent = {'agent': scores.get('agent') if isinstance(scores, dict) and isinstance(scores.get('agent'), dict) else None,
              'agent_line': agent_line(scores, names or {}, stage=stage)}
     if not isinstance(gate, dict):
-        return _provisional({'schema': VERDICT_SCHEMA, 'stage': stage, 'rung': None, 'banner': None, 'customer_banner': None, 'typed': False,
+        return _with_simulated_parts(_provisional({'schema': VERDICT_SCHEMA, 'stage': stage, 'rung': None, 'banner': None, 'customer_banner': None, 'typed': False,
                              'older_gate': None, 'blocking': None, 'remedy': None, 'block_causes': None, 'named_risks': None,
-                             'deterministic_losses': None, 'suite_defects': None, 'audit_sha': audit_sha, ADVISORY_NEW: None, **agent}, audit)
+                             'deterministic_losses': None, 'suite_defects': None, 'audit_sha': audit_sha, ADVISORY_NEW: None, **agent}, audit),
+                                     simulated)
     causes = gate.get('block_causes')
     risks = gate.get('named_risks')
-    return _provisional({
+    return _with_simulated_parts(_provisional({
         'schema': VERDICT_SCHEMA,
         'stage': stage,
         'rung': rung(gate) if stage == 'final' and gate.get('stage') == 'final' else None,
@@ -2199,7 +2296,19 @@ def verdict_object(gate: dict | None, report: dict | None = None, *, stage: str 
                        for a in gate[ADVISORY_NEW] if isinstance(a, dict)] if isinstance(gate.get(ADVISORY_NEW), list) else None,
         **({UNCOVERED_GAPS: list(gate[UNCOVERED_GAPS])} if gate.get(UNCOVERED_GAPS) else {}),
         **agent,
-    }, audit, gate.get('provisional') is True)
+    }, audit, gate.get('provisional') is True), simulated)
+
+
+def _with_simulated_parts(verdict: dict, simulated: list[str] | None) -> dict:
+    """`verdict` with :data:`SIMULATED_PARTS` set, and :data:`SIMULATED_PARTS_TEXT` appended to `customer_banner` when any
+    part was simulated: a pass never reads as the whole agent tested when its own decision-makers were not run."""
+    verdict = {**verdict, SIMULATED_PARTS: list(simulated) if simulated is not None else None}
+    if simulated:
+        shown = [name for name in simulated if not _DIGIT.search(name)]
+        others = SIMULATED_PARTS_OTHERS if len(shown) < len(simulated) else ''
+        said = SIMULATED_PARTS_TEXT.format(', '.join(shown) + others) if shown else SIMULATED_PARTS_GENERIC
+        verdict['customer_banner'] = ' '.join(filter(None, [verdict['customer_banner'], said]))
+    return verdict
 
 
 def _provisional(verdict: dict, audit: str | None, served: bool = False) -> dict:
@@ -2526,8 +2635,9 @@ def cmd_render(args: argparse.Namespace) -> int:
     stage = run_stage(out) if out is not None else None
     # The audit the gate read (`release_gate.audit_sha`, C8); an older backend names none, so the local file's sha stands in.
     read = gate['audit_sha'] if isinstance(gate, dict) and 'audit_sha' in gate else audit_sha(out) if out is not None else None
+    workdir = Path(args.workdir) if args.workdir else run_workdir(out)
     verdict = verdict_object(gate, report, stage=stage, audit=audit_state(out) if out is not None and stage == 'final' else None,
-                             audit_sha=read, scores=run_scores(out), names=policy_display_names(run_workdir(out)))
+                             audit_sha=read, scores=run_scores(out), names=policy_display_names(workdir), simulated=simulated_parts(workdir))
     if verdict['provisional'] and isinstance(gate, dict) and gate.get('provisional'):
         print(f'release verdict: the release gate itself is provisional ({gate.get("provisional_cause")}): re-run suite_diagnostics '
               'once the audit is uploaded', file=sys.stderr)
@@ -2583,6 +2693,7 @@ def main(argv: list[str] | None = None) -> int:
     render = sub.add_parser('render', help='print the banner; write it, and release_verdict.json, beside every trial analytics.md')
     render.add_argument('--report', required=True, help='the saved suite_diagnostics job envelope (or bare report)')
     render.add_argument('--out', help='the run dir ($OUT); omitted, the banner is only printed and nothing is written or removed')
+    render.add_argument('--workdir', help='the plurai_sim folder the agent map and config are read from; omitted, the one holding --out')
     render.set_defaults(func=cmd_render)
     check = sub.add_parser('stale', help=f'exit {EXIT_STALE} when the run\'s verdict was computed over another audit than the one beside it')
     check.add_argument('--out', required=True, help='the run dir ($OUT)')

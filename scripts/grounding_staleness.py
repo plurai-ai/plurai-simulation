@@ -6,7 +6,8 @@
 Prints one `STALENESS=` line and always exits 0: `ungrounded` (no pin), `unverified` (a pin and no mirror),
 `current` (the mirror is the pinned version) or `moved`. A moved check asks the backend for the diff between the two
 (`fetch_artifact(<mirror's version>, paths=['diff/<pinned>'])`), writes it to `artifacts/ledger_moved.yaml` and counts
-the entries, findings and parts it adds, removes and changes. With no runner, no answer, or an answer that is not the
+the entries, findings and parts it adds, removes and changes (an entry row that only changed its evidence is counted apart,
+as `entries_evidence_only`, as adoption leaves it out). With no runner, no answer, or an answer that is not the
 diff between exactly those two versions, it says only that the mirror's id differs from the pinned one as of the last
 pull. The mirror and the pin are never written: adopting a newer version is a stage-boundary edit, not a check.
 
@@ -57,10 +58,18 @@ def diff_counts(text: str) -> str:
     if not isinstance(document, dict):
         return 'counts=unavailable'
     counts = []
+    evidence_only = 0
     for section, change in _DIFF_SECTIONS:
         body = document.get(section)
         rows = body.get(change) if isinstance(body, dict) else None
-        counts.append(f'{section}_{change}={len(rows) if isinstance(rows, list) else 0}')
+        rows = rows if isinstance(rows, list) else []
+        if (section, change) == ('entries', 'changed'):
+            # The rows adoption leaves out: a changed row whose evidence moved and whose tier and value did not.
+            evidence_only = sum(1 for row in rows if grounding_mirror.is_evidence_only(row))
+            rows = [row for row in rows if not grounding_mirror.is_evidence_only(row)]
+        counts.append(f'{section}_{change}={len(rows)}')
+        if evidence_only and (section, change) == ('entries', 'changed'):
+            counts.append(f'entries_evidence_only={evidence_only}')
     return ' '.join(counts)
 
 

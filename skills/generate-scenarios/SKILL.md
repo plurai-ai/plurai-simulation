@@ -1,7 +1,7 @@
 ---
 name: generate-scenarios
 user-invocable: false  # internal building block of the simulation-* product commands; hidden from the / menu (still model-invocable)
-description: Generate scenarios on the Plurai-hosted backend (no local LLM credentials required) and persist them as ground truth. The plugin writes only a one-line `plurai_sim/.scenario_set_id` reference; the actual scenarios live on the backend until you delete them.
+description: Generate scenarios on the Plurai-hosted backend (no local LLM credentials required) and persist them as ground truth. The plugin records only the scenario commit sha (the manifest's `scenario_sha`, or `plurai_sim/.scenario_sha`); the scenarios live on the backend.
 ---
 
 # Generate Scenarios
@@ -16,12 +16,12 @@ without provisioning LLM credentials themselves.
 ```
 ┌── customer's machine (you) ──────────────────────────────────┐
 │  1. Read inputs from plurai_sim/.                             │
-│  2. MCP: generate_scenarios_start(...) → scenario_set_id      │
-│  3. MCP: job_status(id=set_id) (poll ~5s)                        │
+│  2. MCP: generate_scenarios_start(...) → job id               │
+│  3. MCP: job_status(id=job id) (poll ~5s)                        │
 │     → surface phase + scenarios_completed/total.              │
 │  4. On status='done':                                          │
 │     → final Job envelope has summary (no separate end call).  │
-│     → write_id_file.py created → .scenario_set_id             │
+│     → write_id_file.py committed → the scenario sha           │
 │     → tell the user to /simulation-run.          │
 └──────────────────────────────────────────────────────────────┘
                                   ▲
@@ -33,8 +33,8 @@ without provisioning LLM credentials themselves.
 │      job using the BACKEND's own configuration               │
 │      (model credentials live there, NEVER on the customer side)│
 │    job_status → returns current job state + final summary    │
-│                 (scenarios persist on disk                   │
-│                  until delete_artifact)                      │
+│                 (scenarios persist as a commit of the        │
+│                  workspace until delete_workspace_artifact)  │
 │                                                              │
 │  Scenarios are stored on the backend as the canonical        │
 │  ground-truth definition of what's being tested.             │
@@ -123,6 +123,18 @@ for candidate in plurai_sim ./plurai_sim "$(pwd)/plurai_sim"; do
 done
 ```
 
+Then link the workspace's artifacts to commits, before any other backend call. A workspace built before commits hands over the ids it holds and
+receives shas; one with nothing to hand over makes no call:
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" ensure --workdir "$WORKDIR"
+```
+
+Its exit 3, 7 or 8 is a login, version or credit refusal: say what it printed, unchanged, and stop. Exit 4, 5 or 6 names the kind that did not link; report it and stop,
+since a call sent without that kind's sha would build on nothing.
+
 If the directory is found but `scenario_variables.yaml` is missing, do NOT send the user back to
 the scan — a workdir an older scan set up has none. Run the extract-scenario-variables
 skill yourself — fast, local,
@@ -152,7 +164,7 @@ Check which optional files exist in one call, then read the present ones:
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
-for f in simulation_prd.md artifacts/data_profile.md scenario_state_schema.yaml inputs_schema.yaml outputs_schema.yaml .document_fields .doc_examples_set_id .scenario_bundle_id .scenario_bundle_augmentation .scenario_bundle_intent .knowledge_bases .corpus_id .eval_set_id; do [ -e "$PLURAI_DIR/$f" ] && echo "$f=present" || echo "$f=ABSENT"; done   # ABSENT is normal; never probe with ls
+for f in simulation_prd.md artifacts/data_profile.md scenario_state_schema.yaml inputs_schema.yaml outputs_schema.yaml .document_fields .doc_examples_set_id .scenario_bundle_id .scenario_bundle_augmentation .scenario_bundle_intent .knowledge_bases .corpus_id .eval_sha; do [ -e "$PLURAI_DIR/$f" ] && echo "$f=present" || echo "$f=ABSENT"; done   # ABSENT is normal; never probe with ls
 ```
 
 Parse `.document_fields` as JSON (a list of `{field, format, brief}` dicts). If it's
@@ -341,7 +353,7 @@ Read the declaration for YOUR OWN downstream choices below (`memory_challenge`, 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"   # $WORKDIR — never a hardcoded plurai_sim/
 # `${WORKDIR%%/plurai_sim*}` is the agent root under BOTH layouts: $WORKDIR is `<root>/plurai_sim`
-# on a bare workspace and `<root>/plurai_sim/envs/<name>` under a named env, so `$WORKDIR/../.venv`
+# on a default workspace and `<root>/plurai_sim/envs/<name>` under a named workspace, so `$WORKDIR/../.venv`
 # resolves to `<root>/plurai_sim/envs/.venv` there — a path that does not exist.
 PLURAI_PY_HINT="${WORKDIR%%/plurai_sim*}/.venv/bin"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
@@ -507,7 +519,7 @@ env's call does not name, so its job and its pin are never this env's.
 
 Never send "latest", never read an id out of `grounding_ledger.yaml` or the PRD, and never send an id from another
 workspace: the backend refuses all three, and a call with no settled version is not made at all. Never drop the
-argument to get a call through. The same id goes to the refinement session (`/refine-scenarios`) and to the graph pre-warm, and a top-up (`adopt_from_scenario_set_id`) carries the id of the set it tops up: a different version is a different world, and the backend refuses the adoption naming `ledger_version`.
+argument to get a call through. The same id goes to the refinement session (`/refine-scenarios`) and to the graph pre-warm, and a top-up (`top_up` with the `sha` it tops up) carries the version of the commit it tops up: a different version is a different world, and the backend refuses the adoption naming `ledger_version`.
 
 ```
 generate_scenarios_start(
@@ -527,11 +539,11 @@ generate_scenarios_start(
     random_seed=<int or None>,
     document_generation=<bool>,      # True iff .document_fields exists or the schema declares a generated_document field (see below)
     document_fields=<list[dict] or None>,  # the universal document trigger from plurai_sim/.document_fields (see below)
-    doc_examples_set_id=<str or None>,     # THIS env's doc set (env manifest doc_examples_set_id, else plurai_sim/.doc_examples_set_id); None if absent
+    doc_examples_set_id=<str or None>,     # THIS workspace's doc set (workspace manifest doc_examples_set_id, else plurai_sim/.doc_examples_set_id); None if absent
     workspace_id=<bench workspace id>,  # ALWAYS — the stdout of: source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/workspace_id.py"
     scenario_bundle_id=<str or None>,      # set_id from plurai_sim/.scenario_bundle_id (see below); None if absent
     additional_bundle_id=<str or None>,    # the merged REGRESSIONS + TRACE SCENARIOS bundle, authored BESIDE the walk into the same set (see below); None on every batch that is not the deliverable
-    bundle_only=False,                     # `/record-regression`'s plant passes True, with `adopt_from_scenario_set_id` and `additional_bundle_id`: adopt every donor scenario, author only the folders, walk nothing (see below); no other batch passes it
+    bundle_only=False,                     # `/record-regression`'s plant passes True, with `top_up=True`, the `sha` and `additional_bundle_id`: adopt every scenario of that commit, author only the folders, walk nothing (see below); no other batch passes it
     augmentation_level=<int>,              # from plurai_sim/.scenario_bundle_augmentation (default 0); only meaningful with a bundle (see below)
     artifact_feedback=<str or None>,       # free-text feedback on a PRIOR batch's artifacts/documents (see below); None on a first pass
     intervention_point=False,
@@ -543,22 +555,23 @@ generate_scenarios_start(
     happy_path_min_ratio=<float or OMIT>,  # the FLOOR on fulfilment-polarity targets in the batch, 0.0-1.0. The composer reads it and the job WARNS on a shortfall; omitted, the backend's own default decides and the recipe steers polarity not at all. Pass it when a batch must not come back all-decline: a batch composed mostly of decline-by-design walks puts the graded target behind a decline beat, where losing it costs the whole scenario
     mandated_flows=<list[str] or OMIT>,     # flow ids the batch MUST cover, by id. The way a coverage_shortfall from a previous audit is carried into the NEXT build: an uncovered flow named here is demanded rather than hoped for. Omitted, nothing forces it and the shortfall recurs
     redraws=<0, or OMIT>,            # omit on a batch you intend to DELIVER (a failed slot is redrawn once). Pass 0 on every QUALIFICATION batch — first and loop regenerations alike — which must SHOW failures rather than replace them (see below)
-    previous_scenario_set_id=<id or OMIT>,  # the set this one supersedes; keeps flow ids stable across the graph rebuild so the eval set stays scoped (see below). Pass it on every regeneration for an agent that already has a set
-    eval_set_id=<contents of plurai_sim/.eval_set_id, or OMIT>,  # the set that will GRADE these scenarios — pass it whenever the file exists (see below)
-    env_id=<contents of $WORKDIR/.env_id, or OMIT>,  # the mock env this set is authored for; the backend drops the faults that env does not inject. Pass it whenever the marker exists and the tool list names it (see below)
+    sha=<read_id.py scenarios, or OMIT>,  # the commit these scenarios build on; keeps flow ids stable across the graph rebuild so the eval commit stays scoped (see below). Pass it on every regeneration for an agent that already has scenarios
+    top_up=<True only for a top-up of that commit, else OMIT>,  # adopt the scenarios of `sha` and generate the rest (see below)
+    eval_sha=<read_id.py evals, or OMIT>,  # the eval commit that will GRADE these scenarios — pass it whenever the workspace holds one (see below)
+    env_sha=<read_id.py env, or OMIT>,  # the env commit this set is authored for; the backend drops the faults that env does not inject. Pass it whenever the workspace holds one (see below)
     scan_contract_upload_id=<$CONTRACT_ID echoed by the stash above>,  # ABSENT/STASH_FAILED → omit (see below)
     world_reference_rows=<the list in $WORKDIR/.world_reference_rows.json, or OMIT>,  # the real rows of each declared reference table; ABSENT → omit (see below)
     ledger_version=<the pin, read above>,  # REQUIRED when the tool list names it; omit otherwise
 )
 ```
 
-**`eval_set_id` — the deal is BLIND without it.** The backend's slot plan seats the eval set's
+**`eval_sha` — the deal is BLIND without it.** The backend's slot plan seats the eval commit's
 steering demands into the scenarios it is about to draw, and it can only do that when it is told
-which eval set will grade them. Omit it and the plan is computed against nothing: the demands are
+which eval commit will grade them. Omit it and the plan is computed against nothing: the demands are
 not seated, the typed refusal (`slot plan: refused: unsatisfiable at count N; satisfiable at M`)
 can never fire, and the batch is drawn without reference to what it is going to be scored on.
 
-Read it off the marker, and pass it whenever the marker exists:
+Read it with the id reader, which takes the commit the workspace names, and pass it whenever one exists:
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
@@ -566,45 +579,48 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals --absent ABSENT || exit
 ```
 
 `ABSENT` is a legitimate state and it is not a failure: on a first pass the evals do not exist
-yet — omit the parameter and say so in the summary, because that batch was dealt without seeing
-its rubrics. On every LATER call — a regeneration, a top-up, the suite's Step 3b deliverable —
-the file exists and omitting it is a silent downgrade. A backend that rejects the parameter is an
-older box: drop it, re-call, and say the same line.
+yet. Omit the parameter and say so in the summary, because that batch was dealt without seeing
+its rubrics. On every LATER call (a regeneration, a top-up, the suite's Step 3b deliverable)
+the workspace holds an eval commit and omitting it is a silent downgrade.
 
-Only `ABSENT` means no eval set exists. A read that exits non-zero is an error to stop on and show the user, never an absent
-id: exit 2 is a merge conflict in an id file (or a file that holds no id), and a build that carries on would test another suite.
+Only `ABSENT` means no eval commit exists. A read that exits non-zero is an error to stop on and show the user, never an absent
+commit: exit 2 is a merge conflict in a manifest or marker (or a value that is not a sha), and a build that carries on would test another suite.
 
-**The FIRST draw after `/generate-evals` carries `eval_set_id` + `previous_scenario_set_id`.** A
-batch dealt without the id is blind to the demands its own eval set derives, so every judge
-guarded on a demand-deriving premise channel is left UNPLANTED — and an unplanted judge cannot
+**The FIRST draw after `/generate-evals` carries `eval_sha` + `sha`.** A
+batch dealt without the eval commit is blind to the demands its own eval set derives, so every judge
+guarded on a demand-deriving premise channel is left UNPLANTED, and an unplanted judge cannot
 clear a `run_stage='final'` guard-coverage gate (`under_planted`, with
 `planting_basis: demanded`) however well the agent behaves, because the gate counts plantings and
-not verdicts. Regenerate the set with both ids and the demands are seated into the slot plan
+not verdicts. Regenerate the scenarios with both shas and the demands are seated into the slot plan
 while the flow ids the guards are keyed on survive; then score. A judge whose channel derives no
-demand at all (`planting_basis: floor_of_one`) is NOT repaired by that draw — `eval_set_id` seats
+demand at all (`planting_basis: floor_of_one`) is NOT repaired by that draw: `eval_sha` seats
 nothing for it, so its premise is planted through a channel that does derive one
 (`steering_demands`, `mandated_flows`, a knowledge turn) or the judge is re-scoped.
 
-**`env_id` — the set plants only the faults the env injects.** When `generate_scenarios_start` names an `env_id`
-parameter in your tool list, the backend reads that env's `injected_anomalies.yaml` and keeps a failure-recovery
-premise or an `observed fault:` line only when its tool and fault family are ones the env injects. An env that wrote no anomalies file injects nothing, so the set plants no fault. Without
-`env_id` nothing is filtered, and a scenario can plant a fault the mock world never raises.
+Once the job has landed its commit, `detail.pair` holds what the coverage checks say about the new scenarios and that eval commit, and
+`detail.pair_error` says why it holds none. Read the findings and report them in product terms; the same answer is available later through
+`get_pair_check(workspace_id, scenario_sha, eval_sha)`, with `run=true` to check the pair again.
 
-Read it off the marker, and pass it whenever the marker exists:
+**`env_sha` — the set plants only the faults the env injects.** The backend reads that env commit's
+`injected_anomalies.yaml` and keeps a failure-recovery premise or an `observed fault:` line only when its tool and fault family are
+ones the env injects. An env that wrote no anomalies file injects nothing, so the set plants no fault. Without
+`env_sha` nothing is filtered, and a scenario can plant a fault the mock world never raises.
+
+Read it with the id reader and pass it whenever one exists:
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
-cat "$WORKDIR/.env_id" 2>/dev/null || echo ABSENT
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" env --absent ABSENT || exit $?
 ```
 
-An id printed is `env_id`, exactly as printed. `ABSENT` means this build has no env: a mockless agent, or scenarios
+A sha printed is `env_sha`, exactly as printed. `ABSENT` means this build has no env: a mockless agent, or scenarios
 drawn before `/generate-mock-env` ran. In both, omit the parameter and say in the summary that the batch was not filtered
 against an env's faults. On such an env-less bench, once the job is done, write its `detail.seed_probe_world`
 verbatim (`null` included; absent until the backend ships it, then write nothing) to `$WORKDIR/.seed_probe_world.json`
-and run `/generate-mock-env` Step 6.6's seed check on it (it carries `completed_fields`). A backend whose tool list does not name `env_id` is called without it. A refusal that the
-env is not found means the marker names an env the backend no longer holds: stand the world up again
+and run `/generate-mock-env` Step 6.6's seed check on it (it carries `completed_fields`). A refusal that the
+env commit is unknown means the workspace names an env the backend no longer holds: stand the world up again
 (`/simulation-generate-suite` Step 0c) rather than dropping the argument to get the call through. Every call of one
-build sends the same id, regenerations and top-ups included.
+build sends the same sha, regenerations and top-ups included, until `/edit-env` or `/generate-mock-env` commits a new env.
 
 **`scan_contract_upload_id` — the scan's VERIFIED conclusions, and its absence is a statement.**
 `CONTRACT_ID=ABSENT` → omit the parameter and **say in the summary that the batch was generated
@@ -658,46 +674,51 @@ short because of their scenarios. Not a blanket claim about the batch: a spent q
 exhausted turn budget is refused separately and says so, so read the whole warning list before
 concluding the box was healthy.
 
-**`previous_scenario_set_id` — pass it on EVERY regeneration for an agent that already has a
-scenario set.** Read it with the id reader, which takes the copy CI tests (`ABSENT` on the very first batch; a non-zero exit
-is an error to stop on, never an absent id):
+**`sha` — pass it on EVERY regeneration for an agent that already has scenarios.** Read it with the id reader, which takes the commit
+the workspace names (`ABSENT` on the very first batch; a non-zero exit is an error to stop on, never an absent commit):
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios --absent ABSENT || exit $?
 ```
 
+A workspace has one scenario set, and its commits are its versions. A call with `workspace_id` and no `sha` on a workspace that already holds
+commits is refused; so is a sha the set does not hold (`get_artifact_history` lists the commits).
+
 A flow's id is a slug of the name the extraction model chooses, so rebuilding the dimension graph
-RENAMES flows that did not change — few ids survive a rebuild even when the flow set itself is unchanged
-(`request_refund_flow` → `refund_request_flow` and so on). Every eval policy scoped by `target_flows` / `current_elements` is keyed on those ids,
-so a rebuild silently unscopes the eval set and costs a relink plus a whole edit round spent
-re-pointing guards at new names for the same behaviour. Naming the predecessor lets the rebuild
+RENAMES flows that did not change: few ids survive a rebuild even when the flow set itself is unchanged
+(`request_refund_flow` becomes `refund_request_flow` and so on). Every eval policy scoped by `target_flows` / `current_elements` is keyed on those ids,
+so a rebuild silently unscopes the eval set and costs a whole edit round spent
+re-pointing guards at new names for the same behaviour. Naming the commit the batch builds on lets the rebuild
 keep the ids it can.
 
-Pass it even when `adopt_from_scenario_set_id` is refused — *especially* then, since a refusal
-means the inputs moved and the graph is being rebuilt. The two are unrelated: adoption reuses
-SCENARIOS and demands byte-identical inputs; this reuses only the vocabulary. It costs no extra
+Pass it even when `top_up` is refused, and especially then, since a refusal
+means the inputs moved and the graph is being rebuilt. The two are unrelated: `top_up` reuses
+SCENARIOS and demands the inputs of the commit's own generation; the plain `sha` reuses only the vocabulary. It costs no extra
 call, does nothing on a graph cache hit, and degrades to fresh ids with a warning if the
-predecessor cannot be read. Omit it only on the very first batch for an agent.
+commit cannot be read. Omit it only on the very first batch for an agent.
 
-It inherits NO inputs, and the backend holds the call to that: a call naming it that drops an input document an
-earlier set of the chain was built from is refused (`scenario.input_doc_dropped`), with the recipe first and one line
+It inherits NO inputs, and the backend holds the call to that: a call naming a `sha` that drops an input document an
+earlier commit of the chain was built from is refused (`scenario.input_doc_dropped`), with the recipe first and one line
 per document. Re-send each one from the workdir and call again. Retire one on purpose (a corpus deleted) only by the
 overrule the refusal gives, with the reason this build no longer needs it. A scenario bundle or world reference rows
 left out of a later batch is not refused: the job carries one warning (`scenario.input_doc_omitted`) and the chain
 stops expecting it.
 
+A new batch lands as a new commit, a child of `sha`. The commit it builds on keeps reading as it did, so a regeneration never loses the earlier
+scenarios, and the new sha comes from the finished job (Step 6), never from anything you carry from step to step.
+
 **Write `<plurai_dir>/.scenario_job_id` the moment the call RETURNS — before you poll.**
-`generate_scenarios_start` bills for the work as it runs, but `.scenario_set_id` is written
+`generate_scenarios_start` bills for the work as it runs, but the scenario sha is written
 only on COMPLETION, so between start and finish the job exists nowhere on disk. Observed
 live: the backend stopped responding mid-generation and a 7-scenario batch that had already
 been paid for was recoverable only from the conversation — had the session ended, the id was
-gone. Deliberately a SIDECAR, not an early `.scenario_set_id`: a set id on disk means "a
-usable completed set" to `/simulation-run`, `list-scenarios` and `generate-mock-env`, and
+gone. Deliberately a SIDECAR, not an early sha: a sha on disk means "a usable completed
+commit" to `/simulation-run`, `list-scenarios` and `generate-mock-env`, and
 writing one for an unfinished job would break that for all of them.
 
-The value is the job's returned `id` (the same value that becomes `scenario_set_id`), and
+The value is the job's returned `id` (the job id, which `job_status` and `poll_job.sh` take), and
 `<plurai_dir>` is the directory resolved above — NOT a hardcoded `plurai_sim/`, which is
-wrong in exactly the nested / named-env layouts that resolution exists for:
+wrong in exactly the nested / named-workspace layouts that resolution exists for:
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"   # $PLURAI_DIR — re-source in THIS block
@@ -784,7 +805,7 @@ skill goes on without that base (a degenerate one is a smaller
 `--chunk-size` and a new `/build-rag-corpus`); a failed build: run the contact hand-off (`stop_message.py contact --done`). Exit 4: a build is still running; wait again and rerun. Exit 3: stop and run the contact hand-off (`stop_message.py contact --done`). Never pass a corpus id from a build that has not finished: only the ids `record` wrote are passed,
 and when the grounding job is not settled this skill's own wait-and-pin rule decides whether it runs at all.
 
-**Knowledge-challenge scenarios (optional).** If the active env manifest
+**Knowledge-challenge scenarios (optional).** If the active workspace manifest
 (`plurai_sim/envs/<active>/plurai.env.yaml`) declares a `knowledge_bases` list, or
 `plurai_sim/.knowledge_bases` or `plurai_sim/.corpus_id` exists, READ
 `${CLAUDE_PLUGIN_ROOT}/skills/generate-scenarios/references/knowledge-bases.md` before composing
@@ -812,9 +833,9 @@ With neither, it stays `False` (the default — byte-identical). `document_field
 names + a short brief (no files), like `knowledge_bases`. Requires the backend's
 document-generation support.
 
-**Doc example families (optional) — PER ENV.** If the customer ran `/upload-doc-examples`, the
-`set_id` is recorded on the **active env's manifest** (`plurai.env.yaml` → `doc_examples_set_id`)
-so each env has its OWN doc set. Resolve it: if `plurai_sim/envs/` exists, run
+**Doc example families (optional) — PER WORKSPACE.** If the customer ran `/upload-doc-examples`, the
+`set_id` is recorded on the **active workspace's manifest** (`plurai.env.yaml` → `doc_examples_set_id`)
+so each workspace has its OWN doc set. Resolve it: if `plurai_sim/envs/` exists, run
 `env_manifest.py read plurai_sim/envs/$(cat plurai_sim/.active-env)` (it prints the whole manifest as
 JSON) and pluck the `doc_examples_set_id` field; otherwise (bare mode) fall back to the one-line
 `plurai_sim/.doc_examples_set_id`. Pass it as `doc_examples_set_id=<set_id>`; if neither is
@@ -827,7 +848,7 @@ alone. When absent, generation falls back to brief-only output, which is the unc
 **Env workspace scope (`workspace_id`).** The trace brief is stored PER WORKSPACE on the backend,
 so scenario-gen must read THIS bench's brief (not another agent's). Pass the stdout of
 `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/workspace_id.py"` —
-`<bench_id>` in bare mode, `<bench_id>.<alias>` in a named env — on every call. Never omit it: an
+`<bench_id>` in bare mode, `<bench_id>.<alias>` in a named workspace — on every call. Never omit it: an
 omitted id is the box-wide `default` slot any other bench can read or overwrite.
 
 `doc_examples_set_id` supplies the few-shot TEMPLATE (the real sample files); `artifact_feedback`
@@ -852,12 +873,12 @@ full walk, in the same job, into the same set. The walk still deals its entire `
 draw it makes is byte-identical to the one it would make with no bundle; the set then holds
 `count` walk scenarios **plus one per folder**. `augmentation_level` does not apply — a folder
 yields exactly one scenario. It is mutually exclusive with `scenario_bundle_id`, and the backend
-refuses the call rather than picking one. It combines with `adopt_from_scenario_set_id` as a top-up, and
+refuses the call rather than picking one. It combines with `top_up` (and the `sha` it tops up), and
 `count` must then exceed the number of adoptable scenarios: the walk draws the difference beside the
-folders. `bundle_only=True` is the one exception, and only `/record-regression` passes it: it needs both
-`adopt_from_scenario_set_id` and `additional_bundle_id`, `count` equal to the number of scenarios the donor
-set holds, and a donor whose every scenario is adoptable. The job adopts the donor, authors only the
-folders, walks nothing, and fails without minting a set id if its own re-check drops a donor scenario.
+folders. `bundle_only=True` is the one exception, and only `/record-regression` passes it: it needs `top_up=True`, the `sha`
+and `additional_bundle_id`, `count` equal to the number of scenarios the commit holds, and a commit whose every scenario is
+adoptable. The job adopts the commit's scenarios, authors only the folders, walks nothing, and fails without
+adding a commit if its own re-check drops one of them.
 Any other batch leaves it `False`.
 
 What goes in it here is **two directories merged into one bundle** — `plurai_sim/regressions/`,
@@ -890,21 +911,20 @@ The response is a generic **Job envelope** (the backend reports every job
 kind through this single shape now):
 
 ```yaml
-id: <uuid>                 # this IS the scenario_set_id
+id: <uuid>                 # the job id: poll it with job_status
 status: queued             # queued | running | done | failed
 phase: queued              # free-form sub-state (see Step 5)
 started_at: <float>
 completed_at: null
 error: null
 detail:                    # kind-specific typed payload
-  scenario_set_id: <uuid>  # == id
   dataset_name: <str>
   scenarios_total: <int>
 ```
 
-**Save `id` (the scenario_set_id).** Every poll + the eval call need it. On completion
-`write_id_file.py` records it (Step 6): the marker, and the active env's manifest when the repo uses named envs.
-(`detail.scenario_set_id` mirrors `id`.)
+**Keep `id` (the job id) for the polls.** On completion the job's `detail.sha` is the commit the scenarios landed as, and
+`write_id_file.py` records that sha (Step 6): the manifest of a named workspace, the marker `plurai_sim/.scenario_sha` in the default one.
+Nothing later needs the job id: every later step reads the sha back with `read_id.py scenarios`.
 
 If the call raises `ValueError("scenario_storage_root is not configured...")`,
 the backend doesn't have scenario-gen enabled — not fixable from the customer side: run the contact hand-off (`stop_message.py contact --done`). Don't retry.
@@ -947,7 +967,7 @@ nothing but handler budget, and the harness cannot deliver it anyway.
 the read:
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/poll_job.sh" <scenario_set_id>
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/poll_job.sh" <job id>
 ```
 
 **Call this with a Bash `timeout` of `600000`** — the harness default is 120 000 ms, which kills the script 420 s inside its own budget and looks exactly like a wedged backend.
@@ -958,7 +978,7 @@ It returns when the job is terminal, printing one line per status/phase change. 
 job ONCE through MCP for the full `detail` envelope and render:
 
 ```
-job_status(id=scenario_set_id)   # → the detail envelope below; render the terminal result
+job_status(id=<job id>)   # → the detail envelope below; render the terminal result
 ```
 
 Exit codes: `0` done · `13` failed · `15` **an id the backend does not know** (re-check / re-launch
@@ -971,14 +991,13 @@ sub-state (the phase names) rides the free-form `phase` field, and the
 scenario-specific counters live under `detail`:
 
 ```yaml
-id: <uuid>                              # the scenario_set_id
+id: <uuid>                              # the job id
 status: queued | running | done | failed
 phase: queued | building_graph | seeding | rendering | evolving | done | failed
 started_at: <float>
 completed_at: <float | null>
 error: <str | null>                     # only set on failed
 detail:
-  scenario_set_id: <uuid>
   scenarios_completed: <int>
   scenarios_total: <int>
   latest_iteration_message: <str | null>  # only set during evolving
@@ -1098,7 +1117,7 @@ Reliable wall-time guidance during ``evolving``:
   backend is alive** and the job is merely slow — keep polling. Any other code — a ``401``, a
   ``404``, a ``502`` — proves only that something answered (an auth layer, another service on the
   port, a proxy with no upstream), not that the backend is healthy: treat it as DOWN/UNHEALTHY
-  and name the code. `000`, repeated once, means the BACKEND is down, not the job. Either way say so plainly, and give the user the ``scenario_set_id`` / job id so the work can be adopted when it returns rather than regenerated from scratch. `PROBE UNAVAILABLE` means there is no Python
+  and name the code. `000`, repeated once, means the BACKEND is down, not the job. Either way say so plainly, and give the user the job id so the work can be adopted when it returns rather than regenerated from scratch. `PROBE UNAVAILABLE` means there is no Python
   runner here (SDK not installed yet) or it predates `backend probe`:
   liveness is NOT VERIFIABLE from this shell. Say that, never call the backend up or down on it,
   and read `job_status` once more; a second timeout is a blocker to report with the job id.
@@ -1120,7 +1139,7 @@ for a backend that ships no typed reason — read it as what it is, a classifier
 prefer the typed field wherever it exists.
 
 **Retry a failed job only as the retry rule (Error posture) allows.** Anything else goes to the
-user with the `scenario_set_id` and the reason in plain terms.
+user with the job id and the reason in plain terms.
 
 **`terminal_reason` is TOP-LEVEL on the Job envelope, beside `status` and `error` — it is NOT a
 `detail` field.** Read `job.terminal_reason`. No Job kind carries that key under `detail`, so
@@ -1145,30 +1164,31 @@ show it to the user. Modes and what YOU do:
     fails too, nothing here fixes it: run the contact hand-off
     (`stop_message.py contact --done`).
 
-### Step 6: Save the scenario_set_id
+### Step 6: Save the scenario sha
 
 On `status='done'`, the final **Job envelope** is the last response from
-`job_status(id=scenario_set_id)` — read the final metadata from `detail`
+`job_status(id=<job id>)` — read the final metadata from `detail`
 (file contents are NOT included — fetch individual scenarios via
-`get_scenario(scenario_set_id, scenario_name)`; prefer that over a whole-bundle
-`fetch_artifact(scenario_set_id)`, which returns every file and can exceed
+`get_scenario(workspace_id, sha, scenario_name)`; prefer that over a whole-bundle
+`fetch_artifact(workspace_id, kind='scenarios', sha=<sha>)`, which returns every file and can exceed
 the MCP result ceiling. If you must bulk-fetch, check
 `get_artifact_meta`'s `files[]` manifest (relpath + size) first and narrow
-with `fetch_artifact(scenario_set_id, paths=[...])`. A file over the per-file wire
+with `fetch_artifact(workspace_id, kind='scenarios', sha=<sha>, paths=[...])`. A file over the per-file wire
 cap never fails the fetch: its body is a placeholder and `withheld_files` names it
 as `{path, bytes}` — the run reads it on the backend, so it is not missing, but
 never write the placeholder as that file. An older backend has no `withheld_files`;
 there the placeholder body itself is the signal):
 
 ```yaml
-id: <uuid>                 # the scenario_set_id
+id: <uuid>                 # the job id
 status: done
 phase: done
 started_at: <float>
 completed_at: <float>      # derive duration as completed_at - started_at
 error: null
 detail:
-  scenario_set_id: <uuid>
+  sha: <40-hex commit the scenarios landed as>
+  pair: {...}              # the pair check against `eval_sha`, when one was sent (`pair_error` says why there is none)
   scenario_names: [scenario_01, ...]
   dataset_metadata: {coverage_report: {...}, ...}
   dimension_graph: {flows: [...], edges: [...]}
@@ -1217,7 +1237,7 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/record_target_rulings.py" --variables "$PLURAI_DIR/scenario_variables.yaml" \
     --audit - --scan-contract "$ART/scan_contract.json" --prd "$PLURAI_DIR/simulation_prd.md" \
-    --source "warning triage, set <scenario_set_id>" <<'RULING'
+    --source "warning triage, commit <sha>" <<'RULING'
 [{"verdict": "UNOBSERVABLE", "defect_surface": "target_clause", "item": "<scenario>", "policy": "<flag>", "clause": "<the target clause>", "ruling": "unobservable", "contract_quote": "<the PRD sentence that keeps it from the agent>", "flow_id": "<flow>"}]
 RULING
 ```
@@ -1247,36 +1267,36 @@ facts), then regenerate once the artifact that read the wrong side. Report it
 to the user in one product sentence ("one PRD claim disagreed with the docs;
 corrected and noted"), never the raw warning text.
 
-Record the id with the id-file writer, which reads the done job itself. `.scenario_set_id` is the contract between
-`/generate-scenarios` and `/simulation-run` — the latter reads it and passes `--scenario-set-id <id>` to
-`plurai-run-simulation`. In a named-env repo the writer also moves the manifest's `scenario_set_id` and refreshes its
-input fingerprints. A status other than `done` writes nothing and exits 2.
+Record the commit with the id-file writer, which reads the done job itself. The scenario sha is the contract between
+`/generate-scenarios` and `/simulation-run`: the latter reads it with `read_id.py scenarios`. The writer puts `detail.sha`
+where the workspace holds its commits (the manifest of a named workspace, `plurai_sim/.scenario_sha` in the default one), removes the id it replaces,
+and in a named workspace refreshes the manifest's input fingerprints. A status other than `done`, or a job that committed nothing, writes nothing and exits 2.
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" job_status '{"id": "<scenario_set_id>"}' \
-  | "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" created --kind scenarios -
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" job_status '{"id": "<job id>"}' \
+  | "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" committed --kind scenarios -
 ```
 
-For a top-up that carries `additional_bundle_id` (`adopt_from_scenario_set_id` set) the writer reads the answer's
-`detail.minted_id`, the job's own set id (`{kind: "scenarios", id}`), which a finished top-up answers beside
-`detail.copied_from`. It refuses an answer without one, so a top-up that minted nothing never moves `.scenario_set_id`:
+A top-up (`top_up=True` with the `sha` it tops up, with or without `additional_bundle_id`) adopts a commit generated from the same inputs, so its
+manifest keeps the input fingerprints it holds. Add `--keep-fingerprints`:
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" job_status '{"id": "<scenario_set_id>"}' \
-  | "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" created --kind scenarios --top-up -
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" job_status '{"id": "<job id>"}' \
+  | "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" committed --kind scenarios --keep-fingerprints -
 ```
 
-**Stage it** — it names the backend set the committed inputs correspond to, so a clone
+**Stage it** — it names the backend commit the committed inputs correspond to, so a clone
 without it holds a mirror of nothing identifiable. Nothing to edit in any `.gitignore`
-(the repo-root managed block already tracks this marker; if the repo's block is missing or
-its BEGIN line carries an older rev, re-run `/simulation-scan-agent` Step 5):
+(the repo-root managed block already tracks the marker and the manifest; if the repo's block is missing or
+its BEGIN line carries an older rev, re-run `/simulation-scan-agent` Step 5). With no argument the script stages every authored input that
+exists, the sha marker and the manifest included:
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh" .scenario_set_id
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh"
 ```
 
 **On every done job whose call sent `scenario_asks`, run `record-result`** (the `scenario_asks` section of
@@ -1308,7 +1328,7 @@ or retire the folder by deleting it. Do none of that from here; report it.
 
 **If a scenario bundle drove this run (`scenario_bundle_id` was passed), VERIFY the grounding
 before scaling.** Fidelity is LLM-mediated, so a `done` run is not proof the real values landed:
-for each scenario, `get_scenario(scenario_set_id, scenario_name)` → read the grounded `agent_context.<field>`
+for each scenario, `get_scenario(workspace_id, sha, scenario_name)` → read the grounded `agent_context.<field>`
 identity value (the precondition's id/code) and assert it ∈ the real data source the agent's tools read
 (e.g. the record ids in the inventory fixture). On a miss, sharpen the bundle's `ROLES.md` field→value
 pinning and regenerate. See `/upload-scenario-bundle` → "Step Verify".
@@ -1328,7 +1348,7 @@ The plugin path never writes `qual_scenarios/` to the customer's
 filesystem. If the customer wants to inspect, point them at
 `/list-scenarios` (which calls `get_artifact_meta` and renders a
 table) or at fetching individual scenarios via the
-`get_scenario(scenario_set_id, scenario_name)` MCP tool.
+`get_scenario(workspace_id, sha, scenario_name)` MCP tool.
 
 ### Step 7: Surface the summary
 
@@ -1338,7 +1358,7 @@ Backend LLM cost figures (`total_cost_usd` etc.) are INTERNAL telemetry — neve
 
 
 ```
-Scenario set ready: <scenario_set_id>
+Scenario set ready: commit <sha>
 
   3 scenarios generated in 4m18s.
   Dataset: generated_dataset
@@ -1495,7 +1515,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the
@@ -1565,7 +1585,7 @@ never repeat it and never ask the user to refresh anything.
 
 - **Never write scenario files to the customer filesystem.** The
   backend is the canonical store; `plurai-run-simulation
-  --scenario-set-id <id> --scenario-id <name>...` streams scenarios
+  --workspace-id <id> --scenario-sha <sha> --scenario-id <name>...` streams scenarios
   over MCP at run time.
 - **Never read `plurai_sim/qual_scenarios/`.** If a customer has an
   old local directory from an earlier release,
@@ -1581,13 +1601,15 @@ never repeat it and never ask the user to refresh anything.
   itself. See Step 5 for the exact shape. What the user needs is a
   rendered update each time you DO read, not a faster loop.
 - **Don't re-trigger generate_scenarios_start on an in-flight set.**
-  If the customer asks to "regenerate", confirm whether they want to
-  keep the existing set or replace it. To replace: call
-  `delete_artifact(<old>)` first, then start a
-  new one. Starting in parallel produces two competing sets and
-  confuses downstream skills.
+  If the customer asks to "regenerate", the answer is a new commit of the
+  same set (send the `sha` you build on); the old commits stay. Delete the
+  whole set only when the customer asks for that: confirm first, call
+  `delete_workspace_artifact(workspace_id=<WORKSPACE_ID>, kind='scenarios')`,
+  then drop the commit the manifest names with
+  `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" cleared --kind scenarios --workdir "$WORKDIR"`.
+  Starting in parallel produces two competing commits and confuses downstream skills.
 - **Never generate scenarios locally.** Don't fall back to a local
   generator from the plugin path even when the
   backend is unreachable — after the error posture's retry rule, run the unavailable stop (`stop_message.py unavailable --done`).
 
-**Failure modes + recovery** and the **glossary** live in `references/spot-check-and-troubleshooting.md` — consult it when a `generate_scenarios_start` call raises, a job reports `status='failed'`, or a `scenario_set_id` goes stale.
+**Failure modes + recovery** and the **glossary** live in `references/spot-check-and-troubleshooting.md` — consult it when a `generate_scenarios_start` call raises, a job reports `status='failed'`, or the scenarios commit goes stale.

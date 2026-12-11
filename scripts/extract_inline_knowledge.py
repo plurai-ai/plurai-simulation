@@ -193,7 +193,7 @@ def render(name: str, articles: list[tuple[str, str]]) -> tuple[bytes, list[str]
 
 
 def _agent_root(workdir: Path) -> Path:
-    """The agent module: the folder holding `plurai_sim` (a named env lives under `plurai_sim/envs/<name>`)."""
+    """The agent module: the folder holding `plurai_sim` (a named workspace lives under `plurai_sim/envs/<name>`)."""
     return next((p.parent for p in (workdir, *workdir.parents) if p.name == 'plurai_sim'), workdir.parent)
 
 

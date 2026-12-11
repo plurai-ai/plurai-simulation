@@ -190,6 +190,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parent.parent / 'hooklib'))
 import _no_redirect  # noqa: E402
 import _platform  # noqa: E402 - is_local_drive_path: the plugin's one UNC gate
 import _workdir  # noqa: E402 - which harness owns the shell
+import artifact_address  # noqa: E402 - the commit sha pattern
 import report_link  # noqa: E402
 import url_guard  # noqa: E402 - the one answer to "may the bearer go to this URL"
 import stage_landed  # noqa: E402
@@ -411,12 +412,31 @@ def _json(path: Path) -> Any:
         return None
 
 
+#: Windows refuses ``os.replace`` onto a file another process is replacing or reading at that moment (WinError 5), and the
+#: page's files have such writers: the run's ``--local`` loop, a detached ``refill``, a browser tab. A short retry lets the
+#: other writer finish; POSIX replaces atomically and never retries.
+_WINDOWS = os.name == 'nt'
+REPLACE_TRIES = 20
+REPLACE_WAIT_S = 0.05
+
+
+def _replace(source: str | Path, target: str | Path) -> None:
+    for attempt in range(REPLACE_TRIES):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if not _WINDOWS or attempt == REPLACE_TRIES - 1:
+                raise
+            time.sleep(REPLACE_WAIT_S)
+
+
 def _write_atomic(path: Path, text: str) -> None:
     fd, tmp = tempfile.mkstemp(prefix=f'.{path.name}.', dir=str(path.parent))
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
             handle.write(text)
-        os.replace(tmp, path)
+        _replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -1259,6 +1279,23 @@ LOOP_FINDING = 'quality loop'
 FINDINGS_MD, FINDINGS_ROWS = 'agent_findings.md', 'agent_findings.jsonl'
 #: The filled page's kind in `customer_text_vocabulary.json`: every text it embeds is the customer's.
 PAGE_KIND = 'report_html'
+
+#: A mock's address in its commit form, `/mock/<workspace id>/<env commit sha>/`, with the backend host before it (as written, or as the
+#: vendored scrub left it). The vendored fill hides only the id-addressed form.
+COMMIT_MOCK_ADDRESS = re.compile(rf'(?:https?://[^\s/"\']+(?:/[\w.-]+)*?|\[backend\](?:/[\w.-]+)*?)?{artifact_address.COMMIT_MOCK_FRAGMENT}')
+
+
+def hide_commit_mock_address(text: str) -> str:
+    """``text`` with each commit-form mock address replaced by the marker the vendored scrub uses for the id form."""
+    return COMMIT_MOCK_ADDRESS.sub('[mock]', text)
+
+
+def hide_commit_mock_address_in(page: Path) -> None:
+    """Rewrite the filled ``page`` with its commit-form mock addresses hidden; a page with none is left as it is."""
+    text = page.read_text('utf-8')
+    if (hidden := hide_commit_mock_address(text)) != text:
+        page.write_text(hidden, 'utf-8')
+
 _MD_SECTION = re.compile(r'^## \d+\.', re.M)
 _MD_FOUND = re.compile(r'^- \*\*found during:\*\*\s*(.+?)\s*$', re.M)
 _MD_ID = re.compile(r'^- \*\*finding id:\*\*\s*`([^`]+)`', re.M)
@@ -1823,7 +1860,7 @@ def _mirror_live_page(workdir: Path, flowdir: Path | None) -> None:
             os.close(fd)
             try:
                 shutil.copyfile(source / name, tmp)
-                os.replace(tmp, flowdir / name)
+                _replace(tmp, flowdir / name)
             except BaseException:
                 Path(tmp).unlink(missing_ok=True)
                 raise
@@ -1942,7 +1979,7 @@ def _publish_copy(source: Path, target: Path) -> None:
             shutil.copymode(source, tmp)
         except OSError:
             pass  # the bytes are what is published
-        os.replace(tmp, target)
+        _replace(tmp, target)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -2099,6 +2136,11 @@ def _fill_page(workdir: Path, seeded: bool, page_file: Path, vendored: Path, lin
         raise
     summary = _last_json_object(done.stdout) if done.returncode == 0 else None
     skip = 'fill_refused' if done.returncode != 0 else 'garbled' if summary is None else None
+    if skip is None:
+        try:
+            hide_commit_mock_address_in(filled)
+        except (OSError, UnicodeDecodeError):
+            skip = 'garbled'  # a page that cannot be read back is not published with an address in it
     if skip is None and not seeded:
         try:
             leaks = customer_text_guard.text_violations(PAGE_KIND, filled.read_text('utf-8'))
@@ -2120,9 +2162,9 @@ def _fill_page(workdir: Path, seeded: bool, page_file: Path, vendored: Path, lin
             except OSError as error:
                 copied = False
                 stderr = f'{stderr}\npublish_report: publish copy not written: {type(error).__name__}'.lstrip('\n')
-        os.replace(filled, page_file)
+        _replace(filled, page_file)
         if (fill_dir / SIDECAR).is_file():
-            os.replace(fill_dir / SIDECAR, page_file.with_name(SIDECAR))
+            _replace(fill_dir / SIDECAR, page_file.with_name(SIDECAR))
     finally:
         shutil.rmtree(fill_dir, ignore_errors=True)
     if not seeded:

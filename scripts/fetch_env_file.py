@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """fetch_env_file.py — fetch env files over REST, paging any the backend withholds over its wire cap.
 
-    "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/fetch_env_file.py" --env <env_id> \\
+    "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/fetch_env_file.py" --workspace-id <workspace id> --env-sha <env sha> \\
         --path simulation_env/tests/test_mock_witness.py [--path <relpath> ...] --out-dir <dir>
 
-Each path is read with `GET /artifacts/<env>/files/<path>`. A file the backend withholds over its per-file wire cap
+The env is named by its commit (`--workspace-id` and `--env-sha`, together), and each path is read with
+`GET /workspaces/<workspace id>/env/<env sha>/files/<path>`. A file the backend withholds over its per-file wire cap
 (`X-Plurai-Withheld`, or an `omitted` placeholder body from a backend that predates the header) is read in pages from
 offset 0, following `X-Plurai-Next-Offset`: every page must carry the same `X-Plurai-Sha256` and an
 `X-Plurai-Offset` equal to the bytes received so far, and the whole must match `X-Plurai-Total-Bytes` and that
@@ -131,9 +132,12 @@ def _pages(get: Getter, url: str, rel: str) -> bytes:
     return bytes(buf)
 
 
-def fetch(get: Getter, base: str, env_id: str, rel: str) -> bytes:
-    """The bytes of env file ``rel``, paged when the backend withholds it. Raises :class:`FetchFailure`."""
-    url = f'{base}/artifacts/{quote(env_id, safe="")}/files/{quote(rel, safe="/")}'
+def fetch_commit(get: Getter, base: str, workspace_id: str, env_sha: str, rel: str) -> bytes:
+    """The bytes of file ``rel`` of env commit ``env_sha`` of ``workspace_id``, paged when the backend withholds it. Raises :class:`FetchFailure`."""
+    return _read(get, f'{base}/workspaces/{quote(workspace_id, safe="")}/env/{quote(env_sha, safe="")}/files/{quote(rel, safe="/")}', rel)
+
+
+def _read(get: Getter, url: str, rel: str) -> bytes:
     status, body, headers = get(url)
     if status != 200:
         raise _failure(status, body, rel)
@@ -199,13 +203,15 @@ def backend_getter(caller: str = 'fetch_env_file') -> tuple[str, Getter, str]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description='Fetch env files over REST, paging any withheld over the wire cap.')
-    ap.add_argument('--env', required=True, help='the env id')
+    ap.add_argument('--workspace-id', required=True, help='the workspace the env commit belongs to')
+    ap.add_argument('--env-sha', required=True, help='the env commit')
     ap.add_argument('--path', action='append', required=True, help='an env-relative path; repeatable')
     ap.add_argument('--out-dir', required=True, type=Path, help='each file lands at <out-dir>/<basename>')
     try:
         args = ap.parse_args(argv)
     except SystemExit as exc:
         return 0 if exc.code == 0 else 64
+    name = {'workspace_id': args.workspace_id, 'env_sha': args.env_sha}
     base, get, refused = backend_getter()
     failures: dict[str, dict[str, str]] = {}
     for rel in args.path:
@@ -213,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if refused:
                 raise FetchFailure(UNREACHABLE, refused)
-            data = fetch(get, base, args.env, rel)
+            data = fetch_commit(get, base, args.workspace_id, args.env_sha, rel)
         except FetchFailure as exc:
             failures[dest.name] = {'path': rel, 'reason': exc.reason, 'detail': exc.detail}
             dest.unlink(missing_ok=True)
@@ -223,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f'FETCHED {rel} {len(data)} bytes')
     record = args.out_dir / FAILURES
     if failures:
-        _write_atomic(record, (json.dumps({'schema': SCHEMA, 'env_id': args.env, 'failures': failures}, indent=2, sort_keys=True) + '\n').encode())
+        _write_atomic(record, (json.dumps({'schema': SCHEMA, **name, 'failures': failures}, indent=2, sort_keys=True) + '\n').encode())
     else:
         record.unlink(missing_ok=True)
     return 1 if failures else 0

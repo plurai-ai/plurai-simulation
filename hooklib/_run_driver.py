@@ -927,12 +927,12 @@ def apply_unwindowed(gate: str, flowdir: Path, art: Path | None) -> str | None:
 def _config_paths(workdir: Path) -> list[Path]:
     """Where ``plurai.config.yaml`` may live for this workdir, most specific first.
 
-    ``workdir`` is the effective ``$WORKDIR`` — ``plurai_sim/`` or, under the named-env layout,
-    ``plurai_sim/envs/<name>/``. A saved env carries its own aligned config; a bare workspace has
+    ``workdir`` is the effective ``$WORKDIR`` — ``plurai_sim/`` or, under the named-workspace layout,
+    ``plurai_sim/envs/<name>/``. A saved workspace carries its own aligned config; a default workspace has
     only the one at ``plurai_sim/``. Both are read, nearest first.
     """
     out = [workdir / CONFIG_NAME]
-    # `plurai_sim/envs/<name>` -> also `plurai_sim`. Walked by NAME, not by depth: a bare workspace
+    # `plurai_sim/envs/<name>` -> also `plurai_sim`. Walked by NAME, not by depth: a default workspace
     # is already `plurai_sim` and adds nothing, and no walk ever climbs out of it.
     for parent in workdir.parents:
         if parent.name == "plurai_sim":

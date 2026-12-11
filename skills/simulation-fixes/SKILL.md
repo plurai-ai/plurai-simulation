@@ -146,7 +146,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the
@@ -332,7 +332,7 @@ Write the message to these rules the first time:
 
 ## Step 0 — find the run + dirs
 
-Resolve `$WORKDIR` / `$ART` (named-env aware, as in scan-agent Step 0).
+Resolve `$WORKDIR` / `$ART` (named-workspace aware, as in scan-agent Step 0).
 
 **Open the flow window** (flow-fidelity):
 
@@ -453,7 +453,7 @@ file — a run demonstrates the behaviour, it does not settle whether the owner 
 not restatus it, and do not also repeat it in the trailing section.
 
 **A seeded finding survives a set it can no longer point at.** On the post-`/simulation-run`
-path, `/simulation-generate-suite` Step 3b has overwritten `.scenario_set_id` with the final
+path, `/simulation-generate-suite` Step 3b has moved `.scenario_sha` to the final
 7-scenario set, and the evals may have been regenerated with it — always for a corpus-backed
 agent, and for any agent whose target-coupled judges were tuned to the qualification
 scenarios. So a finding may name a scenario with no directory in the current run, and a policy
@@ -570,7 +570,9 @@ Then walk the run dir and build the rest of the issue list — **read, don't dum
   Full rule: `${CLAUDE_PLUGIN_ROOT}/docs/verdicts.md`.
 
 If there are **no failures and no seeded findings**, there's nothing to diagnose — the agent
-passed the suite at the rung `suite_anchor.json` records. Say so plainly, then end with the overview-page block at
+passed the suite at the rung `suite_anchor.json` records, and that clause names every part the run's `release_verdict.json`
+lists under `simulated_parts` (*"…passed the suite; these parts were simulated and not tested: …"*): while that list is
+non-empty, no headline says the agent has no defect, unqualified. Say so plainly, then end with the overview-page block at
 the end of this skill and nothing else (inside /simulate it is the run's one publish); don't manufacture work. **A run dir that reads green while `agent_findings.md` has sections is NOT
 that case**, at either tier. A critic can classify a defect as `the agent` from the real source
 without an eval ever going red (that is what a hollow green IS), and a later loop round may have
@@ -980,12 +982,16 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 Run the lines it prints, as printed: an `export PLURAI_OBSERVABILITY=…` line when the run had one, then the run's
 launch (`run_start.py`, which returns at once). Then wait on it with
 `bash "${CLAUDE_PLUGIN_ROOT}/scripts/run_wait.sh" "$ART/runs/<name>-verify"` as a wait in the background, re-run on
-exit 2. `runner_rerun.py` refuses in three ways, and on every one you do not re-run here: ask the user to run `/simulation-run`
+exit 2. `runner_rerun.py` refuses in four ways, and on every one you do not re-run here: ask the user to run `/simulation-run`
 instead.
 
-- `STOP(stale-ids)`: the scenario set or the eval set the run used is not the one the workdir holds now, because
-  `/edit-scenarios`, `/edit-evals` or a regeneration moved it, and the re-run would score the fix against sets that
-  are gone.
+- `STOP(stale-address)`: the workspace, or the scenario, eval or env commit the run used, is not the one the workdir names
+  now, because `/edit-scenarios`, `/edit-evals`, `/edit-env` or a regeneration moved it, and the re-run would score the
+  fix against commits the workspace has left. The recorded command is the rerun file: it carries `--workspace-id`,
+  `--scenario-sha`, `--eval-sha` and `--env-sha`.
+- `STOP(address)`: a subset re-run into a run folder that already holds a run on another address. The SDK refuses the same
+  merge ("merging them would report rows of different commits as one run"); say its words to the user. If the SDK
+  refuses after the launch, its message is in `<run folder>/../.<name>.runner_output`: say that message as it is.
 - `STOP(stale-mock)`: the mock service the run used is not the one the workdir names now (a redeploy), and the re-run
   would talk to a different world.
 - Exit 1, no run command: the run has no recording (made before it was recorded), or the recording does not read back.

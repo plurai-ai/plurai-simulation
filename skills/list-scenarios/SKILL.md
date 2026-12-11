@@ -7,19 +7,19 @@ description: List the scenario sets stored on the backend, or inspect one in det
 # List Scenarios
 
 You are the LOCAL Claude Code agent. The customer wants to see what
-scenario sets are stored on the Plurai backend — either
-the catalog (every set this backend knows about) or the per-scenario
-detail for one set.
+scenarios are stored on the Plurai backend — either
+the commits of the workspace's scenarios, or the per-scenario
+detail for one commit.
 
 ```
 ┌── customer's machine (you) ──────────────────────────────────┐
 │  Inspection-only. No new generation; no scenarios fetched.    │
 │                                                                │
 │  Two modes:                                                    │
-│    catalog : MCP list_artifacts(kind='scenarios')          │
-│              → table of all sets                               │
-│    detail  : MCP get_artifact_meta(id=<set_id>) → per-scenario     │
-│              summary (complexity, subtlety, target_flows, …)  │
+│    catalog : MCP get_artifact_history(workspace, scenarios)   │
+│              → table of the workspace's commits               │
+│    detail  : get_artifact_meta(workspace_id=, kind=, sha=)    │
+│              → per-scenario summary (complexity, subtlety, …) │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -50,47 +50,60 @@ python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/backend_check.py"
 - Backend has `scenario_storage_root` configured (same precondition as
   `/generate-scenarios`).
 
+The first backend step links what the workspace held before commits to its commits (it makes no call when there is nothing to
+link):
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" ensure --workdir "$WORKDIR" || exit $?
+WORKSPACE_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/workspace_id.py")" || exit $?
+```
+
+Exit 3, 7 and 8 end the run: print the stderr as it stands and stop. Any other non-zero exit names a kind it could not link;
+tell the user in plain words that the workspace is not linked yet, and stop.
+
 ## The flow
+
+A workspace's scenarios are one artifact with a history of commits, named by `workspace_id`, kind `scenarios` and a sha. The
+commit the workspace uses now is `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios` (exit 1 means none).
 
 ### Mode A — catalog (no args)
 
-When invoked without `scenario_set_id`, call `list_artifacts(kind='scenarios')` and
-render a table. The tool returns a **list of Job envelopes** (newest first);
-Backend LLM cost figures (`total_cost_usd` etc.) are INTERNAL telemetry — never show them to the customer, in this summary or any progress line.
+Call `get_artifact_history(workspace_id=<WORKSPACE_ID>, kind='scenarios')` and render a table. The tool returns the
+workspace's commits, children before parents; read each row from one commit:
 
-read each row from one envelope:
-
-- `scenario_set_id` ← `id`
-- `dataset_name` ← `detail.dataset_name`
-- `status` ← `status` (`queued | running | done | failed`)
-- `count` ← `detail.scenarios_completed` / `detail.scenarios_total`
-- `started_at` ← `started_at`
+- `sha` ← `sha` (show the first 12 characters)
+- `change` ← `change` (`import`, or the edit that made it)
+- `parent` ← `parent` (null for a first commit)
+- `committed_at` ← `committed_at`
 
 ```
-| scenario_set_id (short) | dataset_name      | status | count | started_at        |
-|-------------------------|-------------------|--------|-------|-------------------|
-| 6c754f58…               | dataset_a         | done   | 3/3   | YYYY-MM-DD HH:MM  |
-| 7a8b9012…               | dataset_b         | done   | 5/5   | YYYY-MM-DD HH:MM  |
-| 89cde456…               | dataset_c         | failed | 1/3   | YYYY-MM-DD HH:MM  |
+| commit (short) | change          | parent (short) | committed_at      |
+|----------------|-----------------|----------------|-------------------|
+| 6c754f58a1b2   | scenario-gt-edit | 7a8b9012c3d4   | YYYY-MM-DD HH:MM  |
+| 7a8b9012c3d4   | import          |                | YYYY-MM-DD HH:MM  |
 ```
 
-Read the scenario set id the workdir records (`source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios`; exit 1 means none) and mark
-the matching row with `*` so the user sees which set their current
-plurai_sim/ points at.
+Mark the commit the workspace uses now (`read_id.py scenarios`) with `*`, so the user sees which commit their current
+plurai_sim/ points at. A workspace with no scenarios has no commits: say so and stop.
 
-### Mode B — detail (scenario_set_id arg)
+Scenarios made before workspaces are held by id, and the backend lists none by id: `artifact_link.py ensure --workdir "$WORKDIR"`
+links the ones this workspace names, which then show above as commits. A set no workspace names cannot be listed: say so. Backend
+LLM cost figures (`total_cost_usd` etc.) are INTERNAL telemetry — never show them to the customer, in this summary or any progress line.
 
-When invoked with `scenario_set_id`, call
-`get_artifact_meta(id=<scenario_set_id>)` and render per-scenario rows. The
-tool returns a **Job envelope**; read the header from `id` / `status` / `detail.dataset_name`, the coverage from
+### Mode B — detail (a commit, default: the one the workspace uses)
+
+Call `get_artifact_meta(workspace_id=<WORKSPACE_ID>, kind='scenarios', sha=<the commit>)` and render per-scenario rows. The
+tool returns a **Job envelope**; read the header from `detail.sha` / `detail.dataset_name`, the coverage from
 `detail.dataset_metadata` / `detail.coverage`, and the per-scenario rows from
 `detail.scenarios` (each `{name, complexity_level, subtlety_level,
-target_flows, current_elements}`):
+target_flows, current_elements}`). Add `eval_sha=<read_id.py evals>` to also read each scenario's solvability under that
+evals commit; a scenario with no mark is `untested`:
 
 ```
-Set: 6c754f58-…
+Commit: 6c754f58a1b2
   dataset_name: generated_dataset
-  status:       done
 
 Coverage:
   search_flow:        3 ⬤⬤⬤
@@ -107,31 +120,37 @@ Scenarios:
 
 If the user wants to look at one scenario's full content (the actual
 scenario.yaml prose, initial_world_state.yaml, etc.), call
-`get_scenario(scenario_set_id, scenario_name)` and dump the files
+`get_scenario(workspace_id=<WORKSPACE_ID>, sha=<the commit>, scenario_name=<name>)` and dump the files
 inline — don't write them to disk. When explaining the files: `seed.txt`
 is the AUTHORING INPUT (the dimension-graph seed the writing session
 started from, persisted for chain inspection) — the authored scenario
 legitimately evolves past it, so a premise difference between seed.txt
 and scenario.yaml is the pipeline working, not drift or a defect.
 
-### Mode C — delete (scenario_set_id arg + `--delete` flag)
+To compare two commits, hand the user to `/manage-envs` (its DIFF operation): the history tools live there.
 
-When invoked as `/list-scenarios --delete <scenario_set_id>`, confirm
-with the user FIRST (this destroys GT), then call
-`delete_artifact(scenario_set_id)`. Inside a driving command's flow window
+### Mode C — delete (`--delete` flag)
+
+When invoked as `/list-scenarios --delete`, confirm
+with the user FIRST (this destroys the workspace's scenarios and all of their history, and cannot be undone), then call
+`delete_workspace_artifact(workspace_id=<WORKSPACE_ID>, kind='scenarios')`. Inside a driving command's flow window
 that confirmation is a sanctioned ask: first run
 `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" sanction delete-confirm`,
-or it is denied — and a denial is not a stop, so the delete would run unconfirmed. It returns a generic deletion
-result `{id: <uuid>, deleted: <bool>}` (`deleted=false` means the set was
-already gone — idempotent). On `deleted=true`, print:
+or it is denied — and a denial is not a stop, so the delete would run unconfirmed. It returns
+`{workspace_id, kind, deleted, warnings}` (`deleted=false` means the workspace had no such artifact — idempotent). The call is
+refused, and nothing is deleted, while an edit session holds a copy of the scenarios (the message names the session: end it first).
+On `deleted=true`, print:
 
 ```
-Deleted scenario_set_id=<uuid>.
+Deleted the scenarios of workspace <WORKSPACE_ID>.
 ```
 
-If the scenario set the workdir records (`read_id.py scenarios`) is the deleted set, tell the user in one plain line
-that their suite points at a set that no longer exists, and that `/simulation-generate-suite` builds a new one. Leave
-the id files as they are: their copies move together, through the id-file writer, when a new set is built.
+Tell the user in one plain line that their suite points at scenarios that no longer exist, and that
+`/simulation-generate-suite` builds new ones. Drop the deleted commit so the manifest does not name it:
+`"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" cleared --kind scenarios --workdir "$WORKDIR"`.
+
+A scenario set made before workspaces is deleted the same way once `artifact_link.py ensure` has linked it to this workspace; the
+backend deletes nothing by id, so a set no workspace names cannot be deleted from here: say so.
 
 ## Last step — pull the grounding mirror
 
@@ -244,7 +263,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the
@@ -323,7 +342,7 @@ never repeat it and never ask the user to refresh anything.
 ## Glossary
 
 - **scenario set** — one batch of backend-generated scenarios stored
-  on the backend, identified by `scenario_set_id`.
+  on the backend, identified by its workspace and commit sha.
 - **coverage** — how many times each dimension-graph flow was the
   target of a walk in this batch. `0` means the batch left that flow
   uncovered.

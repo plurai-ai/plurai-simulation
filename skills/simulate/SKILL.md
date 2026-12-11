@@ -133,7 +133,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the
@@ -466,9 +466,9 @@ halts the flow: add nothing to its hand-off.
 Before the `suite`, `run` and `fixes` stages, and at no other point, adopt the newest settled version of the agent's
 grounding ledger (`${CLAUDE_PLUGIN_ROOT}/docs/grounding-adoption.md` is the canonical source, and
 `${CLAUDE_PLUGIN_ROOT}/docs/grounding-mirror.md` owns the pull). The scan and the traces stage are not boundaries. It runs
-before the stage's invocation, so before the hand-off that stage ends on, and it says nothing: the user is never asked, and no
-finding, id, key or diff reaches a hand-off or a report. Write no text before the stage's invocation: the boundary step
-and the stage start are silent. Inside a stage nothing re-reads the mirror to choose a version and
+before the stage's invocation, so before the hand-off that stage ends on, and says nothing but the one line item 4f prints, which says which path an
+adoption took: the user is never asked, and no finding, id, key or diff reaches a hand-off or a report. Write no text
+before the stage's invocation: the boundary step and the stage start are silent. Inside a stage nothing re-reads the mirror to choose a version and
 nothing moves the pin. A running job is never touched.
 
 1. **Pull the mirror** — the pull block, whole:
@@ -514,8 +514,8 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/assert-backend-identity.sh" "" || exit 1
    | `ADOPT=none reason=…` | nothing to adopt: no pin yet (the suite pins), the mirror is the pin, or a stopped build is being finished | invoke the stage |
    | `ADOPT=unsettled …` | the latest version is held or still processing; `check` logged the counts | the old pin stays; invoke the stage |
    | `ADOPT=deferred …` | what moved could not be read | the old pin stays and the next boundary asks again; invoke the stage |
-   | `ADOPT=repin pinned=… latest=… reason=empty_diff` | a newer settled version whose diff moves no fact, as an upgrade of the backend's consolidator makes; `check` logged it | re-pin with item 4b's command, skip a, c and d, and invoke the stage: nothing else moves and the user is not told |
-   | `ADOPT=pending pinned=… latest=… env=… evals=… diff=…` | a newer settled version, with what moved kept at `diff=`; `env=` and `evals=` say which refreshes are to run (`present`) | item 4 |
+   | `ADOPT=repin pinned=… latest=… reason=empty_diff` or `reason=evidence_only evidence_only=<n>` | a newer settled version whose diff moves no fact, as an upgrade of the backend's consolidator makes, or whose only changes are `<n>` rows that kept their tier and value and differ in the evidence behind them, which re-grounding replaces; `check` logged it with the count | re-pin with item 4b's command, skip a, c and d, and invoke the stage: nothing else moves, no edit or regeneration is asked for, and the user is not told |
+   | `ADOPT=pending pinned=… latest=… env=… evals=… diff=… [evidence_only=<n>]` | a newer settled version, with what moved kept at `diff=`; `env=` and `evals=` say which refreshes are to run (`present`); `evidence_only=<n>` counts the rows left out of the kept diff because only their evidence changed | item 4 |
 
 4. **Adopt a pending version.** With `resume=true` on the line an earlier adoption moved the pin and a refresh never
    closed: skip a, b and c, and go to d with the path `edit`, where `present` on the line is a refresh still owed.
@@ -556,7 +556,7 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
    d. Take the path:
 
    - **`repin`**: nothing else moves; invoke the stage.
-   - **`rebuild`**: at the `run` and `fixes` boundaries only, where a finished suite stands, run
+   - **`rebuild`** (a workspace that names ids; `judge` never prints it for one that names its env or eval set by commit sha): at the `run` and `fixes` boundaries only, where a finished suite stands, run
      `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" simulate rewind suite` first (a build that stopped is never rewound: `check`
      reports `resumed_build` for it at every boundary); then invoke `/simulation-generate-suite`, whose Step 0b pins the same version, whose world check decides what the
      env needs, and which regenerates the scenarios and the evals on that pin.
@@ -571,9 +571,11 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/grounding_adopt.py" message --workdir "$WORKDIR"
 ```
 
-     Invoke `/edit-env` with that text, verbatim, as the session's first message; the session opens on the new pin. The skill is
-     driven by this flow, so it asks nothing, and its own text carries the hand-off for this brief: the one line `The bench was
-     updated from newer evidence about your agent.`, with no summary of what the edit changed. After it, close the env's refresh:
+     Invoke `/edit-env` with that text, verbatim, as the session's first message; the session opens on the new pin, from the env
+     commit the workspace names. The skill is driven by this flow, so it asks nothing and prints no hand-off of its own; its
+     commit is written to the workspace by its own `write_id_file.py committed`. After it, close the env's refresh (add
+     `--unchanged` when the session closed with nothing to commit; without it the refresh closes only once the workspace's env
+     commit moved):
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
@@ -591,8 +593,8 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 
      Invoke `/edit-evals` with that text, verbatim, as the session's first message; the session opens on the same re-pinned version
      the env's did, because it reads the pin this step just moved, and it changes only the policies the moved facts bear on. It is
-     driven by this flow too, so it asks nothing, and its own text carries the same one-line hand-off. After it, close the evals'
-     refresh and route the stale runs like the `deps` rows of Step 4 (a `rewind` that is not null is
+     driven by this flow too, so it asks nothing and prints no hand-off of its own. After it, close the evals' refresh (`--unchanged`
+     on the same terms) and route the stale runs like the `deps` rows of Step 4 (a `rewind` that is not null is
      `flow-window.sh simulate rewind <rewind>`; null needs nothing):
 
 ```bash
@@ -603,7 +605,35 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 ```
 
      An edit session that does not commit leaves its refresh open: the next boundary resumes it, and only the refresh that is
-     still owed. Then invoke the stage the flow names.
+     still owed.
+
+     e. **Regenerate only a kind whose edit could not pass its checks** (a workspace on commits; the id form has no such step).
+        That is a session whose `end_edit_session` stays `refused` after the repair rounds the edit skill allows, or a diff
+        for which `message` exits 3 with `diff_too_large` (one message cannot carry it, and a diff is never cut). Never
+        regenerate first, and never because the diff names a new tool or a removed entity: the edit carries those. For that kind only:
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/grounding_adopt.py" regenerate --workdir "$WORKDIR" --kind <env|evals> --reason "<why the edit could not pass, 20 characters or more>" [--cause diff_too_large]
+```
+
+        It prints `REGENERATE=<kind>`. Then invoke `/generate-mock-env` (env) or `/generate-evals` (evals) with no
+        question: the skill sends the workspace's own commit as `sha`, so the generation is a new commit on the same env or eval
+        set and the old commit stays in its history, and it generates on the pin this boundary just moved. Its `write_id_file.py
+        committed` moves the workspace's sha, and the kind's refresh closes with the same `record` command as an edit's (no
+        `--unchanged`: a generation always commits). The open edit session is left alone: the backend deletes an abandoned session's copy.
+
+     f. **Tell the customer which path was taken.** Once both refreshes are closed, print the one line this prints, verbatim and
+        alone, before the stage's invocation (it prints nothing when the pin only moved):
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/grounding_adopt.py" say --workdir "$WORKDIR"
+```
+
+     Then invoke the stage the flow names.
 
 ## Step 4 — feedback replaces approval
 

@@ -220,8 +220,10 @@ class Code(StrEnum):
     DELIVERY_SURFACE_UNDETERMINED = 'delivery_surface_undetermined'  # warn: whether world_snapshot() returns a delivery surface's rows cannot be read statically
     DESCRIPTOR_ARGS_BARE_STRING = 'descriptor_args_bare_string'  # warn: `descriptor.args` is prose, not the structured dict
     DESCRIPTOR_RETURNS_BARE_STRING = 'descriptor_returns_bare_string'  # warn: `descriptor.returns` is prose, not the structured dict
+    DESCRIPTOR_RETURNS_SHAPE_MISSING = 'descriptor_returns_shape_missing'  # warn: a mocked tool returns a bare container with no `fields` / `item_fields` / `state_fields` / `variants`, or a malformed `variants`
     DESCRIPTOR_RETURNS_STATE_FIELD_NOT_IN_MOCK_BODY = 'descriptor_returns_state_field_not_in_mock_body'  # warn: a declared state-bearing return field the mock body never sets
     DESCRIPTOR_RETURNS_TYPE_UNTYPED = 'descriptor_returns_type_untyped'  # a mocked tool's `returns.type` is outside the vocabulary or has no provenance
+    DESCRIPTOR_RETURNS_VARIANTS_UNSUPPORTED = 'descriptor_returns_variants_unsupported'  # warn: `returns.variants` is written, but the vendored backend contract publishes no `variants`
     DESCRIPTOR_ROLE_UNKNOWN = 'descriptor_role_unknown'  # `descriptor.role` is outside the vocabulary the backend dispatches on
     DESCRIPTOR_SCHEMA_CHECK_SKIPPED = 'descriptor_schema_check_skipped'  # warn: no importable descriptor schema, so the block was not validated
     DESCRIPTOR_SCHEMA_INVALID = 'descriptor_schema_invalid'  # a `descriptor:` block the backend's `ToolDescriptor` refuses
@@ -986,7 +988,7 @@ def _check_reference_store_sweep(config: dict[str, Any], config_path: Path) -> l
     world seeds is the agent's call.
     """
     workdir = config_path.resolve().parent
-    # The agent root sits above `plurai_sim/`, in the named-env layout (`plurai_sim/envs/<name>/`) too.
+    # The agent root sits above `plurai_sim/`, in the named-workspace layout (`plurai_sim/envs/<name>/`) too.
     root = next((d.parent for d in (workdir, *workdir.parents) if d.name == 'plurai_sim'), workdir.parent)
     try:
         profile = (workdir / 'artifacts' / 'data_profile.md').read_text(encoding='utf-8', errors='replace')
@@ -3367,19 +3369,32 @@ _RETURN_TYPE_FALLBACK = {
 }
 
 
-def _return_type_vocabulary() -> tuple[frozenset[str], frozenset[str]]:
-    """(types, type_sources), READ from the backend's `descriptor_return_types` block where it is reachable."""
-    served: Any = _RETURN_TYPE_FALLBACK
+def _served_return_types() -> dict[str, Any] | None:
+    """The vendored backend contract's `descriptor_return_types` value; None where it is not reachable (an older
+    payload, or this file copied out of the plugin)."""
     try:
         scripts = str(Path(__file__).resolve().parents[3] / 'scripts')
         if scripts not in sys.path:
             sys.path.insert(0, scripts)
         from plurai_contracts import contract  # noqa: PLC0415 - repo script, optional at runtime
 
-        served = contract('descriptor_return_types', default=_RETURN_TYPE_FALLBACK)
+        served = contract('descriptor_return_types', default=None)
     except ImportError:
-        pass
+        return None
+    return served if isinstance(served, dict) else None
+
+
+def _return_type_vocabulary() -> tuple[frozenset[str], frozenset[str]]:
+    """(types, type_sources), READ from the backend's `descriptor_return_types` block where it is reachable."""
+    served = _served_return_types() or _RETURN_TYPE_FALLBACK
     return frozenset(served['types']), frozenset(served['type_sources'])
+
+
+def _contract_publishes_variants() -> bool | None:
+    """Whether the vendored backend contract's `descriptor_return_types` publishes `variants` (the backend reads
+    `returns.variants`); None when the contract is not reachable, which says nothing either way."""
+    served = _served_return_types()
+    return None if served is None else 'variants' in served
 
 
 #: The one remedy for an untyped return, by what the tool declares. Only a tool whose declared
@@ -3537,7 +3552,121 @@ _ALIAS_TOKENS = {'Sequence': 'list', 'Tuple': 'list', 'tuple': 'list', 'Iterable
 _ANNOTATION_ALIASES = re.compile(r'\b(' + '|'.join(_ALIAS_TOKENS) + r')\b(?:\[[^\]]*\])?')
 
 
-def _check_descriptor_return_types(config: dict[str, Any], source_bases: list[Path]) -> list[Finding]:
+#: Return heads that name a container and nothing in it (the backend's `CONTAINER_HEADS`): the mock fills one only from
+#: `fields` / `item_fields` / `variants`.
+_CONTAINER_HEADS = frozenset({'dict', 'list', 'object', 'array', 'mapping', 'any', 'json'})
+
+
+def _bare_member(member: str) -> bool | None:
+    """One `returns.type` member as the backend's `_bare_type` reads it: a container head whose bracket args (if any) are
+    bare too is bare (`dict`, `json[dict]`, `list[dict]`, `dict[str, Any]`); one with a non-bare arg names its structure
+    (`list[str]`, `dict[str, int]`); None for null; False for anything else. `Optional[...]` / `Union[...]` are read
+    member by member (bare when any is)."""
+    head, bracket, rest = member.strip().partition('[')
+    head = head.strip().rpartition('.')[2].casefold()
+    inner = _split_outside_brackets(rest.rpartition(']')[0], ',') if bracket else []
+    if head in ('optional', 'union') and bracket:
+        read = [b for b in map(_bare_member, inner) if b is not None]
+        return any(read) if read else None
+    if head in ('null', 'none', 'nonetype'):
+        return None
+    return head in _CONTAINER_HEADS and (not inner or any(_bare_member(arg) for arg in inner))
+
+
+def _bare_return_type(declared: Any) -> bool:
+    """Some non-null member of `returns.type` is a bare container (:func:`_bare_member`), as the backend's `_bare_type`
+    reads it: `str | dict` may answer a dict with no keys."""
+    return any(b for b in map(_bare_member, _split_outside_brackets(str(declared or ''), '|')) if b is not None)
+
+
+def _corpus_tools(workdir: Path) -> frozenset[str]:
+    """The corpus-route tools (`writer_readers.corpus_tools`); none where that script is not beside this one."""
+    _plugin_scripts_on_path('scripts')
+    try:
+        import writer_readers  # noqa: PLC0415 - the ONE reading of the corpus route
+    except ImportError:
+        return frozenset()
+    return writer_readers.corpus_tools(workdir, _read_topology(workdir))
+
+
+def _field_specs(value: Any) -> bool:
+    """A non-empty `{<field>: {<spec>}}` mapping."""
+    return isinstance(value, dict) and bool(value) and all(isinstance(spec, dict) for spec in value.values())
+
+
+def _returns_like(value: Any) -> bool:
+    """A variant written like `returns` itself: `{type: ..., fields: {...}}` or `{type: ..., item_fields: {...}}` (the
+    backend unwraps it to its fields)."""
+    return isinstance(value, dict) and isinstance(value.get('type'), str) and any(_field_specs(value.get(k)) for k in ('fields', 'item_fields'))
+
+
+def _variants_errors(variants: Any, args: Any) -> list[str]:
+    """Why `returns.variants` is not `{by: <arg>, <value> | '*': {<field>: {<spec>}}}` (a value may also be written like
+    `returns` itself, :func:`_returns_like`); empty when it is."""
+    if not isinstance(variants, dict):
+        return ['is not a mapping']
+    errors: list[str] = []
+    by = variants.get('by')
+    arg = args.get(by) if isinstance(by, str) and isinstance(args, dict) else None
+    if not (isinstance(by, str) and isinstance(args, dict) and by in args):
+        errors.append(f'`by: {by!r}` names no `descriptor.args` entry')
+    shapes = {k: v for k, v in variants.items() if k != 'by'}
+    if not shapes:
+        return [*errors, 'has no value']
+    if unquoted := [k for k in shapes if not isinstance(k, str)]:
+        spelled = ', '.join(str(k).lower() if isinstance(k, bool) else str(k) for k in unquoted)
+        errors.append(f'has a value key YAML read as a {"/".join(sorted({type(k).__name__ for k in unquoted}))}, not a string: {spelled} (quote it)')
+    bad = sorted(str(k) for k, v in shapes.items() if not (_field_specs(v) or _returns_like(v)))
+    if bad:
+        errors.append(f'has a value that is not a non-empty field-spec mapping: {", ".join(bad)}')
+    enum = arg.get('enum') if isinstance(arg, dict) and isinstance(arg.get('enum'), list) else []
+    if '*' not in shapes and (uncovered := [str(v) for v in enum if str(v) not in {str(k) for k in shapes}]):
+        errors.append(f'has no `\'*\'` and no value for `{by}` = {", ".join(uncovered)}, which its enum declares')
+    return errors
+
+
+def _reads_entity_type(config: dict[str, Any], entry: dict[str, Any]) -> bool:
+    """The tool's `reads_from` names a declared `world_state.entity_types` type (`<Type>`, `<Type>.<field>`, one
+    `;`-separated part each): its answer is that store's rows, which the entity type shapes."""
+    world_state = config.get('world_state')
+    types = world_state.get('entity_types') if isinstance(world_state, dict) else None
+    reads = _descriptor_block(entry).get('reads_from')
+    if not isinstance(types, dict) or not isinstance(reads, (str, list)):
+        return False
+    declared = {str(t).casefold() for t in types}
+    parts = [p for r in (reads if isinstance(reads, list) else [reads]) if isinstance(r, str) for p in r.split(';')]
+    heads = [[t for t in p.strip().casefold().split('.') if t not in ('world_state', 'entity_types')][:1] for p in parts]
+    return any(head and head[0] in declared for head in heads)
+
+
+def _returns_shape_gap(name: str, entry: dict[str, Any], returns: dict[str, Any], corpus: frozenset[str], config: dict[str, Any],
+                       python: Callable[[], bool] = lambda: False, variants_published: bool | None = None) -> str | None:
+    """Why a mocked tool's return names no shape for the mock to fill; None when it names one or needs none.
+
+    A type with non-bare bracket args names its structure (`list[str]`, `dict[str, int]`; :func:`_bare_member`). A
+    declared key block counts by presence (`fields: {}` declares a result only the model reads; `state_fields` counts).
+    The remedy cites derive_tool_facts only where `python()` says the tool's source is Python. Exempt by a declared fact, never by a
+    name: `seam: entity`, or a `reads_from` that names a declared `world_state.entity_types` type, declares the answer
+    is the store's rows, which that type shapes; a corpus-route tool (`.knowledge_bases`, the map's
+    `grounding.surfaces` / `rag`) answers with the corpus's rows. `stateful` and prose `reads_from` exempt nothing.
+    """
+    if 'variants' in returns:
+        errors = _variants_errors(returns['variants'], _descriptor_block(entry).get('args'))
+        return f'returns.variants {"; ".join(errors)}: write `{{by: <arg>, <value>: {{<field>: {{type: ...}}}}, \'*\': {{<shared fields>}}}}` (warn-only)' if errors else None
+    if not _bare_return_type(returns.get('type')) or any(isinstance(returns.get(k), dict) for k in ('fields', 'item_fields', 'state_fields')) \
+            or entry.get('seam') == 'entity' or name in corpus or _reads_entity_type(config, entry):
+        return None
+    reader = "its own code reads (derive_tool_facts `result_reads`)" if python() else "the agent's own code reads off it"
+    # Never recommend `variants` to a backend whose contract does not publish them (descriptor_returns_variants_unsupported).
+    per_value = ('`returns.variants` when they depend on one argument' if variants_published is not False else
+                 'with keys that depend on one argument, the shared ones as `returns.fields` and the rest in its description')
+    return (f'returns is a bare `{returns.get("type")}` with no `fields`, `item_fields`, `state_fields` or `variants`, so the mock may '
+            f'answer a container with no keys, and a key the agent reads off it would be missing: declare the keys {reader} as '
+            f'`returns.fields`, or, {per_value}; `fields: {{}}` declares a result only the model reads — Step 8 (warn-only)')
+
+
+def _check_descriptor_return_types(config: dict[str, Any], source_bases: list[Path], corpus: frozenset[str] = frozenset(),
+                                   variants_published: bool | None = None) -> list[Finding]:
     """A mocked tool's `returns.type` is a vocabulary type (or a `|` union of them) with provenance.
 
     `type_source: code` / `annotation` carries `evidence`; `declared_unknown` is `type: unknown` plus an
@@ -3551,6 +3680,10 @@ def _check_descriptor_return_types(config: dict[str, Any], source_bases: list[Pa
     (:func:`_predates_return_provenance`) is told so for the missing provenance ALONE, with the line that
     types it; a type outside the vocabulary, a missing type, and the `str | dict` guess
     (:data:`_GUESSED_RETURN_TYPE`) carry no such note on any config.
+
+    Beside that chain, never shadowed by it, a bare container with no shape to fill, or a malformed
+    `returns.variants`, is its own WARN (:func:`_returns_shape_gap`); so is a `returns.variants` the vendored backend
+    contract does not publish (`variants_published` False, :func:`_contract_publishes_variants`; None says nothing).
     """
     types, sources = _return_type_vocabulary()
     legacy = _predates_return_provenance(config)
@@ -3599,6 +3732,15 @@ def _check_descriptor_return_types(config: dict[str, Any], source_bases: list[Pa
                 remedy = f'{_RETURN_TYPE_LEGACY}{line}: {remedy}'
             message = f'tool {name!r}: {why}. {remedy}'
             findings.append(Finding(severity='warn', code=Code.DESCRIPTOR_RETURNS_TYPE_UNTYPED, message=message, skill_step='Step 8'))
+        # Its own check, after the chain: a provenance `why` above must not hide a shape the mock cannot fill.
+        if gap := _returns_shape_gap(name, entry, returns, corpus, config, python=lambda d=descriptor: _declares_python_source(d, source_bases),
+                                     variants_published=variants_published):
+            findings.append(Finding(severity='warn', code=Code.DESCRIPTOR_RETURNS_SHAPE_MISSING, message=f'tool {name!r}: {gap}.', skill_step='Step 8'))
+        if 'variants' in returns and variants_published is False:
+            findings.append(Finding(severity='warn', code=Code.DESCRIPTOR_RETURNS_VARIANTS_UNSUPPORTED, skill_step='Step 8', message=(
+                f'tool {name!r}: returns.variants is written, but the backend contract this plugin vendors publishes no `variants` '
+                '(`descriptor_return_types`), so the backend may not read it: write the shared / `\'*\'` keys as `returns.fields` and '
+                'the per-value keys in the description until it does — Step 8 (warn-only).')))
     return findings
 
 
@@ -5481,7 +5623,12 @@ def _check_guards_see_mock(config: dict[str, Any], simulate_source: str | None, 
         elif guard.get('reads') == 'result' and isinstance(guard.get('fields'), list):
             for tool in (t for t in watches if writer_readers.mode(tools[t]) == 'mock'):
                 returns = _descriptor_block(tools[tool]).get('returns')
-                declared = {k for block in ((returns or {}).get('fields'), (returns or {}).get('state_fields')) if isinstance(block, dict) for k in block} if isinstance(returns, dict) else set()
+                returns = returns if isinstance(returns, dict) else {}  # a prose `returns` declares no key
+                variants = returns.get('variants') if isinstance(returns.get('variants'), dict) else {}
+                shapes = [v for k, v in variants.items() if k != 'by']
+                blocks = (returns.get('fields'), returns.get('state_fields'),
+                          *(v.get('fields') or v.get('item_fields') if _returns_like(v) else v for v in shapes))
+                declared = {k for block in blocks if isinstance(block, dict) for k in block}
                 declared |= set(tools[tool].get('state_updates') or {}) if isinstance(tools[tool].get('state_updates'), dict) else set()
                 text = simulate_source + '\n' + bridge_text
                 missing = [f for f in guard['fields'] if isinstance(f, str) and (
@@ -6659,7 +6806,8 @@ def verify(
     findings.extend(_check_agent_tools_declared(config, _read_topology(workdir)))
     findings.extend(_check_map_status_matches_mode(config, _read_topology(workdir)))
     findings.extend(_check_input_file_channel_declared(config, workdir, _read_topology(workdir)))
-    findings.extend(_check_descriptor_return_types(config, _python_source_bases(config_path)))
+    findings.extend(_check_descriptor_return_types(config, _python_source_bases(config_path), corpus=_corpus_tools(workdir),
+                                                   variants_published=_contract_publishes_variants()))
     findings.extend(_check_row_sources_cited(config, _python_source_bases(config_path)))
     rule_scopes = _rule_scopes(config, _python_source_bases(config_path))
     findings.extend(_check_rule_scope_cited(rule_scopes))

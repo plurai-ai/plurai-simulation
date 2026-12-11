@@ -49,8 +49,9 @@ that file is a snapshot of the backend's namespace, shipped with the plugin, and
 payload the route serves. `--sandbox-names` takes a capture of that endpoint and overrides
 both for one run.
 
-The run's FLOW VOCABULARY is read over the same lane, from `GET /artifacts/{scenario_set_id}`
-(`detail.scenarios[].target_flows`), and the dead-guard lint grades against it. `--flow-ids` beats
+The run's FLOW VOCABULARY is read over the same lane, from the scenarios commit's own read,
+`GET /workspaces/<workspace>/scenarios/<sha>/scenario-set` (`scenarios[].metadata.target_flows`), and the dead-guard lint
+grades against it. `--flow-ids` beats
 that read; with neither, the lint falls back to a `_flow`-suffix heuristic AND SAYS SO, because a
 customer whose flows are named `refund_request` otherwise gets a silent no-op.
 
@@ -71,6 +72,7 @@ import urllib.error
 import urllib.request
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'hooklib'))
@@ -1290,43 +1292,50 @@ def _flow_ids_from_file(path: Path) -> frozenset[str]:
     return ids
 
 
-def _flow_ids_from_backend(scenario_set_id: str) -> frozenset[str] | None:
-    """The scenario set's own `target_flows`, over the same plain-HTTP lane as the namespace read.
+def _flow_ids_from_backend(workspace_id: str, scenario_sha: str) -> frozenset[str] | None:
+    """The scenarios commit's own `target_flows`, over the same plain-HTTP lane as the namespace read.
 
-    `GET /artifacts/{id}` serves the META envelope, which is the only place `detail.scenarios`
-    is reachable — `get_artifact_meta` is an MCP tool and this script is stdlib-only, so the REST
-    route is the lane. Every failure returns None and falls through to the receipt.
+    `GET /workspaces/<workspace>/scenarios/<sha>/scenario-set` serves the commit's scenarios with their metadata; this script is
+    stdlib-only, so the REST route is the lane. Every failure returns None and falls through to the receipt.
     """
     root = _backend_root()
     if root is None:
         return None
-    payload = _get_json(f'{root}/artifacts/{scenario_set_id}', _FLOW_VOCABULARY_TIMEOUT)
-    if not isinstance(payload, dict):
-        return None
-    detail = payload.get('detail')
-    scenarios = detail.get('scenarios') if isinstance(detail, dict) else None
+    payload = _get_json(f'{root}/workspaces/{quote(workspace_id, safe="")}/scenarios/{quote(scenario_sha, safe="")}/scenario-set', _FLOW_VOCABULARY_TIMEOUT)
+    scenarios = payload.get('scenarios') if isinstance(payload, dict) else None
     if not isinstance(scenarios, list):
         return None
     ids = {
         str(flow).strip()
         for scenario in scenarios
-        if isinstance(scenario, dict)
-        for flow in (scenario.get('target_flows') or [])
+        if isinstance(scenario, dict) and isinstance(scenario.get('metadata'), dict)
+        for flow in (scenario['metadata'].get('target_flows') or [])
         if isinstance(flow, str) and flow.strip()
     }
-    # An artifact that IS a scenario set but declares no target flow anywhere is an EMPTY
-    # vocabulary, not a failed read: `detail.scenarios` being a list is what proves the envelope
-    # was read (an unknown id 404s and never reaches here). "Empty" and "we never looked" mean
-    # opposite things to the lint, so they must not collapse into one value.
+    # A commit that IS a scenario set but declares no target flow anywhere is an EMPTY vocabulary, not a failed read:
+    # `scenarios` being a list is what proves the answer was read (an unknown commit 404s and never reaches here). "Empty"
+    # and "we never looked" mean opposite things to the lint, so they must not collapse into one value.
     return frozenset(ids)
 
 
-def _resolve_flow_vocabulary(flow_ids: Path | None, scenario_set_id: str | None, base_dir: Path) -> None:
+def _workspace_commit(base_dir: Path) -> tuple[str, str] | None:
+    """`(workspace id, scenarios commit)` the workspace of `base_dir` names, or None when it names none or cannot be read."""
+    import read_id  # noqa: PLC0415 - sibling script: the one reader of the commits a workspace holds
+    import workspace_id  # noqa: PLC0415 - sibling script: the workspace id the commits were made under
+
+    try:
+        sha = read_id.committed_sha(base_dir, 'scenarios')
+        return (workspace_id.workspace_of(base_dir), sha) if sha else None
+    except (read_id.ConflictError, workspace_id.Refused, OSError):
+        return None
+
+
+def _resolve_flow_vocabulary(flow_ids: Path | None, address: tuple[str, str] | None, base_dir: Path) -> None:
     """Set :data:`_FLOW_VOCABULARY`, and SAY which of the three tiers answered.
 
-    Precedence: `--flow-ids` (the caller named it) > the live scenario set > nothing. The third
-    tier is the one that has to be loud: a suffix heuristic that checks nothing renders exactly
-    like a set with no dead guards in it.
+    Precedence: `--flow-ids` (the caller named it) > the scenarios commit the workspace names (or `address`, the commit the caller
+    named) > nothing. The third tier is the one that has to be loud: a suffix heuristic that checks nothing renders exactly like a
+    set with no dead guards in it.
     """
     global _FLOW_VOCABULARY  # noqa: PLW0603 - one module-level switch, resolved once from argv
 
@@ -1334,24 +1343,18 @@ def _resolve_flow_vocabulary(flow_ids: Path | None, scenario_set_id: str | None,
         _FLOW_VOCABULARY = _flow_ids_from_file(flow_ids)
         print(f'flow-scope lint: {len(_FLOW_VOCABULARY)} flow id(s) from {flow_ids}.', file=sys.stderr)
         return
-    # The marker lives beside the policies file under BOTH layouts — the promoted
+    # The workspace's commit is read beside the policies file under BOTH layouts — the promoted
     # `plurai_sim/policies_config.yaml` and `/edit-evals`' scratch draft in the same directory.
-    set_id = (scenario_set_id or '').strip()
-    if not set_id:
-        marker = base_dir / '.scenario_set_id'
-        try:
-            set_id = marker.read_text(encoding='utf-8').strip()
-        except OSError:
-            set_id = ''
-    if set_id:
-        _FLOW_VOCABULARY = _flow_ids_from_backend(set_id)
+    named = address or _workspace_commit(base_dir)
+    if named is not None:
+        _FLOW_VOCABULARY = _flow_ids_from_backend(*named)
         if _FLOW_VOCABULARY is not None:
-            print(f'flow-scope lint: {len(_FLOW_VOCABULARY)} flow id(s) from scenario set {set_id}.', file=sys.stderr)
+            print(f'flow-scope lint: {len(_FLOW_VOCABULARY)} flow id(s) from scenarios commit {named[1][:12]}.', file=sys.stderr)
             return
     print(
         "flow-scope lint: no flow vocabulary available, falling back to the '_flow' suffix "
         "heuristic — ids without it are NOT checked. Pass --flow-ids <file>, or run with "
-        '$PLURAI_URL set and a `.scenario_set_id` beside the policies, to check the '
+        '$PLURAI_URL set and a scenarios commit in the workspace beside the policies, to check the '
         "run's real flow ids.",
         file=sys.stderr,
     )
@@ -1910,7 +1913,7 @@ def verify(yaml_path: Path) -> list[str]:
             f'A thin set is not refused here — a genuinely small agent has no richer one to write — '
             f'but it is also not confirmed adequate by this script, and THIS SCRIPT IS NOT THE LAST '
             f'FENCE. Named so they can be checked rather than trusted: '
-            f'`eval_coverage_audit(eval_set_id=…, scenario_set_id=…)` reports every scenario target '
+            f'`eval_coverage_audit(workspace_id=…, eval_sha=…, scenario_sha=…)` reports every scenario target '
             f'and obligation no policy grades; `suite_diagnostics_start(run_stage=\'final\')` '
             f'reports `release_gate`, which BLOCKS a final run when unmet. Both run '
             f'after this one — which is why this exits 0 instead of refusing the file. Read them '
@@ -2351,13 +2354,15 @@ def main() -> int:
         'skips its policy set-wide while reading as a policy that exists.',
     )
     parser.add_argument(
-        '--scenario-set-id',
+        '--workspace-id',
         metavar='ID',
-        help="the scenario set whose `target_flows` are this run's flow vocabulary. Defaults to "
-        '`.scenario_set_id` beside the policies file; read over the same bearer-authenticated '
-        'GET as the sandbox namespace.',
+        help="with --scenario-sha: the workspace whose scenarios commit gives this run's flow vocabulary (`target_flows`). Defaults to "
+        'the workspace and scenarios commit beside the policies file; read over the same bearer-authenticated GET as the sandbox namespace.',
     )
+    parser.add_argument('--scenario-sha', metavar='SHA', help='the scenarios commit, with --workspace-id')
     args = parser.parse_args()
+    if bool(args.workspace_id) != bool(args.scenario_sha):
+        parser.error('--workspace-id and --scenario-sha name the scenarios commit together')
     if args.edited:
         global _EDITED_POLICIES  # noqa: PLW0603 - one module-level switch, set once from argv
         _EDITED_POLICIES = set(args.edited)
@@ -2365,7 +2370,7 @@ def main() -> int:
         _load_sandbox_names(args.sandbox_names)
     else:
         _fetch_live_namespace()
-    _resolve_flow_vocabulary(args.flow_ids, args.scenario_set_id, args.policies.parent)
+    _resolve_flow_vocabulary(args.flow_ids, (args.workspace_id, args.scenario_sha) if args.workspace_id else None, args.policies.parent)
     errors = verify(args.policies)
     if errors:
         for e in errors:

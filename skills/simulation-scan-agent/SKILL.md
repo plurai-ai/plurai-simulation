@@ -155,7 +155,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the
@@ -363,7 +363,7 @@ Parse the user's invocation:
 > "what's mocked vs. run for real". File names belong in this SKILL (for you),
 > never in a question to the user.
 
-**Resolve the client-side working dir (named-env aware, ABSOLUTE).** This is the FIRST
+**Resolve the client-side working dir (named-workspace aware, ABSOLUTE).** This is the FIRST
 scan of a possibly-fresh agent, so seed the anchor BEFORE sourcing the resolver: with no
 `plurai_sim/` anywhere yet the cascade falls through to the git toplevel, and if some OTHER
 agent in the repo already has a `plurai_sim/` the resolver REFUSES (it only adopts a
@@ -718,12 +718,13 @@ the analysis authored.
 **The `why` must answer "why this choice", concretely:**
 
 - **For a `mocked` surface — name which of the four reasons applies:**
-  - **test control** — output is non-deterministic, so it's pinned to a fixed
-    result so assertions are repeatable (e.g. an LLM generation step). A result
-    the real service computes from data the agent's request shapes (filters,
-    columns, parameters, a query) is never test control's pin, even when
-    randomized. Pin only what no data decides: an LLM's text, a generated id,
-    the clock.
+  - **test control** — non-deterministic output pinned so assertions repeat. A
+    result the real service computes from data the agent's request shapes (a
+    filter, a query) is never test control's pin, even when randomized. Pin only
+    what no data decides: a generated id, the clock, a random draw. An own
+    model-driven part (map `subagents`) is never test control: its decisions are
+    what is tested, so it runs live, mocked below at its tools and stores. A
+    third-party model API takes the reasons below.
   - **save resources** — real execution is slow/heavy/costly per run (e.g. a
     long optimization loop, a large batch job).
   - **avoid side-effects** — real execution mutates the outside world or calls an
@@ -732,19 +733,18 @@ the analysis authored.
     reaches the mock through that system's seam, and the seam's config entry names it in
     `serves: [<tool>]` with `serves_cite: <path:line>` (`simulation-setup` Step 6), so the tool's
     trace facts reach that mock.
+    An own part run as a separate service stays mocked only when the test machine cannot reach it or it writes
+    a store the harness cannot (no disposable copy confirmed); its `why` says which, and that its decisions go
+    untested.
   - **isolation** — it writes a world the harness does not return to the same state before each
     conversation, so later conversations would run on earlier ones' writes. Distinct from side
     effects: the world may be a test copy and still carry over. On the user's opt-in to a live
-    write, the approval question says the harness must reset that world per conversation, or
-    conversations see each other's writes.
-  - Then add the specifics. Good: *"pinned — LLM reply drafting is
-    non-deterministic; pinned so assertions are repeatable (test control)."*
-    Good: *"avoids a real charge through the payment provider; the refund lands in
-    world-state instead (side-effect)."* **Bad** (rejected): "store unavailable in
-    sim", "reads + writes records (Postgres)" — neither says *why it's mocked*.
+    write, the approval question says the harness must reset that world per conversation.
+  - Then add the specifics. Good: *"avoids a real charge through the payment provider;
+    the refund lands in world-state instead (side-effect)."* **Bad** (rejected): "store
+    unavailable in sim", "reads + writes records (Postgres)" — neither says *why it's mocked*.
 - **For a `live` surface — say why it's safe + valuable to run for real:** e.g.
-  *"deterministic read against the simulated store — tested faithfully"*,
-  *"pure computation over two seeded records; no side-effects"*. A `why` never claims a tool is
+  *"deterministic read against the simulated store — tested faithfully"*. A `why` never claims a tool is
   isolated or confined: a tool that writes to the host or reaches the network carries
   `"consent": "required"` instead, and the consent step below decides what it may do.
 - **Never claim a real read sees a mocked write — not in a `why`, not in the hand-off.** Whether the agent's own
@@ -1904,7 +1904,7 @@ mirror stops matching:**
 3. Then ensure the block reads exactly:
 
 ```
-# BEGIN plurai-simulation rev 12 (managed — edits inside are overwritten by /simulation-scan-agent)
+# BEGIN plurai-simulation rev 13 (managed — edits inside are overwritten by /simulation-scan-agent)
 **/plurai_sim/**/artifacts/*
 !**/plurai_sim/**/artifacts/data_profile.md
 !**/plurai_sim/**/artifacts/scenarios.md
@@ -1923,8 +1923,6 @@ mirror stops matching:**
 **/plurai_sim/**/runs/
 **/plurai_sim/**/bridge/runtime/node_modules/
 **/plurai_sim/**/.*
-!**/plurai_sim/**/.scenario_set_id
-!**/plurai_sim/**/.eval_set_id
 !**/plurai_sim/**/.corpus_id
 !**/plurai_sim/**/.corpus_ids
 !**/plurai_sim/**/.corpus_scope
@@ -1934,6 +1932,9 @@ mirror stops matching:**
 !**/plurai_sim/**/.document_fields
 !**/plurai_sim/**/.workspace_id
 !**/plurai_sim/**/.ledger_version
+!**/plurai_sim/**/.scenario_sha
+!**/plurai_sim/**/.eval_sha
+!**/plurai_sim/**/.env_sha
 # END plurai-simulation
 ```
 
@@ -1968,9 +1969,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/simulate_plan.py" fingerprint "$WORKDIR"
 ```
 
 The `**` in the middle matches zero or more directories, so each pattern covers BOTH layouts:
-the flat workdir (`plurai_sim/rag_corpus/`, `plurai_sim/.scenario_set_id`) AND the named-env
-one (`plurai_sim/envs/<name>/rag_corpus/`, `plurai_sim/envs/<name>/.scenario_set_id`) — in
-named-env mode `$WORKDIR` IS `plurai_sim/envs/<name>/` and every marker lands there, so a
+the flat workdir (`plurai_sim/rag_corpus/`, `plurai_sim/.scenario_sha`) AND the named-workspace
+one (`plurai_sim/envs/<name>/rag_corpus/`, `plurai_sim/envs/<name>/.scenario_sha`) — in
+named-workspace mode `$WORKDIR` IS `plurai_sim/envs/<name>/` and every marker lands there, so a
 flat-only glob silently commits every runtime handle.
 
 **`artifacts/` ignores the EVIDENCE; the negations carve out the INPUT and the READERS.** Two
@@ -2001,26 +2002,24 @@ excluded DIRECTORY, so a negation under `artifacts/` would be unreachable.
 
 **The dotfile line ignores the family; the negations carve out the BACKEND-IDENTITY markers.**
 The split is what each file is: an id naming ground truth that lives on the backend
-(`.scenario_set_id`, `.eval_set_id`, `.corpus_id` / `.corpus_ids`, `.knowledge_bases`,
-`.doc_examples_set_id`, `.scenario_bundle_id`, `.ledger_version` — the grounding version the last
-suite was pinned to — and `.workspace_id` — the bench's own id, naming
-its trace-brief slot) travels with the repo — and `.corpus_scope`
-travels with `.corpus_id` because it is the human gloss on it: the id alone says nothing about
-WHAT was ingested, and a clone that cannot tell is holding an opaque handle. `.document_fields`
-travels for the OTHER reason a file belongs here: it is repo-invariant AUTHORED config — a
-property of the customer's own code, the same in every clone, exactly as `shape:` is in
-`plurai.config.yaml`. Ignored, a teammate who clones the bench and runs `/generate-scenarios`
-gets `document_generation=False` and a byte-different set, with nothing saying why. That is because the committed
-mirror beside it — `policies_config.yaml`, the scenario inputs — is unreadable without knowing
-WHICH set it mirrors. Everything else is machine-local and stays ignored: `.run_mode`,
-`.last_run`, `.active-env`, `.mock_service_url`, `.env_id`, `.scenario_job_id`,
-`.ingest_host`, `.plurai/`, and the upload sidecars (`.prd_upload_id`,
-`.variables_upload_id`, `.data_profile_upload_id`). A new marker is ignored by default —
-re-include it here only when it names something on the backend. `.ingest_host` records which backend this workspace last
-ingested to. It is a RECORD, not a gate — the SDK has no fail-closed pin, so
-nothing refuses an upload on it; when the backend legitimately moves, the marker is simply
-stale. The live wrong-backend check is `scripts/assert-backend-identity.sh`, run before the
-upload.
+(`.corpus_id` / `.corpus_ids`, `.knowledge_bases`,
+`.doc_examples_set_id`, `.scenario_bundle_id`, `.ledger_version` — the grounding version of the last
+suite — `.workspace_id` — the bench's own id, naming its trace-brief slot — and
+`.scenario_sha`, `.eval_sha`, `.env_sha` — the default workspace's commits; a named workspace keeps
+them in its manifest) travels with the repo. `.corpus_scope` travels with `.corpus_id` as its human
+gloss: the id alone says nothing about WHAT was ingested. `.document_fields` travels for the OTHER
+reason: it is repo-invariant AUTHORED config, the same in
+every clone, as `shape:` is in `plurai.config.yaml`. Ignored, a teammate who clones the bench and
+runs `/generate-scenarios` gets `document_generation=False` and a byte-different set, with nothing
+saying why. The committed mirror beside it — `policies_config.yaml`, the scenario inputs — is
+unreadable without knowing WHICH set it mirrors. Everything else is machine-local and stays ignored:
+`.run_mode`, `.last_run`, `.active-env`, `.mock_service_url`, `.scenario_job_id`,
+`.ingest_host`, `.plurai/`, and the upload sidecars (`.prd_upload_id`, `.variables_upload_id`,
+`.data_profile_upload_id`). A new marker is ignored by default — re-include it only when it
+names something on the backend. `.ingest_host` records which backend this workspace last ingested
+to. It is a RECORD, not a gate: nothing refuses an upload on it, and a moved backend
+just leaves it stale. The live wrong-backend check is
+`scripts/assert-backend-identity.sh`, run before the upload.
 
 **There is exactly ONE `.gitignore` in play — the repo root's.** Nothing writes a nested
 `plurai_sim/.gitignore`, so never instruct the user (or yourself) to edit one; a rule added

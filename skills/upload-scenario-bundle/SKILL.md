@@ -508,7 +508,7 @@ printf '%s | %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "<one line: what this bundle
 ```
 
 (The id file and the augmentation file are one line each, no trailing newline — matching the `.doc_examples_set_id` /
-`.scenario_set_id` convention.) `augmentation_level=0` is the faithful-reproduction
+`.scenario_sha` convention.) `augmentation_level=0` is the faithful-reproduction
 default: one scenario per folder. Write a higher integer ONLY if the user
 explicitly wants variations (each folder then ALSO yields N varied scenarios as
 exemplar-based augmentation).
@@ -539,7 +539,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh" .scenario_bundle_id
 ```
 
 (Note: there is no `manage-envs` manifest key for a scenario bundle today, so even if
-the repo uses named envs, the bundle id lives only in these dotfiles — a known
+the repo uses named workspaces, the bundle id lives only in these dotfiles — a known
 limitation.)
 
 ### Step 7: Hand off to /generate-scenarios
@@ -570,10 +570,10 @@ Scenario bundle ready: <set_id>
 `augmentation_level=0` asks the generator to reproduce values verbatim, but the
 copy is LLM-mediated — so prove it. This is read-only; no local materialization.
 
-1. After `/generate-scenarios` reports `done`, enumerate the new set:
-   `get_artifact_meta(id=<new id>)` → `detail.scenarios[].name`.
-2. For each scenario, `get_scenario(scenario_set_id, scenario_name)`. It returns
-   `{scenario_set_id, scenario_name, files}` — the scenario content lives in the
+1. After `/generate-scenarios` reports `done`, enumerate the new commit:
+   `get_artifact_meta(workspace_id=<workspace id>, kind='scenarios', sha=<the new sha>)` → `detail.scenarios[].name`.
+2. For each scenario, `get_scenario(workspace_id, sha, scenario_name)`. It returns
+   `{scenario_name, files}` — the scenario content lives in the
    `files` dict (`agent_context.yaml`, `scenario.yaml`, `persona.yaml`, …), NOT as
    top-level keys. Parse `files['agent_context.yaml']` as YAML and read the
    precondition field's identity value (the `id`) + its companion fields.
@@ -703,7 +703,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the

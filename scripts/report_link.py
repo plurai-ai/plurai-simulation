@@ -8,7 +8,7 @@
 
 WHY THIS EXISTS. The hand-offs used to hand-type `plurai_sim/artifacts/<file>`. That is relative to
 the AGENT dir, and no surface resolves a link against it: VS Code joins it onto the workspace cwd,
-the terminal onto the shell cwd, claude.ai onto its own origin — and in a named env the file lives
+the terminal onto the shell cwd, claude.ai onto its own origin — and in a named workspace the file lives
 under `plurai_sim/envs/<name>/artifacts/`, so the literal is wrong even from the agent dir.
 
 `link` prints `**[<label>](<target>)**`, where the target is the report's PUBLISHED page when there

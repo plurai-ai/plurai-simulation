@@ -30,7 +30,7 @@ shell REFUSES a sole match outside the scope (it belongs to another agent, and a
 the whole run at the wrong workdir), while this port must never crash a hook — so it simply does
 not adopt it and falls through to step 3.
 
-Then the named-env layout: ``plurai_sim/envs/$(cat .active-env)`` when both exist, else the
+Then the named-workspace layout: ``plurai_sim/envs/$(cat .active-env)`` when both exist, else the
 bare ``plurai_sim/``. Every step is best-effort — resolution failure returns None and the
 caller treats it as "no flow markers found" (both guards are fail-open on this path).
 """

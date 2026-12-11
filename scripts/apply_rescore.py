@@ -21,11 +21,10 @@ backend writes that row only for an eval it was given a baseline cell of, so an 
 applicable here) gets it from this script: only with `--pin`, only when the result neither scored nor listed it, and only
 when the workdir's synced `policies_config.yaml` no longer names it (:func:`removed_without_cell`).
 
-PIN. `--pin` names the workdir (or the pin file) holding `.eval_lane_pin.json`; the result's own `gt_revision` supplies
-the current grading revision. The staleness reasons `lane_pin` weights `REFUSING` refuse (exit 5), because they void the
+PIN. `--pin` names the workdir (or the pin file) holding `.eval_lane_pin.json`. The staleness reasons `lane_pin` weights `REFUSING` refuse (exit 5), because they void the
 BEHAVIOUR record the verdicts describe; which ones is asked of `lane_pin.WEIGHTS`, never listed again here. Today:
-`harness-fingerprint-changed`, `scenario-set-moved` and `run-superseded`. The rest WARN and still apply
-(`gt-revision-moved`, `eval-set-moved`, `eval-revision-moved`, `corpus-moved`, `corpus-unknown`, `set-adopted`,
+`harness-fingerprint-changed`, `scenario-set-moved`, `workspace-moved`, `pin-predates-commits` and `run-superseded`. The rest WARN and still apply
+(`eval-set-moved`, `eval-revision-moved`, `corpus-moved`, `corpus-unknown`, `set-adopted`,
 `set-relinked`). `corpus-moved` needs `--set-corpus-ids` to compare the SET's corpus. See
 `${CLAUDE_PLUGIN_ROOT}/docs/lane-split.md`.
 
@@ -392,12 +391,10 @@ def rescore_payload(result: dict[str, Any], run_dir: Path) -> dict[str, Any]:
     return payload
 
 
-def pin_staleness(pin_arg: str, result: dict[str, Any], set_corpus_ids: list[str] | None = None) -> str | None:
+def pin_staleness(pin_arg: str, set_corpus_ids: list[str] | None = None) -> str | None:
     """The reason the eval lane's pinned frame has moved, or None while it holds.
 
-    `--pin` takes the WORKDIR (the usual call) or the pin file itself. The result's own
-    `gt_revision` is the current grading revision — this result IS the latest scoring, so no
-    second source is needed. An unresolvable pin returns None rather than a reason: a missing
+    `--pin` takes the WORKDIR (the usual call) or the pin file itself. An unresolvable pin returns None rather than a reason: a missing
     frame is the caller's problem to notice, and inventing a staleness reason for it would
     report the wrong thing.
 
@@ -417,10 +414,8 @@ def pin_staleness(pin_arg: str, result: dict[str, Any], set_corpus_ids: list[str
     pin = lane_pin.read_pin(workdir)
     if pin is None:
         return None
-    revision = result.get('gt_revision')
     try:
-        return lane_pin.staleness(pin, workdir, revision if isinstance(revision, int) else None,
-                                  set_corpus_ids=set_corpus_ids)
+        return lane_pin.staleness(pin, workdir, set_corpus_ids=set_corpus_ids)
     except OSError as exc:
         # A frame that cannot be checked is not a fresh one: the harness axis is the refusing one.
         raise Refused(
@@ -453,7 +448,7 @@ def _main(argv: list[str] | None) -> int:
     parser.add_argument('--pin', default=None, help='the workdir (or pin file) holding .eval_lane_pin.json — REFUSES (exit 5) when the '
                                                     'pinned frame moved in a way that voids the behaviour record, warns otherwise')
     parser.add_argument('--set-corpus-ids', default=None, help="comma-joined corpus ids the SCENARIO SET stands on "
-                        '(get_artifact_meta(id=<set>).detail.corpus_ids) — the same argument `lane_pin.py check` takes')
+                        '(get_artifact_meta(workspace_id=<workspace id>, kind="scenarios", sha=<scenario sha>).detail.corpus_ids) — the same argument `lane_pin.py check` takes')
     parser.add_argument('--art', default=None, help="the workdir's artifacts/ directory ($ART), whose .gate_overrules.jsonl records the "
                                                     "result's applied overrules; defaults to <--pin workdir>/artifacts")
     _confine.add_flag(parser)
@@ -470,10 +465,12 @@ def _main(argv: list[str] | None) -> int:
         if set_corpus_ids and not args.pin:
             print('apply_rescore: --set-corpus-ids was given without --pin, so the corpus coordinate was NOT '
                   'compared — the ids are read through the pinned frame. Pass --pin "$WORKDIR" as well.', file=sys.stderr)
-        stale = pin_staleness(args.pin, result, set_corpus_ids) if args.pin else None
+        stale = pin_staleness(args.pin, set_corpus_ids) if args.pin else None
         if stale is not None and _pin_refuses(stale):
             raise Refused(_EXIT_PIN_STALE, f'the eval lane\'s pin is STALE ({stale}), which voids the BEHAVIOUR these verdicts describe. '
-                                           'Re-run, re-upload and re-pin (the rejoin does all three), then re-score.')
+                                           + ('Run `artifact_link.py ensure` on the workdir to link its ids, then re-run, re-upload and re-pin, then re-score.'
+                                              if stale == 'pin-predates-commits' else
+                                              'Re-run, re-upload and re-pin (the rejoin does all three), then re-score.'))
         if stale:
             print(f'apply_rescore: WARNING — the eval lane\'s pin is STALE ({stale}). The saved behaviour still stands; the '
                   'judgement of it has moved. Weigh that in the round and re-pin at the next upload.', file=sys.stderr)

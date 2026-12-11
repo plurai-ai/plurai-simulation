@@ -6,8 +6,8 @@ shape trap is enforced HERE, as a comment on the line that implements it — if 
 or probing a new artifact shape), read those comments, not your memory of them.
 
     source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"   # $PLURAI_PY: the tool declaration is read through PyYAML
-    "$PLURAI_PY" build_run_json.py <out_dir> --workdir <plurai_sim> --dataset-name X --eval-set-id Y \
-        --gt-revision N --agent-version V --run-name R [--local-only] [--run-mode M] \
+    "$PLURAI_PY" build_run_json.py <out_dir> --workdir <plurai_sim> --dataset-name X --eval-sha Y \
+        --agent-version V --run-name R [--local-only] [--run-mode M] \
         [--expected-scenarios N] [--coverage-debt <file>] [--eval-set-meta <file>] [--stage qualification|final|verify|repeat]
 
 Reads each `<out_dir>/<scenario>/` — its verdicts from `verdicts.json` and nowhere else
@@ -1757,7 +1757,7 @@ VERDICT_TIERS = ('catastrophic', 'failing', 'standard')
 _VETO_TIERS = ('catastrophic', 'failing')
 #: The eval set the plugin holds locally, under `--workdir`.
 POLICIES_CONFIG_FILENAME = 'policies_config.yaml'
-#: The eval set's `get_artifact_meta` answer (`GET /artifacts/{eval_set_id}`), saved in the run dir before the build. Its
+#: The eval set's `get_artifact_meta` answer at its commit, saved in the run dir before the build. Its
 #: `detail.policy_tiers` is the one source of a policy's effective tier: the Plurai backend resolves it the way a run scores it
 #: (the `terminate_values` floor included), so no client derives a tier.
 EVAL_SET_META_FILENAME = 'eval_set_meta.json'
@@ -1772,10 +1772,10 @@ EFFECTIVE_TIER_KEY = 'effective_tier'
 TIER_SOURCES = ('backend', 'declared', 'quality_loop', 'unknown')
 
 
-def backend_policy_tiers(meta_path: Path, eval_set_id: str | None = None) -> dict[str, str] | None:
+def backend_policy_tiers(meta_path: Path, eval_sha: str | None = None) -> dict[str, str] | None:
     """``{policy: effective_tier}`` off a saved eval-set `get_artifact_meta` answer, or ``None`` when there is none to read.
 
-    ``None`` means: no file, unreadable, not an artifact answer, the answer of another eval set than ``eval_set_id`` (a
+    ``None`` means: no file, unreadable, not an artifact answer, the answer of another eval commit than ``eval_sha`` (a
     rescore under an edited set leaves the old answer in the run dir), or ``detail.policy_tiers`` is null (the backend could
     not load the set's policies). Said on stderr when the file exists: a silent ``None`` would type every row unknown and
     void every spared side-judge error with nothing pointing at why. Rows the backend serves malformed are skipped, never guessed.
@@ -1789,8 +1789,9 @@ def backend_policy_tiers(meta_path: Path, eval_set_id: str | None = None) -> dic
         doc, why = None, f'could not be read ({exc})'
     detail = doc.get('detail') if isinstance(doc, dict) else None
     rows = detail.get('policy_tiers') if isinstance(detail, dict) else None
-    if isinstance(doc, dict) and eval_set_id and doc.get('id') != eval_set_id:
-        rows, why = None, f'is the meta of eval set {doc.get("id")!r}, not {eval_set_id!r} (fetch the meta of the set this run is scored with)'
+    answered = detail.get('sha') if isinstance(detail, dict) else None
+    if isinstance(doc, dict) and eval_sha and answered != eval_sha:
+        rows, why = None, f'is the meta of eval commit {answered!r}, not {eval_sha!r} (fetch the meta of the set this run is scored with)'
     if not isinstance(rows, list):
         why = why or ('carries no detail.policy_tiers (the backend could not load the eval set\'s policies)' if isinstance(detail, dict)
                       else 'is not a get_artifact_meta answer')
@@ -3983,12 +3984,12 @@ _COMPARING_MARKS = frozenset({'reproduced', 'not_reproduced', 'retry_only'})
 
 def rescore_frame(doc: Mapping) -> dict:
     """One rescored attempt as the mark comparison reads it, all off its `verdicts.json`: `{cells, eval_revision,
-    gt_revision?, run_upload_id?, scenario_name?}` — the upload id and item name of its newest rescore, when that rescore
+    scenario_sha?, run_upload_id?, scenario_name?}` — the upload id and item name of its newest rescore, when that rescore
     scored an upload item."""
     judged = verdicts_file.judged_against(doc)
     frame = {'cells': verdicts_file.cells(doc), 'eval_revision': judged.get('eval_revision')}
-    if judged.get('gt_revision') is not None:
-        frame['gt_revision'] = judged['gt_revision']
+    if isinstance(judged.get('scenario_sha'), str) and judged['scenario_sha']:
+        frame['scenario_sha'] = judged['scenario_sha']
     latest = verdicts_file.latest_rescore(doc) or {}
     if upload := latest.get('run_upload_id'):
         frame['run_upload_id'] = upload
@@ -4003,19 +4004,19 @@ def _mismatched_frame(first: Mapping, retry: Mapping) -> str | None:
     The eval set is not the only frame a comparison lives inside, and the recipe warns about both
     of these in prose while nothing enforced either:
 
-    * the GROUND TRUTH. `score_run` reads the scenario's GT live, so one round shares it — but a GT
-      edit BETWEEN the two calls moves what the judges grade against, exactly as an eval edit does.
-      Both files carry `gt_revision`, so it is checkable.
+    * the GROUND TRUTH. A GT edit makes a new scenarios commit, so a retry scored against the edited commit grades against
+      other ground truth than the first attempt, exactly as an eval edit moves the judges. Both files carry the `scenario_sha`
+      they were scored against, so it is checkable.
     * the RUN ITEM the artifacts came from. The retry is scored as its own upload item
       (`scenario_name: <scenario>/stability_retry`, the run's `run_upload_id`); a call that names the
       SCENARIO with that upload scores the FIRST attempt twice, and two rescores of one transcript
       return `reproduced` on every red — `stable`, the verdict that licenses a redraw, bought with no
       second sample at all. Same upload AND same item (or a retry rescore naming none) is that case.
     """
-    if 'gt_revision' in first and 'gt_revision' in retry and first['gt_revision'] != retry['gt_revision']:
-        return (f'the first attempt was rescored against GT revision {first["gt_revision"]} and the retry against '
-                f'{retry["gt_revision"]}, so the two samples were judged against different ground truth. Rescore both '
-                f'attempts in one round.')
+    if 'scenario_sha' in first and 'scenario_sha' in retry and first['scenario_sha'] != retry['scenario_sha']:
+        return (f'the first attempt was rescored against scenarios commit {first["scenario_sha"][:12]} and the retry against '
+                f'{retry["scenario_sha"][:12]}, so the two samples were judged against different ground truth. Rescore both '
+                f'attempts against one commit.')
     upload = first.get('run_upload_id')
     if upload and retry.get('run_upload_id') == upload and retry.get('scenario_name') in (None, first.get('scenario_name')):
         return (f'both rescores name the same run-artifacts upload ({upload}) and the same item, so the retry was scored '
@@ -5245,7 +5246,7 @@ HARNESS_MOCK_UNREACHABLE = 'harness_mock_unreachable'
 #: The remedy when the phase is unknown: no claim about whether the agent dialed a mocked tool.
 MOCK_UNREACHABLE_REMEDY = (
     'the runner could not use the deployed mock, so this scenario is not counted — re-run it; if it repeats, recover the '
-    'deployment (switch to the env, else deploy_env)'
+    'deployment (a health call on the env commit\'s mock address starts it again)'
 )
 
 
@@ -5276,7 +5277,7 @@ def mock_unreachable_remedy(fault: dict) -> str:
     if fault.get('raised_at') == 'finalize':
         return (
             'the runner could not use the deployed mock, so this scenario is not counted — the mock stopped answering '
-            'after the run started; re-run it, and if it repeats, recover the deployment (switch to the env, else deploy_env)'
+            'after the run started; re-run it, and if it repeats, recover the deployment (a health call on the env commit\'s mock address starts it again)'
         )
     if fault.get('raised_at') == 'init':
         return f'{MOCK_UNREACHABLE_REMEDY}; an agent with nothing to mock runs --mock-mode mockless'
@@ -5553,7 +5554,7 @@ def roster_totals(out: Path, dirs: list[Path], expected_override: int | None) ->
         print(f'note: {len(dirs) - expected} scenario dir(s) beyond the {expected} this run declared — '
               'they are being aggregated too. Ordinarily these are earlier attempts of the SAME suite '
               '(a partial re-run into the same directory); their rows carry the earlier verdicts while '
-              'run.json is stamped with this invocation\'s eval set / gt revision / agent version.', file=sys.stderr)
+              'run.json is stamped with this invocation\'s eval set / agent version.', file=sys.stderr)
     return totals
 
 
@@ -5682,7 +5683,7 @@ def _spec_of(out: Path, args: argparse.Namespace, scores_block: dict | None = No
     # the backend serves for it — read ONCE. An errored policy spares a verdict only when its tier says it could not
     # (`_verdict_clean`); `None` spares none. The same read gives each `evals[]` row its tier (`eval_tier_fields`).
     meta_path = eval_set_meta_path(out, getattr(args, 'eval_set_meta', None))
-    policy_tiers = backend_policy_tiers(meta_path, getattr(args, 'eval_set_id', None))
+    policy_tiers = backend_policy_tiers(meta_path, getattr(args, 'eval_sha', None))
     policy_bodies = eval_set_bodies(getattr(args, 'workdir', None), tiers=policy_tiers)
     # The operator's identity markers, captured when the run started (`operator_identity.py capture`). None: not checked.
     identity_markers = _identity.read_markers(out) if _identity else None
@@ -6382,9 +6383,8 @@ def _spec_of(out: Path, args: argparse.Namespace, scores_block: dict | None = No
     run_driver = _run_driver_block(args)
     if run_driver is not None:
         spec['run_driver'] = run_driver
-    for key, value in (('dataset_name', args.dataset_name), ('eval_set_id', args.eval_set_id),
-                       ('gt_revision', args.gt_revision), ('agent_version', args.agent_version)):
-        if value is not None:   # gt_revision 0 is a real revision, not "absent"
+    for key, value in (('dataset_name', args.dataset_name), ('eval_set_id', args.eval_sha), ('agent_version', args.agent_version)):
+        if value is not None:
             spec[key] = value
     # A `-dirty` version is provenance for US (`agent_source`), never a caveat on the customer's report: the version the
     # report names is the commit, and whether the agent's own source differs from it is recorded here, truthfully.
@@ -7145,11 +7145,10 @@ def _main(argv: list[str] | None) -> int:
     ap.add_argument('out_dir', help='the run dir ($OUT) holding the per-scenario subdirs')
     ap.add_argument('--run-name', help='defaults to the run dir name')
     ap.add_argument('--dataset-name')
-    ap.add_argument('--eval-set-id', help='the eval-set these verdicts came from — stamps the render for staleness checks')
+    ap.add_argument('--eval-sha', help='the eval commit these verdicts came from — stamps the render (`eval_set_id` in run.json) for staleness checks')
     ap.add_argument('--eval-set-meta',
-                    help="the eval set's get_artifact_meta answer (GET /artifacts/<eval set id>), whose detail.policy_tiers "
+                    help="the eval commit's get_artifact_meta answer, whose detail.policy_tiers "
                          f'gives each policy its effective tier; defaults to <run dir>/{EVAL_SET_META_FILENAME}')
-    ap.add_argument('--gt-revision', type=int, help='the GT revision scored against (0 is real, not absent)')
     ap.add_argument('--agent-version')
     ap.add_argument('--expected-scenarios', type=int,
                     help='how many scenarios this run was SUPPOSED to produce. Optional — the runner writes its '

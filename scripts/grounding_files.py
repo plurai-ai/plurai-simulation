@@ -12,13 +12,18 @@ import datetime as dt
 import json
 import os
 import re
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import read_id  # noqa: E402 - sibling script: the conflict a manifest can hold
+import workspace_id  # noqa: E402 - sibling script: the one builder of the workspace id
+
 #: The machine-local handle for the grounding job the last delivery started.
 JOB_MARKER = '.grounding_job'
-#: The workdir's pin: the settled ledger version a suite is built on. A named env's manifest records the same id.
+#: The workdir's pin: the settled ledger version a suite is built on. A named workspace's manifest records the same id.
 PIN_MARKER = '.ledger_version'
 #: The operator waiver the last delivery reported (`{"reason", "expires"}`); present only while a waiver covers the workspace.
 WAIVER_MARKER = '.grounding_waived'
@@ -98,20 +103,15 @@ def waiver_expiry(workdir: Path, now: Optional[dt.datetime] = None) -> Optional[
     return expires if ends > (now or dt.datetime.now(dt.timezone.utc)) else None
 
 
-_PLAIN_ID = re.compile(r'[A-Za-z0-9_-]{1,64}\Z')
-
-
 def workspace_of(workdir: Path) -> Optional[str]:
-    """The workspace id the backend knows this workdir by: the bench's id, and `<bench id>.<alias>` under a named env.
+    """The workspace id the backend knows this workdir by, as `scripts/workspace_id.py` builds it, without minting the bench id.
 
-    The read-only twin of `scripts/workspace_id.py`, which mints the bench id on first use; this never writes. None when
-    the bench has no readable id yet, which means nothing was ever delivered under it.
+    None when the bench has no readable id or manifest yet, which means nothing was ever delivered under it.
     """
-    root, alias = (workdir.parent.parent, workdir.name) if workdir.parent.name == 'envs' and workdir.parent.parent.name == 'plurai_sim' else (workdir, None)
-    value = read_marker(root, '.workspace_id')
-    if value is None or _PLAIN_ID.match(value) is None:
+    try:
+        return workspace_id.existing_workspace_of(workdir)
+    except (workspace_id.Refused, read_id.ConflictError, OSError):
         return None
-    return f'{value}.{alias}' if alias else value
 
 
 def check_part_entry(entry: Any, kind: str, label_check: Optional[Callable[[dict], Optional[str]]] = None) -> Optional[str]:

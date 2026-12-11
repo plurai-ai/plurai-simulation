@@ -10,7 +10,7 @@ looking current, because nothing in the result says which world they describe.
 So the lane pins its frame at each upload and checks it before each replay. The pin is the
 answer to "what are these saved artifacts a recording OF":
 
-    {scenario_set_id, eval_set_id, run_upload_id, gt_revision, eval_revision,
+    {workspace_id, scenario_sha, eval_sha, run_upload_id, eval_revision,
      harness_fingerprint, corpus_ids, corpus_id, backend_build, out_dir, pinned_at}
 
 FRESH vs STALE. `check` compares the pin against what is on disk NOW (and, for the grading
@@ -21,7 +21,16 @@ that refuses projects that table instead of keeping a list — a warn-only axis 
 refusing one otherwise answers on its behalf, which is how a rebuilt corpus came to mask a dead
 harness. The axes, coarsest first:
 
-    scenario-set-moved            .scenario_set_id is not the set these artifacts came from
+    pin-predates-commits          the pin holds the ids of a scenario or eval set and no commit for it, and the workspace
+                                  names no commit that the id maps to through `artifacts/linked_ids.json` (or names
+                                  nothing to compare the id with): the pin was written before sets were named by
+                                  commit, so it cannot say whether the recording still matches them.
+                                  `artifact_link.py ensure` links the workspace; the next upload writes a new pin.
+                                  A workspace that still holds ids and no commit is compared id to id under the
+                                  set axes below
+    workspace-moved               the workspace the pin was written under is not the one the workdir belongs to
+                                  (a pin copied between workspaces carries commits that mean something else there)
+    scenario-set-moved            the scenarios commit is not the one these artifacts came from
     corpus-moved                  the corpus coordinate moved since the sets (and the
                                   recording) stood on it. The coordinate is the SET of corpus
                                   ids the workdir attaches, read from all three marker shapes
@@ -29,15 +38,13 @@ harness. The axes, coarsest first:
                                   `corpus_coordinate.py`. Two references: it is UNEQUAL to the
                                   one pinned at the upload (a rebuild, or a knowledge base
                                   deleted), or it no longer contains every id the set's own
-                                  detail records (`get_artifact_meta(id=<set>).detail.corpus_ids`,
+                                  detail records (`get_artifact_meta(workspace_id=<workspace id>, kind='scenarios', sha=<scenario sha>).detail.corpus_ids`,
                                   passed as --set-corpus-ids) — a set built on the old corpus
                                   keeps driving the critic while the ground truth moved under it
-    eval-set-moved                .eval_set_id was replaced, not edited in place
+    eval-set-moved                the eval commit is not the one these artifacts were scored with
     harness-fingerprint-changed   the harness that produced the transcripts is gone
-    gt-revision-moved             the grading ground truth was revised since the upload
-    eval-revision-moved           the eval set was edited IN PLACE since the upload (same
-                                  .eval_set_id, different rubrics — the run's `eval_revision`
-                                  from run_summary.json vs get_artifact_meta's detail.eval_revision)
+    eval-revision-moved           the eval set's revision moved since the upload (the run's
+                                  `eval_revision` from run_summary.json vs get_artifact_meta's detail.eval_revision)
     backend-build-moved           the BACKEND that generated and judged was redeployed between
                                   the pin and this check (`backend_identity().build_id`)
 
@@ -54,11 +61,11 @@ Three more stalenesses have no on-disk tell at all, and all are declared rather 
     run-superseded   a fresh RUN supersedes the saved artifacts while every coordinate above
                      still matches (an env fix changes no marker and no harness file);
                      `lane_pin.py stale` records it
-    set-adopted      the qualification scenarios were ADOPTED into the final set and the eval
-                     set relinked to it: the frame's set ids move while the recording behind
+    set-adopted      the qualification scenarios were ADOPTED into the final set and the frame
+                     moved onto its commits: the frame's commits move while the recording behind
                      them does not; `lane_pin.py adopt` records it
-    set-relinked     the final set was generated FRESH (adoption refused) and the eval set
-                     relinked to it: the ids move AND the recording shares no scenario with the
+    set-relinked     the final set was generated FRESH (adoption refused) and the frame moved onto
+                     its commits: they move AND the recording shares no scenario with the
                      set they now name; `lane_pin.py relink` records it
 
 `adopt` and `relink` exist because leaving the pin alone was worse in both directions. Left
@@ -76,14 +83,14 @@ fresh; a landing re-run deletes them and marks the pin stale; a rejoin rewrites 
 writing.
 
 Usage:
-    lane_pin.py write --scenario-set-id <id> --eval-set-id <id> --run-upload-id <id> \
-        [--gt-revision N] [--eval-revision <hex>] [--harness-fingerprint <hex>] [--corpus-id <id>[,<id>]] \
+    lane_pin.py write --scenario-sha <sha> --eval-sha <sha> --run-upload-id <id> \
+        [--eval-revision <hex>] [--harness-fingerprint <hex>] [--corpus-id <id>[,<id>]] \
         [--backend-build <build_id>] [--out-dir "$OUT"]
-    lane_pin.py check [--gt-revision N] [--eval-revision <hex>] [--set-corpus-ids a,b] [--backend-build <build_id>]
+    lane_pin.py check [--eval-revision <hex>] [--set-corpus-ids a,b] [--backend-build <build_id>]
                       [--refusing-only]                              # 0 = FRESH, 3 = STALE, 2 = unreadable
     lane_pin.py stale [--reason run-superseded]
-    lane_pin.py adopt  [--scenario-set-id <id>] [--eval-set-id <id>]   # defaults: the markers
-    lane_pin.py relink [--scenario-set-id <id>] [--eval-set-id <id>]   # same, for a FRESH final set
+    lane_pin.py adopt  [--scenario-sha <sha>] [--eval-sha <sha>]       # defaults: the commits the workspace names
+    lane_pin.py relink [--scenario-sha <sha>] [--eval-sha <sha>]       # same, for a FRESH final set
     lane_pin.py scope                                                  # the qualification-scope block, derived
 
 EXIT CODES (`check`)
@@ -136,6 +143,10 @@ PIN = '.eval_lane_pin.json'
 REFUSING = 'REFUSING'
 WARN = 'WARN'
 
+#: The pin holds the id of a set and no commit for it, from before sets were named by commit. Detected, not declared: the pin says
+#: nothing of the sort itself.
+PREDATES_COMMITS = 'pin-predates-commits'
+
 #: The drift `check` detects by reading the current state → its WEIGHT. Ordered coarsest-first,
 #: which is the order `check` reports them in, so the reason names the reason to act rather than a
 #: symptom of it.
@@ -149,10 +160,11 @@ WARN = 'WARN'
 #: longer existed — exit 0 where the same frame with the corpus id left alone exits 5. A new axis
 #: can no longer be added without stating what it costs.
 REASONS: dict[str, str] = {
+    PREDATES_COMMITS: REFUSING,
+    'workspace-moved': REFUSING,
     'scenario-set-moved': REFUSING,
     'corpus-moved': WARN,
     'harness-fingerprint-changed': REFUSING,
-    'gt-revision-moved': WARN,
     'eval-set-moved': WARN,
     'eval-revision-moved': WARN,
     # LAST because coarseness orders by "which reason best explains the others", and a redeploy
@@ -183,7 +195,7 @@ SET_LINEAGES = (LINEAGE_ADOPT, LINEAGE_RELINK)
 #: The corpus axis had something to compare against and one SIDE could not be read. Not drift and
 #: not freshness — the third answer, which this frame did not have. Every other axis can honestly
 #: say nothing when a side is unknown, because its reference IS the pin: if the pin recorded no
-#: `gt_revision`, no comparison was ever asked for. The corpus axis is the one with a reference
+#: `eval_revision`, no comparison was ever asked for. The corpus axis is the one with a reference
 #: that arrives from OUTSIDE the pin (`--set-corpus-ids`, the set's own `detail.corpus_ids`), so
 #: "the caller asked and the workdir cannot answer" is a real state, and reporting it as FRESH
 #: told the operator their recording stands on the corpus the set does. The backend's twin
@@ -201,7 +213,7 @@ UNKNOWN_CORPUS = 'corpus-unknown'
 #: no network call, so the build arrives as a CLI argument, and a failed identity fetch, a 401, or a
 #: backend that predates `build_id` all hand it `''`. Compared as a value, `''` is unequal to every
 #: real build, so the frame would report `backend-build-moved` on every check for the rest of the
-#: build — the exact failure `cmd_write` already refuses for an empty `scenario_set_id`. `write`
+#: build — the exact failure `cmd_write` already refuses for an empty `scenario_sha`. `write`
 #: normalizes an empty (or unsubstituted-placeholder) build to `unknown`; both sides read it as
 #: "nobody looked".
 UNKNOWN_BACKEND = 'backend-unknown'
@@ -286,17 +298,15 @@ def _workdir(explicit: str | None) -> Path:
     return harness_fingerprint.resolve_workdir(explicit)
 
 
-def _marker(workdir: Path, name: str) -> str | None:
-    """A marker's one line; a committed id through `read_id.py`, which takes its copies in CI's order."""
-    import read_id  # noqa: PLC0415 - sibling script: the one reader of the committed ids
+def _suite_shas(workdir: Path) -> dict[str, str | None]:
+    """`{scenarios, evals}` commits the workspace names, each None when it names none; the manifest is read once.
 
-    if name in read_id.MARKER_KINDS:
-        return read_id.committed_id(workdir, read_id.MARKER_KINDS[name])
-    try:
-        value = (workdir / name).read_text(encoding='utf-8').strip()
-    except OSError:
-        return None
-    return value or None
+    A scenario set or an eval set the workspace names has a commit: that is its coordinate. `read_id.py` takes the copies in the
+    order CI reads them.
+    """
+    import read_id  # noqa: PLC0415 - sibling script: the one reader of the commits a workspace names
+
+    return read_id.shas(workdir, ('scenarios', 'evals'))
 
 
 def _current_fingerprint(workdir: Path) -> str:
@@ -365,7 +375,7 @@ def build_stamp(value: object) -> str | None:
 
     * `''` — the identity fetch failed, answered 401, or this backend predates `build_id`. The
       documented invocation reads it with a command substitution, which yields `''` on every one
-      of those, exactly as `$(cat .scenario_set_id)` does for a missing marker.
+      of those, exactly as `$(cat .scenario_sha)` does for a missing marker.
     * `unknown` — read back off a pin `write` normalized, or handed straight through by a caller
       that had already normalized it.
     * `<build_id>` — an UNSUBSTITUTED placeholder. Every MCP-derived argument in this plugin is
@@ -518,7 +528,82 @@ def cannot_tell(pin: dict, workdir: Path, set_corpus_ids: list[str] | None,
     return {reason: why for reason, why in answers if why is not None}
 
 
-def moved_coordinates(pin: dict, workdir: Path, gt_revision: int | None, eval_revision: str | None = None,
+#: Each set a pin names: `(label, kind, the pin's id key, the pin's commit key, the reason its movement is reported under)`.
+_SETS = (('scenario set', 'scenarios', 'scenario_set_id', 'scenario_sha', 'scenario-set-moved'),
+         ('eval set', 'evals', 'eval_set_id', 'eval_sha', 'eval-set-moved'))
+
+
+def _current_ids(workdir: Path) -> dict[str, str | None]:
+    """The ids the workspace holds for its scenario and eval sets, None for a kind it holds none or one that cannot be read."""
+    import read_id  # noqa: PLC0415 - sibling script: the one reader of the ids an unlinked workspace holds
+
+    try:
+        return read_id.held_ids(workdir, ('scenarios', 'evals'))
+    except read_id.ConflictError:
+        return {'scenarios': None, 'evals': None}
+
+
+def _set_axes(pin: dict, workdir: Path, named: dict[str, str | None]) -> dict[str, tuple[object, object]]:
+    """`{reason: (pinned, current)}` for the set axes, where `named` is the commit the workspace names for each kind.
+
+    A pin that names a set by commit compares the commit. A pin written before commits holds the set's id and no commit, and is
+    read by what the workspace holds now:
+
+    * a commit: the pin's id is mapped to its commit through `artifacts/linked_ids.json`, and the commits are compared; an id the
+      link does not hold has no commit to compare, so the pin predates commits (it cannot say whether the recording still matches
+      the set), and the refusal names `artifact_link.py ensure`;
+    * only an id: the folder is still entirely as the update found it, and the ids are compared;
+    * nothing: there is nothing to compare the id with, so the pin predates commits.
+
+    A side that is missing never turns the comparison off; the pin is refused or compared."""
+    import linked_ids  # noqa: PLC0415 - sibling script: the commits the ids of old runs became
+
+    held = _current_ids(workdir)
+    document = linked_ids.load(workdir / 'artifacts')
+    axes: dict[str, tuple[object, object]] = {'scenario-set-moved': (pin.get('scenario_sha'), named['scenarios']),
+                                              'eval-set-moved': (pin.get('eval_sha'), named['evals'])}
+    predating: list[str] = []
+    for label, kind, id_key, sha_key, reason in _SETS:
+        pinned_id = pin.get(id_key)
+        if pin.get(sha_key) or not (isinstance(pinned_id, str) and pinned_id.strip()):
+            continue
+        if named[kind] is not None:
+            linked = linked_ids.sha_of(document, kind, pinned_id)
+            if linked is None:
+                predating.append(f'{label} {pinned_id}')
+            axes[reason] = (linked, named[kind])
+        elif held[kind] is not None:
+            axes[reason] = (pinned_id, held[kind])
+        else:
+            predating.append(f'{label} {pinned_id}')
+    axes[PREDATES_COMMITS] = (' and '.join(predating) if predating else None, 'no commit it maps to' if predating else None)
+    return axes
+
+
+def _link_command(workdir: Path) -> str:
+    """The one command that links the workspace the pin was written for."""
+    import read_id  # noqa: PLC0415 - sibling script: the command that links a workspace
+
+    return read_id.link_command(workdir)
+
+
+def _workspace_axis(pin: dict, workdir: Path) -> tuple[object, object]:
+    """`(the workspace the pin was written under, the workspace the workdir belongs to)`; None for a side that cannot be read.
+
+    A pin without `workspace_id` makes no claim about the workspace, and a bench that has never minted one has nothing to compare."""
+    pinned = pin.get('workspace_id')
+    if not isinstance(pinned, str) or not pinned:
+        return None, None
+    import read_id  # noqa: PLC0415 - sibling script: the conflict a manifest can hold
+    import workspace_id  # noqa: PLC0415 - sibling script: the one builder of the workspace id
+
+    try:
+        return pinned, workspace_id.existing_workspace_of(workdir)
+    except (workspace_id.Refused, read_id.ConflictError, OSError, ValueError):
+        return pinned, None
+
+
+def moved_coordinates(pin: dict, workdir: Path, eval_revision: str | None = None,
                       set_corpus_ids: list[str] | None = None, backend_build: str | None = None,
                       backend_source: str | None = None) -> dict[str, tuple[object, object]]:
     """EVERY detected coordinate that moved — `{reason: (pinned, current)}`, in `REASONS` order.
@@ -528,13 +613,16 @@ def moved_coordinates(pin: dict, workdir: Path, gt_revision: int | None, eval_re
     regenerated scenario set would otherwise hide the fact that the harness is gone too. Both
     values ride along so the refusal can NAME them rather than restate the reason.
     """
+    named = _suite_shas(workdir)
+    sets = _set_axes(pin, workdir, named)
     checks = {
-        'scenario-set-moved': (pin.get('scenario_set_id'), _marker(workdir, '.scenario_set_id')),
+        PREDATES_COMMITS: sets[PREDATES_COMMITS],
+        'workspace-moved': _workspace_axis(pin, workdir),
+        'scenario-set-moved': sets['scenario-set-moved'],
         'corpus-moved': _corpus_axis(pin, workdir, set_corpus_ids),
         'harness-fingerprint-changed': (pin.get('harness_fingerprint'), _current_fingerprint(workdir)),
-        'gt-revision-moved': (pin.get('gt_revision'), gt_revision),
-        'eval-set-moved': (pin.get('eval_set_id'), _marker(workdir, '.eval_set_id')),
-        # The judge-side axis: an in-place rubric edit keeps .eval_set_id and moves this.
+        'eval-set-moved': sets['eval-set-moved'],
+        # The judge-side axis: an in-place rubric edit keeps .eval_sha and moves this.
         'eval-revision-moved': (pin.get('eval_revision'), eval_revision),
         # The BACKEND axis. Both sides go through `build_stamp`, so `''`, `unknown` and
         # an unsubstituted `<build_id>` all read as None here and land in the "an unknown side is
@@ -595,7 +683,7 @@ def declared_staleness(pin: dict) -> tuple[str, str] | None:
     return (recorded if recorded in DECLARED_REASONS else UNKNOWN_DECLARED), recorded
 
 
-def _reported_reasons(pin: dict, workdir: Path, gt_revision: int | None, eval_revision: str | None,
+def _reported_reasons(pin: dict, workdir: Path, eval_revision: str | None,
                       set_corpus_ids: list[str] | None, backend_build: str | None = None,
                       backend_source: str | None = None) -> list[str]:
     """Every reason this frame reports, detected then declared then cannot-tell.
@@ -606,14 +694,14 @@ def _reported_reasons(pin: dict, workdir: Path, gt_revision: int | None, eval_re
     regenerated set unreachable from that moment on. The two cannot-tells are last and weakest: a
     measured move and a declaration both outrank "cannot tell".
     """
-    reasons = list(moved_coordinates(pin, workdir, gt_revision, eval_revision, set_corpus_ids, backend_build, backend_source))
+    reasons = list(moved_coordinates(pin, workdir, eval_revision, set_corpus_ids, backend_build, backend_source))
     if (declared := declared_staleness(pin)) is not None:
         reasons.append(declared[0])
     reasons.extend(cannot_tell(pin, workdir, set_corpus_ids, backend_build, backend_source))
     return reasons
 
 
-def staleness(pin: dict, workdir: Path, gt_revision: int | None, eval_revision: str | None = None,
+def staleness(pin: dict, workdir: Path, eval_revision: str | None = None,
               set_corpus_ids: list[str] | None = None, backend_build: str | None = None,
               backend_source: str | None = None) -> str | None:
     """The reason this frame stopped holding — the HEAVIEST one — or None while it still holds.
@@ -631,17 +719,30 @@ def staleness(pin: dict, workdir: Path, gt_revision: int | None, eval_revision: 
     `backend_build` is the same shape of argument and the same rule: absent, the backend axis is
     not asked and reports nothing at all — never `backend-unknown` at a caller that predates it.
     """
-    return heaviest(_reported_reasons(pin, workdir, gt_revision, eval_revision, set_corpus_ids, backend_build, backend_source))
+    return heaviest(_reported_reasons(pin, workdir, eval_revision, set_corpus_ids, backend_build, backend_source))
+
+
+def _own_workspace(workdir: Path) -> str:
+    """The workspace id the workdir's commits belong to, minted with the bench when it has none. Raises `workspace_id.Refused`."""
+    import read_id  # noqa: PLC0415 - sibling script: the conflict a manifest can hold
+    import workspace_id  # noqa: PLC0415 - sibling script: the one builder of the workspace id
+
+    try:
+        return workspace_id.workspace_of(workdir)
+    except (OSError, ValueError, read_id.ConflictError) as exc:
+        raise workspace_id.Refused(str(exc)) from exc
 
 
 def cmd_write(args: argparse.Namespace) -> int:
+    import workspace_id  # noqa: PLC0415 - sibling script
+
     workdir = _workdir(args.workdir)
     # argparse's `required=True` accepts an EMPTY string, and the documented invocation reads each
-    # id with `$(cat "$WORKDIR/.scenario_set_id")` — which yields '' whenever the marker is missing
-    # (a bundle run, a named-env mismatch, a refused resolver). An empty pinned id then compares
+    # id with `$(cat "$WORKDIR/.scenario_sha")` — which yields '' whenever the marker is missing
+    # (a bundle run, a named-workspace mismatch, a refused resolver). An empty pinned id then compares
     # unequal to every real one, so the frame reports `scenario-set-moved` on EVERY check for the
     # rest of the build, citing a regeneration that never happened and stopping the eval lane cold.
-    missing = [name for name in ('scenario_set_id', 'eval_set_id', 'run_upload_id') if not str(getattr(args, name) or '').strip()]
+    missing = [name for name in ('scenario_sha', 'eval_sha', 'run_upload_id') if not str(getattr(args, name) or '').strip()]
     if missing:
         print(
             f'lane_pin write: refusing to pin an EMPTY {", ".join(missing)} — the marker file it was read from is '
@@ -649,6 +750,11 @@ def cmd_write(args: argparse.Namespace) -> int:
             'for the whole build on a regeneration that never happened.',
             file=sys.stderr,
         )
+        return _EXIT_UNREADABLE
+    try:
+        workspace = _own_workspace(workdir)
+    except workspace_id.Refused as exc:
+        print(f'lane_pin write: refusing to pin a frame with no workspace id — {exc}', file=sys.stderr)
         return _EXIT_UNREADABLE
     fingerprint = args.harness_fingerprint or _current_fingerprint(workdir)
     # The corpora the recording stood on, read through the ONE shared reader so a
@@ -658,10 +764,11 @@ def cmd_write(args: argparse.Namespace) -> int:
     declared = [c.strip() for c in (args.corpus_id or '').split(',') if c.strip()]
     coordinate = frozenset(declared) if declared else corpus_coordinate.corpus_coordinate(workdir)
     pin = {
-        'scenario_set_id': args.scenario_set_id,
-        'eval_set_id': args.eval_set_id,
+        # The workspace the commits below were made under: the same sha under another workspace names other data.
+        'workspace_id': workspace,
+        'scenario_sha': args.scenario_sha,
+        'eval_sha': args.eval_sha,
         'run_upload_id': args.run_upload_id,
-        'gt_revision': args.gt_revision,
         'eval_revision': args.eval_revision or None,
         'harness_fingerprint': fingerprint,
         'corpus_ids': sorted(coordinate) if coordinate else None,
@@ -692,7 +799,7 @@ def cmd_write(args: argparse.Namespace) -> int:
         'pinned_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
     }
     _rewrite(workdir, pin)
-    print(f'pinned {workdir / PIN} — scenario {pin["scenario_set_id"]} · eval {pin["eval_set_id"]} · upload {pin["run_upload_id"]}')
+    print(f'pinned {workdir / PIN} — scenario {pin["scenario_sha"]} · eval {pin["eval_sha"]} · upload {pin["run_upload_id"]}')
     if pin['backend_build'] == UNKNOWN:
         # LOUD, because the normalization is what stops a blank build from reporting drift on every
         # later check — and a silent normalization would leave the operator believing the arc is
@@ -720,7 +827,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     # not drift — the same normalization `write` applies.
     set_corpus_ids = [c.strip() for c in (args.set_corpus_ids or '').split(',') if c.strip()] or None
     try:
-        moved = moved_coordinates(pin, workdir, args.gt_revision, args.eval_revision or None, set_corpus_ids, args.backend_build, args.backend_source)
+        moved = moved_coordinates(pin, workdir, args.eval_revision or None, set_corpus_ids, args.backend_build, args.backend_source)
     except OSError as exc:
         print(f'UNREADABLE — the harness fingerprint cannot be computed ({exc}); a frame that cannot be checked is not fresh.', file=sys.stderr)
         return _EXIT_UNREADABLE
@@ -761,6 +868,10 @@ def cmd_check(args: argparse.Namespace) -> int:
 
     lines = [f'MOVED (judgement only) {headline}' if judgement_only else f'STALE {headline}']
     for reason, (reference, current) in moved.items():
+        if reason == PREDATES_COMMITS:
+            lines.append(f'  {reason}: the pin holds the {reference} and no commit. Run {_link_command(workdir)}, then write a new pin at the next upload '
+                         f'(`lane_pin.py write`){_weighed(reason)}')
+            continue
         label = "the set's corpus_ids" if reason == 'corpus-moved' and from_the_set else 'pinned'
         lines.append(f'  {reason}: {label} {reference} · current {current}{_weighed(reason)}')
     if declared is not None:
@@ -815,9 +926,10 @@ def _repoint(args: argparse.Namespace, reason: str) -> int:
             'relink; write the pin at the next upload.',
         )
         return 0
-    scenario_set_id = args.scenario_set_id or _marker(workdir, '.scenario_set_id')
-    eval_set_id = args.eval_set_id or _marker(workdir, '.eval_set_id')
-    if not scenario_set_id or not eval_set_id:
+    named = _suite_shas(workdir) if not (args.scenario_sha and args.eval_sha) else {}
+    scenario_sha = args.scenario_sha or named.get('scenarios')
+    eval_sha = args.eval_sha or named.get('evals')
+    if not scenario_sha or not eval_sha:
         print(
             f'lane_pin {verb}: refusing to re-point the frame at an EMPTY set id — pass it explicitly, or '
             'write the marker first. A blank id fails every later check as "moved", citing a regeneration '
@@ -839,8 +951,12 @@ def _repoint(args: argparse.Namespace, reason: str) -> int:
         except OSError as exc:
             print(f'lane_pin {verb}: refusing to record the run — the harness fingerprint cannot be computed ({exc}).', file=sys.stderr)
             return _EXIT_UNREADABLE
-    pin['scenario_set_id'] = scenario_set_id
-    pin['eval_set_id'] = eval_set_id
+    pin['scenario_sha'] = scenario_sha
+    pin['eval_sha'] = eval_sha
+    import workspace_id  # noqa: PLC0415 - sibling script
+
+    with contextlib.suppress(workspace_id.Refused):  # a workdir that builds no workspace id keeps the pin's own
+        pin['workspace_id'] = _own_workspace(workdir)
     if run_upload:
         # THE FINAL POPULATION'S OWN RUN: the recording now describes the shipped set, so nothing
         # is declared stale, and `anchor` reads this run's final-stage diagnostics.
@@ -852,12 +968,11 @@ def _repoint(args: argparse.Namespace, reason: str) -> int:
             'final_run_upload_id': run_upload.strip(),
             'out_dir': args.out_dir or os.environ.get('OUT'),
             'eval_revision': args.eval_revision or None,
-            'gt_revision': None,
             'set_lineage': lineage,
             'pinned_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         })
         _rewrite(workdir, pin)
-        print(f'{verb}ed — scenario {scenario_set_id} · eval {eval_set_id} · recording: the final-population run {pin["run_upload_id"]}')
+        print(f'{verb}ed — scenario {scenario_sha} · eval {eval_sha} · recording: the final-population run {pin["run_upload_id"]}')
         return 0
     # A re-point with no run names a set nothing has run yet, whatever an earlier call recorded.
     pin.pop('final_run_upload_id', None)
@@ -887,7 +1002,7 @@ def _repoint(args: argparse.Namespace, reason: str) -> int:
     # `run-superseded`.
     recorded = pin['stale_reason']
     how = f'kept the earlier {recorded}' if kept else f'declared {recorded}'
-    print(f'{verb}ed — scenario {scenario_set_id} · eval {eval_set_id} · STALE ({how}) until a run of the relinked set is uploaded')
+    print(f'{verb}ed — scenario {scenario_sha} · eval {eval_sha} · STALE ({how}) until a run of the relinked set is uploaded')
     return 0
 
 
@@ -1239,14 +1354,14 @@ def cmd_scope(args: argparse.Namespace) -> int:
     # whatever its weight: a refusing one voids the recording, a warn one moves the judgement of
     # it, and a report that mentions neither is the one that reads clean.
     try:
-        for reason, (pinned, current) in moved_coordinates(pin, workdir, None).items():
+        for reason, (pinned, current) in moved_coordinates(pin, workdir).items():
             limits.append(f'{reason} SINCE the pin ({weight(reason).lower()}): pinned {pinned} · current {current}.')
     except OSError as exc:
         limits.append(f'the harness fingerprint could not be recomputed ({exc}), so whether the harness still stands was not checked.')
     lines = [
         '### Qualification scope',
         f'- client pin: {_client_pin(workdir)}',
-        f'- sets now named: scenario {pin.get("scenario_set_id") or UNKNOWN} · eval {pin.get("eval_set_id") or UNKNOWN}',
+        f'- sets now named: scenario {pin.get("scenario_sha") or UNKNOWN} · eval {pin.get("eval_sha") or UNKNOWN}',
         # Everything below describes the RECORDING, which after an adopt/relink is not a run of the
         # sets above. Two labels rather than one list, so the reader cannot attach the build to the
         # final set by proximity — see the declared-staleness limitation.
@@ -1504,9 +1619,9 @@ FINAL_DIAGNOSTICS = 'suite_diagnostics_final.json'
 FINAL_RUN_NOT_UPLOADED = 'final_run_not_uploaded'
 
 
-def _run_scenario_set_ids(run_dir: Path | None) -> set[str]:
-    """The scenario sets a run's conversations were judged against: each top-level item's `verdicts.json`
-    `judged_against.scenario_set_id`. Items that cannot be read say nothing."""
+def _run_scenario_shas(run_dir: Path | None) -> set[str]:
+    """The scenario commits a run's conversations were judged against: each top-level item's `verdicts.json`
+    `judged_against.scenario_sha`. Items that cannot be read say nothing."""
     if run_dir is None or not run_dir.is_dir():
         return set()
     import verdicts_file  # noqa: PLC0415 - sibling script, the one verdicts reader
@@ -1516,7 +1631,7 @@ def _run_scenario_set_ids(run_dir: Path | None) -> set[str]:
         if not verdicts_file.exists(item):
             continue
         try:
-            set_id = verdicts_file.judged_against(verdicts_file.read(item)).get('scenario_set_id')
+            set_id = verdicts_file.judged_against(verdicts_file.read(item)).get('scenario_sha')
         except verdicts_file.VerdictsError:
             continue
         if isinstance(set_id, str) and set_id:
@@ -1528,13 +1643,13 @@ def final_run_not_uploaded(pin: dict | None, run_dir: Path | None, stage: str | 
     """Whether a relinked set's own final run is scored on disk but no upload of it was recorded.
 
     `final_run_upload_id` is written only by `relink --run-upload`, so outside a relink a missing id is normal. The
-    run must be of the shipped set (every readable `verdicts.json` judged against `pin['scenario_set_id']`): a final
+    run must be of the shipped set (every readable `verdicts.json` judged against `pin['scenario_sha']`): a final
     run of an earlier set may well have been uploaded, for that set.
     """
     if pin is None or stage != 'final' or not _relinked(pin) or pin.get('final_run_upload_id'):
         return False
-    set_id = pin.get('scenario_set_id')
-    return isinstance(set_id, str) and bool(set_id) and _run_scenario_set_ids(run_dir) == {set_id}
+    set_id = pin.get('scenario_sha')
+    return isinstance(set_id, str) and bool(set_id) and _run_scenario_shas(run_dir) == {set_id}
 
 
 def read_diagnostics(path: Path | None, pin: dict) -> tuple[dict | None, str | None]:
@@ -1546,7 +1661,7 @@ def read_diagnostics(path: Path | None, pin: dict) -> tuple[dict | None, str | N
     report, digest = _load_report(path)
     if report is None or report.get('run_upload_id') != pin.get('final_run_upload_id'):
         return None, digest
-    if report.get('scenario_set_id') not in (None, pin.get('scenario_set_id')):
+    if report.get('scenario_sha') not in (None, pin.get('scenario_sha')):
         return None, digest
     return _final_gate(report), digest
 
@@ -1600,7 +1715,7 @@ def cmd_anchor(args: argparse.Namespace) -> int:
     # The same detected drift `scope` lists as limitations, so the rung cannot license a recording the
     # scope block beside it calls void.
     try:
-        moved = moved_coordinates(pin, workdir, None) if pin is not None else {}
+        moved = moved_coordinates(pin, workdir) if pin is not None else {}
     except OSError:
         moved = None
     # Which run the Agent line reads (below), read here too: a relinked set's final run on disk with no upload recorded.
@@ -1732,10 +1847,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest='cmd', required=True)
 
     write = sub.add_parser('write', help='pin the frame these run artifacts were recorded in')
-    write.add_argument('--scenario-set-id', required=True)
-    write.add_argument('--eval-set-id', required=True)
+    write.add_argument('--scenario-sha', required=True, help='the scenario commit')
+    write.add_argument('--eval-sha', required=True, help='the eval commit')
     write.add_argument('--run-upload-id', required=True)
-    write.add_argument('--gt-revision', type=int, default=None, help='from the score_run result (0 is real, not absent)')
     write.add_argument('--eval-revision', default=None, help="the run's eval_revision from run_summary.json (the runner copies it off finalize)")
     write.add_argument('--harness-fingerprint', default=None, help='defaults to recomputing it here')
     write.add_argument('--corpus-id', default=None,
@@ -1755,10 +1869,9 @@ def main(argv: list[str] | None = None) -> int:
     write.set_defaults(func=cmd_write)
 
     check = sub.add_parser('check', help='does the pinned frame still hold?')
-    check.add_argument('--gt-revision', type=int, default=None, help='the revision the last score_run reported')
-    check.add_argument('--eval-revision', default=None, help="the eval set's CURRENT revision (get_artifact_meta(id=<eval_set_id>).detail.eval_revision)")
+    check.add_argument('--eval-revision', default=None, help="the eval set's CURRENT revision (get_artifact_meta(workspace_id=<workspace id>, kind='evals', sha=<eval sha>).detail.eval_revision)")
     check.add_argument('--set-corpus-ids', default=None,
-                       help='comma-joined corpus ids the SET stands on (get_artifact_meta(id=<set>).detail.corpus_ids); one of '
+                       help='comma-joined corpus ids the SET stands on (get_artifact_meta(workspace_id=<workspace id>, kind="scenarios", sha=<scenario sha>).detail.corpus_ids); one of '
                             'them that the workdir no longer attaches is corpus-moved')
     check.add_argument('--backend-build', default=None,
                        help="the backend's CURRENT image build (backend_identity().build_id). Omit it and the axis is not "
@@ -1788,8 +1901,8 @@ def main(argv: list[str] | None = None) -> int:
         ('relink', cmd_relink, 'the final set was generated FRESH (adoption refused)'),
     ):
         repoint = sub.add_parser(verb, help=f're-point the frame at the relinked set — {blurb} — declared stale until it is run')
-        repoint.add_argument('--scenario-set-id', default=None, help='defaults to $WORKDIR/.scenario_set_id')
-        repoint.add_argument('--eval-set-id', default=None, help='defaults to $WORKDIR/.eval_set_id')
+        repoint.add_argument('--scenario-sha', default=None, help='defaults to the commit the workspace names')
+        repoint.add_argument('--eval-sha', default=None, help='defaults to the commit the workspace names')
         if verb == 'relink':
             repoint.add_argument('--run-upload', default=None,
                                  help="the fresh final set's OWN run upload: the recording now describes the shipped set")

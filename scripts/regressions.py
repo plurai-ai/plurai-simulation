@@ -2273,7 +2273,7 @@ def _metadata_block(envelope: Any) -> dict[str, Any]:
         return envelope
     raise Refused(
         f'no {METADATA_KEY!r} in this envelope and no {SHIPPED_KEY!r} at its top level, so nothing here says what the '
-        f'set carries. Pass the answer of get_artifact_meta(id=<the final scenario_set_id>), its {"detail"!r} block, or '
+        f'set carries. Pass the answer of get_artifact_meta(workspace_id=<workspace id>, kind="scenarios", sha=<the final scenarios commit>), its {"detail"!r} block, or '
         f'the {METADATA_KEY} block itself. A shape this cannot read is never reported as "every regression shipped".'
     )
 
@@ -4018,7 +4018,7 @@ def _ledger_owner(row: Mapping[str, Any]) -> str | None:
 
 
 def ledger_obligations(payload: Any) -> list[dict[str, Any]] | None:
-    """The rows of an eval set's ``detail.obligations`` coverage ledger (its ``job_status`` payload), in ledger order;
+    """The rows of an eval commit's ``detail.obligations`` coverage ledger (its ``get_artifact_meta`` answer), in ledger order;
     None when the payload carries no such list (another envelope): that is no ledger, never an empty one."""
     detail = payload.get('detail') if isinstance(payload, dict) else None
     rows = detail.get('obligations') if isinstance(detail, dict) else None
@@ -5043,10 +5043,14 @@ def _samples(path: Path) -> dict[str, Any]:
     return doc
 
 
-def sample_payload(folder: Path, samples: dict[str, Any], *, eval_set_id: str | None = None, owner: str | None = None) -> dict[str, Any]:
-    """The ``score_sampled_replies`` arguments for a folder's valid samples: ``eval_set_id`` (when given),
-    ``owner``, ``folder_files`` and ``replies``. The owner is the eval set's ledger owner when the caller
-    has one, else the paragraph's **Probe** policy — at record time the ledger does not yet name one."""
+def sample_payload(
+    folder: Path, samples: dict[str, Any], *, workspace_id: str, eval_sha: str, owner: str | None = None,
+) -> dict[str, Any]:
+    """The ``score_sampled_replies`` arguments for a folder's valid samples: the eval set (``workspace_id`` + ``eval_sha``),
+    ``owner``, ``folder_files`` and ``replies``. The owner is the eval set's ledger owner when the caller has one, else the
+    paragraph's **Probe** policy — at record time the ledger does not yet name one."""
+    if not workspace_id or not eval_sha:
+        raise Refused('the eval set is named by `workspace_id` and `eval_sha` together.')
     roles = folder / ROLES_FILENAME
     owner = owner or (probe_policy(roles.read_text(encoding='utf-8')) if roles.is_file() else None)
     if owner is None:
@@ -5055,7 +5059,7 @@ def sample_payload(folder: Path, samples: dict[str, Any], *, eval_set_id: str | 
     if not replies:
         raise Refused(f'{folder.name}: no valid sample to score. Confirm it with --samples alone; it is seen once.')
     files = {name: (folder / name).read_text(encoding='utf-8') for name in SCORED_FOLDER_FILES if (folder / name).is_file()}
-    return {**({'eval_set_id': eval_set_id} if eval_set_id else {}), 'owner': owner, 'folder_files': files, 'replies': replies}
+    return {'workspace_id': workspace_id, 'eval_sha': eval_sha, 'owner': owner, 'folder_files': files, 'replies': replies}
 
 
 def recut_candidates(run_dir: Path, policy: str, *, exclude: tuple[str, int] | None) -> list[dict[str, Any]]:
@@ -5345,7 +5349,7 @@ _SOURCE_REGRESSION_DEFAULT = 'regression'
 
 
 def _regression_rows(payload: Any) -> list[dict[str, Any]]:
-    """The ``source: regression`` rows of an eval set's ``detail.obligations`` ledger, in ledger order."""
+    """The ``source: regression`` rows of an eval commit's ``detail.obligations`` ledger, in ledger order."""
     try:
         import plurai_contracts  # noqa: PLC0415 - beside this file; absent only when the file was copied out
 
@@ -5358,7 +5362,7 @@ def _regression_rows(payload: Any) -> list[dict[str, Any]]:
 
 
 def ledger_owners(payload: Any) -> dict[str, Any]:
-    """``{schema, eval_set_id, owners: {folder: owner}}`` from an eval set's ``job_status`` payload.
+    """``{schema, eval_sha, owners: {folder: owner}}`` from an eval commit's ``get_artifact_meta`` payload.
 
     The owner of a recorded regression is the ``owner`` of its ``detail.obligations`` ledger row
     (``source: regression``, ``contract_ref: <folder>``), which an edit commit keeps current. A row
@@ -5369,8 +5373,9 @@ def ledger_owners(payload: Any) -> dict[str, Any]:
         folder, owner = str(row.get('contract_ref') or '').strip('*` '), row.get('owner')
         if folder and isinstance(owner, str) and owner.strip():
             owners[folder] = owner.strip()
-    eval_set_id = payload.get('id') if isinstance(payload, dict) else None
-    return {'schema': REGRESSION_OWNERS_SCHEMA, 'eval_set_id': eval_set_id, 'owners': owners}
+    detail = payload.get('detail') if isinstance(payload, dict) else None
+    eval_sha = detail.get('sha') if isinstance(detail, dict) else None
+    return {'schema': REGRESSION_OWNERS_SCHEMA, 'eval_sha': eval_sha, 'owners': owners}
 
 
 def declined_regressions(payload: Any) -> list[dict[str, str]]:
@@ -5735,7 +5740,7 @@ def cmd_ledger_owners(args: argparse.Namespace) -> int:
         raw = sys.stdin.read() if str(args.payload) == '-' else args.payload.read_text(encoding='utf-8')
         payload = json.loads(raw)
     except (OSError, ValueError) as exc:
-        raise Refused(f'the job_status payload could not be read as JSON ({type(exc).__name__}: {exc}).') from exc
+        raise Refused(f'the get_artifact_meta answer could not be read as JSON ({type(exc).__name__}: {exc}).') from exc
     if args.declined:
         declined = declined_regressions(payload)
         print(json.dumps({'declined_regressions': declined} if declined else {}, ensure_ascii=False))
@@ -6266,7 +6271,7 @@ def cmd_sample_payload(args: argparse.Namespace) -> int:
     if args.recorded == (args.samples is not None):
         raise Refused('sample-payload scores either the samples a cut drew (the samples file) or the folder\'s recorded reply (--recorded): pass one.')
     samples = recorded_samples(args.folder) if args.recorded else _samples(args.samples)
-    print(json.dumps(sample_payload(args.folder, samples, eval_set_id=args.eval_set_id, owner=args.owner), ensure_ascii=False))
+    print(json.dumps(sample_payload(args.folder, samples, workspace_id=args.workspace_id, eval_sha=args.eval_sha, owner=args.owner), ensure_ascii=False))
     return 0
 
 
@@ -6509,7 +6514,7 @@ def build_parser() -> argparse.ArgumentParser:
     receipt.add_argument('--run', type=Path, help="the run dir read: its attribution and red_cell_audit.json say which check owns each "
                          "finding, and its audit is what each gap is read against")
     receipt.add_argument('--ledger', type=Path,
-                         help="the eval set's job_status payload JSON: its detail.obligations regression rows a folder may re-own (with --run); "
+                         help="the eval commit's get_artifact_meta answer JSON: its detail.obligations regression rows a folder may re-own (with --run); "
                               "unreadable, each finding's gap still mints")
     receipt.add_argument('--policies', type=Path,
                          help="the eval set's policies_config.yaml: a finding with a check minted already rewords it (`reword`), never a second")
@@ -6554,7 +6559,8 @@ def build_parser() -> argparse.ArgumentParser:
     payload.add_argument('samples', type=Path, nargs='?', help='the JSON verify_smoke.py --sample-cut wrote')
     payload.add_argument('--recorded', action='store_true',
                          help="score the folder's own recorded reply (its issue_turn.json) as the one sample: a minted check's fit check")
-    payload.add_argument('--eval-set-id', help='the eval set to score against; included in the printed arguments')
+    payload.add_argument('--workspace-id', required=True, help='the workspace whose evals score the samples')
+    payload.add_argument('--eval-sha', required=True, help='the eval commit to score against')
     payload.add_argument('--owner', help="the eval set ledger's owner for this folder, when it has one; the ROLES.md probe otherwise")
     payload.set_defaults(func=cmd_sample_payload)
 
@@ -6632,9 +6638,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     ledger = sub.add_parser(
         'ledger-owners',
-        help="print the owners file from an eval set's job_status: the ledger owner of each recorded regression",
+        help="print the owners file from an eval commit's get_artifact_meta answer: the ledger owner of each recorded regression",
     )
-    ledger.add_argument('payload', type=Path, help="the eval set's job_status JSON — a path, or - for stdin")
+    ledger.add_argument('payload', type=Path, help="the eval commit's get_artifact_meta JSON — a path, or - for stdin")
     ledger.add_argument(
         '--declined',
         action='store_true',

@@ -384,7 +384,7 @@ def carry(workdir: Path) -> dict[str, Any]:
     except (OSError, UnicodeDecodeError, ValueError):
         index = {}
     runs = {str(r.get('name')) for r in (index.get('runs') if isinstance(index, dict) else None) or []
-            if isinstance(r, dict) and saved.get('scenario_set') and r.get('scenario_set_id') == saved.get('scenario_set')}
+            if isinstance(r, dict) and saved.get('scenario_set') and (r.get('scenario_sha') or r.get('scenario_set_id')) == saved.get('scenario_set')}
     if not runs:
         out['notes'].append('no run of the handed-off scenario set is indexed: only the findings\' own scenarios are read')
     names = {str(e['name']) for e in pool}

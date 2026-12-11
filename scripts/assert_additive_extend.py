@@ -10,7 +10,7 @@ for what the newly linked suite leaves ungraded. The backend refuses a modified 
 publish — but "the backend says it refused" and "the file on my disk is additive" are two
 different claims, and only the second is the one the customer's mirror is about to become. A
 changed or missing policy here is a BACKEND DEFECT, not something to work around: stop, do not
-write `.eval_set_id`, and report it.
+record the new commit as `.eval_sha`, and report it.
 
 YAML-EQUAL, not byte-equal: the extension re-serializes the whole document, so key order and
 quoting legitimately move while the POLICY must not. Comparison is on the parsed bodies.
@@ -44,7 +44,7 @@ EXIT CODES
      policies are byte-for-byte the ones you have and the accounting now describes the suite
      that ships. Only reachable when both ledgers are supplied.
   4  additive but EMPTY — nothing was added and nothing else moved either. Not a defect, but not
-     a success: the suite's gap is still ungraded, and moving `.eval_set_id` would point it at a
+     a success: the suite's gap is still ungraded, and moving `.eval_sha` would point it at a
      copy of the old set.
   3  NOT additive — a policy changed or was removed (names on stderr). Backend defect: STOP.
   2  a file is missing / unreadable / not a policy mapping
@@ -183,8 +183,8 @@ def main(argv: list[str]) -> int:
         if changed:
             print(f'NOT ADDITIVE — {len(changed)} pre-existing policy(ies) CHANGED: {changed}', file=sys.stderr)
         print(
-            'Extend mode freezes the source set byte-for-byte, so this is a BACKEND DEFECT. Do NOT write the new id to '
-            '.eval_set_id — the customer would lose checks they have today. Keep the pre-extend set and report it.',
+            'Extend mode freezes the source set byte-for-byte, so this is a BACKEND DEFECT. Do NOT record the new commit as '
+            'the eval sha — the customer would lose checks they have today. Keep the pre-extend commit and report it.',
             file=sys.stderr,
         )
         if normalised:
@@ -224,7 +224,7 @@ def main(argv: list[str]) -> int:
         # nothing" must not read as "the extension covered the gap".
         print(
             'assert_additive_extend: the extension added NO policy. The set is unchanged, so the linked suite\'s '
-            'ungraded targets are STILL ungraded — do not move .eval_set_id, and read the extend job\'s warnings for why.',
+            'ungraded targets are STILL ungraded — do not move .eval_sha, and read the extend job\'s warnings for why.',
             file=sys.stderr,
         )
         print('additive=true added=0')

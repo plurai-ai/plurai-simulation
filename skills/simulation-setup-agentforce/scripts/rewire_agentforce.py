@@ -1756,13 +1756,13 @@ if (fault == null || {check}) {{
     raise RewireError(f'mock_envelope row {row["id"]!r}: a typed-output action cannot be checked against the view {view!r}')
 
 
-def health_script(env_id: str) -> str:
+def health_script(mock_address: str) -> str:
     """Anonymous Apex for `agentforce_mock_path.sh up`: it throws on anything but 200 so the CLI's exit code is the verdict."""
     rows, source = mock_envelope_rows()
     handler_error_key = _handler_error_tag_key(rows)
     self_test = '\n\n'.join(_self_test_block(row, handler_error_key) for row in rows)
-    return f"""// Proves the org reaches the deployed mock env through the Plurai backend with the token it holds.
-// The named credential's URL is the env root, so this appends only /health.
+    return f"""// Proves the org reaches the deployed mock of the env commit through the Plurai backend with the token it holds.
+// The named credential's URL is the mock's root, so this appends only /health.
 //
 // The block throws on anything but 200: `sf apex run` exits non-zero on a failed block, which is
 // what makes `agentforce_mock_path.sh up` stop rather than deploy an agent that cannot call out.
@@ -1774,7 +1774,7 @@ req.setEndpoint(endpoint);
 req.setMethod('GET');
 req.setTimeout(120000);
 
-System.debug('PLURAI_MOCK_HEALTH env_id={env_id}');
+System.debug('PLURAI_MOCK_HEALTH mock={mock_address}');
 System.debug('PLURAI_MOCK_HEALTH endpoint=' + endpoint);
 
 HttpResponse res = new Http().send(req);
@@ -1989,8 +1989,9 @@ def bundle_meta_xml(developer_name: str) -> str:
 # --- the environment the copy points at --------------------------------------------------------
 
 
-def mock_endpoint(base_url: str, env_id: str) -> str:
-    """The named credential's URL: the server base, path and all, plus the env root.
+def mock_endpoint(base_url: str, mock_address: str) -> str:
+    """The named credential's URL: the server base, path and all, plus the root of the mock of the env commit
+    (`/mock/<workspace id>/<env sha>`).
 
     Salesforce keeps a path a credential URL already carries, which is what lets the generated
     Apex stay static across envs.
@@ -2001,9 +2002,9 @@ def mock_endpoint(base_url: str, env_id: str) -> str:
     loopback = parts.hostname in {'localhost', '127.0.0.1', '::1'}
     if parts.scheme != 'https' and not loopback:
         raise RewireError(f'{base_url} is not https; Salesforce will not call out to it')
-    if not env_id:
-        raise RewireError("no mock env id; run the plugin's env generation, which records the id in .env_id")
-    return f'{base_url.rstrip("/")}/mock/{env_id}'
+    if not mock_address:
+        raise RewireError(NO_MOCK_ADDRESS)
+    return f'{base_url.rstrip("/")}/mock/{mock_address}'
 
 
 # --- writing the tree --------------------------------------------------------------------------
@@ -2090,7 +2091,7 @@ def sole_agent_file(bundle_dir: Path) -> Path:
     return sources[0]
 
 
-def generate(bundle_dir: Path, paths: Paths, *, base_url: str, env_id: str, workdir: Path, skip_complex_types: bool = False) -> RewirePlan:
+def generate(bundle_dir: Path, paths: Paths, *, base_url: str, mock_address: str, workdir: Path, skip_complex_types: bool = False) -> RewirePlan:
     """Emit the rewired copy, its Apex, and its credential metadata. The source bundle is read only.
 
     A left-real action is not callable in the copy unless every definition of it targets a known
@@ -2100,7 +2101,7 @@ def generate(bundle_dir: Path, paths: Paths, *, base_url: str, env_id: str, work
     (`check_harness`), is refused before anything is written.
     """
     source = sole_agent_file(bundle_dir)
-    endpoint = mock_endpoint(base_url, env_id)
+    endpoint = mock_endpoint(base_url, mock_address)
     typed_live = declared_host_effects(workdir)
 
     copy_text, plan = rewire_bundle(source.read_text(encoding='utf-8'), granted=_granted(workdir), typed_live=typed_live, skip_complex_types=skip_complex_types)
@@ -2129,7 +2130,7 @@ def generate(bundle_dir: Path, paths: Paths, *, base_url: str, env_id: str, work
 
     _write(paths.support_root / 'manifest' / 'package.xml', empty_package_xml())
     _write(paths.support_root / 'manifest' / 'destructiveChanges.xml', destructive_changes_xml(plan))
-    _write(paths.support_root / 'apex' / 'plurai_mock_health.apex', health_script(env_id))
+    _write(paths.support_root / 'apex' / 'plurai_mock_health.apex', health_script(mock_address))
     return plan
 
 
@@ -2511,7 +2512,7 @@ def probe(url: str, token: str, timeout: float = PROBE_TIMEOUT_SECONDS) -> str:
 def _resolve_workdir(project: Path) -> Path:
     """The plugin's simulation workdir under `project`.
 
-    `plurai_sim/` is the bare layout; with `envs/` and `.active-env` both present the active env's
+    `plurai_sim/` is the bare layout; with `envs/` and `.active-env` both present the active workspace's
     directory is the workdir instead. This mirrors the resolver the plugin's own skills source,
     reduced to the part that applies once the project root is already known — the lifecycle script
     runs long after the plugin is gone and cannot source it.
@@ -2552,14 +2553,28 @@ def located_agent_file(workdir: Path) -> Path | None:
         return None
 
 
-def _default_env_id(project: Path) -> str:
-    """The mock env id the plugin's env generation wrote to `.env_id` under the workdir.
+#: The path of a mock the backend runs for one commit of a workspace's env: `/mock/<workspace id>/<env sha>/`. The plugin writes the URL
+#: to `.mock_service_url` (`artifact_link.py mock-url --write`); the callout is addressed by the same two segments. This script ships
+#: standalone, so it spells the sha pattern itself instead of importing `artifact_address`.
+_MOCK_ADDRESS = re.compile(r'/mock/(?P<workspace>[^/?#\s]+)/(?P<sha>[0-9a-f]{40})(?:[/?#\s]|$)')
+NO_MOCK_ADDRESS = (
+    "no mock address; run the plugin's env generation, then `artifact_link.py mock-url --write`, which records the mock of the "
+    'env commit in .mock_service_url'
+)
 
-    The workdir is the only place read: under the named-env layout each env has its own file, and a
-    second location would let a stale root copy deploy the copy against an env nobody selected.
+
+def _default_mock_address(project: Path) -> str:
+    """`<workspace id>/<env sha>` from the commit-addressed mock URL the plugin wrote to `.mock_service_url` under the workdir.
+
+    The workdir is the only place read: under the named-workspace layout each env has its own file, and a
+    second location would let a stale root copy deploy the copy against an env nobody selected. A URL that names no
+    commit (a mock addressed by an id) gives no address.
     """
-    candidate = _resolve_workdir(project) / '.env_id'
-    return candidate.read_text(encoding='utf-8').strip() if candidate.is_file() else ''
+    candidate = _resolve_workdir(project) / '.mock_service_url'
+    if not candidate.is_file():
+        return ''
+    match = _MOCK_ADDRESS.search(candidate.read_text(encoding='utf-8').strip())
+    return f'{match["workspace"]}/{match["sha"]}' if match else ''
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -2567,11 +2582,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument('--project-dir', type=Path, default=None, help='the Agentforce project root (default: the working directory)')
     parser.add_argument('--bundle-dir', type=Path, default=None, help='the retrieved AiAuthoringBundle directory')
     parser.add_argument('--base-url', default='', help='the Plurai backend REST base the callout reaches; required whenever the tree is generated')
-    parser.add_argument('--env-id', default=None, help='mock env id (default: the .env_id file under the project dir)')
+    parser.add_argument('--mock-address', default=None, help='`<workspace id>/<env sha>` of the mock (default: the commit-addressed .mock_service_url under the workdir)')
     parser.add_argument('--skip-complex-types', action='store_true', help='leave an action real when its schema declares a type Apex cannot carry')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--names', action='store_true', help='print the generator names as shell assignments and exit')
-    mode.add_argument('--print-env-id', action='store_true', help='print the resolved mock env id and exit')
+    mode.add_argument('--print-mock-address', action='store_true', help='print the resolved mock address and exit')
     mode.add_argument('--paths', action='store_true', help='print the resolved project layout as shell assignments and exit')
     mode.add_argument('--credential-body', action='store_true', help='print the credential request body from PLURAI_TOKEN and exit')
     mode.add_argument('--granted', metavar='NAME', default=None, help="exit 0 iff the workdir's .host_effects_consent grants NAME, else 1")
@@ -2630,20 +2645,20 @@ def main(argv: list[str] | None = None) -> int:
             # second convention.
             print(path_assignments(project))
             return 0
-        if args.print_env_id:
-            # The lifecycle script needs the id for its health probe and asks for it here rather
-            # than reading `.env_id` itself, so the workdir layout is resolved in one place.
-            env_id = args.env_id if args.env_id is not None else _default_env_id(project)
-            if not env_id:
-                raise RewireError("no mock env id; run the plugin's env generation, which records the id in .env_id")
-            print(env_id)
+        if args.print_mock_address:
+            # The lifecycle script needs the address for its health probe and asks for it here rather
+            # than reading `.mock_service_url` itself, so the workdir layout is resolved in one place.
+            mock_address = args.mock_address if args.mock_address is not None else _default_mock_address(project)
+            if not mock_address:
+                raise RewireError(NO_MOCK_ADDRESS)
+            print(mock_address)
             return 0
         if args.names:
             print(name_assignments(args.bundle_dir or _default_bundle_dir(DxProject.locate(project))))
             return 0
         if args.plan:
             # The split depends on the bundle alone, so the scan reports it before the mock env
-            # exists — no base url, no env id, and no tree. `up` generates.
+            # exists — no base url, no mock address, and no tree. `up` generates.
             bundle_dir = args.bundle_dir or _default_bundle_dir(DxProject.locate(project))
             # The denials the bundle and the consent file decide print always; the ones the scan's typing
             # adds print once its manifest is current, and before that the plan says why they are not known.
@@ -2676,7 +2691,7 @@ def main(argv: list[str] | None = None) -> int:
             args.bundle_dir or _default_bundle_dir(dx),
             Paths.under(dx),
             base_url=args.base_url,
-            env_id=args.env_id if args.env_id is not None else _default_env_id(project),
+            mock_address=args.mock_address if args.mock_address is not None else _default_mock_address(project),
             workdir=_resolve_workdir(project),
             skip_complex_types=args.skip_complex_types,
         )

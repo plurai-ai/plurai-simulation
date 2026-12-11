@@ -8,16 +8,20 @@ the way `shlex` reads it and led by `PLURAI_OBSERVABILITY=<value>` when the run 
 `--out` replaced, behind the run's launcher (`run_start.py --`, which starts it and returns at once; the run is then
 waited on with `run_wait.sh`), ready to run, and above it the `export` line for the observability value.
 
-The recording names the scenario set, the eval set and the mock service the run used. `/edit-scenarios`,
-`/edit-evals`, a regeneration and a redeploy change those in the workdir, and a re-run of the old command would then
-score against sets, or talk to a mock, that the workdir no longer holds, so a recorded value that differs from the
-workdir's current one is a refusal.
+The recording names the workspace, the scenario, eval and env commits and the mock service the run used. The SDK has no
+rerun file of its own: the recorded command, with the address flags `run_address.py flags` printed when the run started, is
+it. `/edit-scenarios`, `/edit-evals`, a regeneration and a redeploy move those commits in the workdir, and a re-run of the
+old command would then score against commits, or talk to a mock, that the workdir no longer holds, so a recorded value that
+differs from the workdir's current one is a refusal.
+
+A subset re-run (`--only`) into an `--out` that already holds a run on another address is refused here in the SDK's words,
+before anything starts: a merged summary would report rows of different commits as one run.
 
 `--only` keeps the named scenarios and drops the other `--scenario-id` flags: a subset re-run, which proves only
 that those scenarios now pass.
 
-Exit codes: 0 the command · 1 no usable recording for this run · 2 stale ids or mock URL, or an `--only` id the run
-did not have.
+Exit codes: 0 the command · 1 no usable recording for this run · 2 a stale address or mock URL, a subset re-run into a
+run on another address, or an `--only` id the run did not have.
 """
 
 from __future__ import annotations
@@ -27,10 +31,13 @@ import shlex
 import sys
 from pathlib import Path
 
-#: Each flag the recording carries as a value, the workdir file that holds the value now, and the refusal's label.
+#: Each flag the recording carries as a value, where the workdir holds the value now, and the refusal's label. A source that
+#: starts with a dot is a file in the workdir; any other is a key of the workspace's address (`run_address.address`).
 CHECKED_FLAGS = (
-    ("--scenario-set-id", ".scenario_set_id", "stale-ids"),
-    ("--eval-set-id", ".eval_set_id", "stale-ids"),
+    ("--workspace-id", "workspace_id", "stale-address"),
+    ("--scenario-sha", "scenario_sha", "stale-address"),
+    ("--eval-sha", "eval_sha", "stale-address"),
+    ("--env-sha", "env_sha", "stale-address"),
     ("--mock-service-url", ".mock_service_url", "stale-mock"),
 )
 OBSERVABILITY = "PLURAI_OBSERVABILITY="
@@ -94,14 +101,37 @@ def _only(args: list[str], keep: list[str]) -> list[str]:
     return rebuilt
 
 
-def _current(workdir: Path, name: str) -> str:
-    """The value a workdir file holds now; a committed id through `read_id.py`, which takes its copies in CI's order."""
-    import read_id  # noqa: PLC0415 - sibling script: the one reader of the committed ids
-
-    if name in read_id.MARKER_KINDS:
-        return read_id.committed_id(workdir, read_id.MARKER_KINDS[name]) or ""
+def _current(workdir: Path, name: str, held: dict[str, str]) -> str:
+    """The value the workdir holds now: a key of its address `held` (`run_address.address`), or a file's content."""
+    if not name.startswith("."):
+        return held.get(name, "")
     path = workdir / name
     return path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+
+
+def _address_refusal(out: str, args: list[str]) -> str | None:
+    """Why a subset re-run into `out` would merge rows of another address into the run there, else None.
+
+    The SDK refuses the same merge at run time; asking here says it before a run is started.
+    """
+    import run_address  # noqa: PLC0415 - sibling script: the flag of each key of the address
+
+    recorded = run_address.stamped(Path(out))
+    if recorded is None:
+        return None
+    before = {key: value for key, value in recorded.items() if isinstance(value, str)}
+    now = {key: value for key, flag in run_address.FLAGS.items() if (value := _value(args, flag))}
+    if before == now:
+        return None
+
+    def spelled(address: dict[str, str]) -> str:
+        return ", ".join(f"{key}={value}" for key, value in address.items()) or "ids only, no workspace or commits"
+
+    return (
+        f"{out} holds a run opened on {spelled(before)}, and this run is opened on {spelled(now)}; merging them would "
+        "report rows of different commits as one run. Run the whole set in full (a fresh --out, or --replace), or name the "
+        "same workspace and commits as that run"
+    )
 
 
 def rerun(workdir: Path, run: str, out: str, only: list[str]) -> tuple[int, str]:
@@ -120,9 +150,21 @@ def rerun(workdir: Path, run: str, out: str, only: list[str]) -> tuple[int, str]
     args = args[len(exports) :]
     if not args:
         return 1, f"the recording for run {run} does not parse: ask the user to run /simulation-run instead"
+    import read_id  # noqa: PLC0415 - sibling scripts: the errors their readers raise
+    import run_address  # noqa: PLC0415 - sibling script: the one reader of the address a run is started on
+    import write_id_file  # noqa: PLC0415
+
+    try:
+        held = run_address.address(workdir)
+    except (ValueError, OSError, read_id.ConflictError, write_id_file.Refused) as error:
+        return 2, f"STOP(unreadable-address): {error}: ask the user to run /simulation-run instead"
     refusals: dict[str, list[str]] = {}
-    for flag, filename, label in CHECKED_FLAGS:
-        recorded, current = _value(args, flag) or "", _current(workdir, filename)
+    for flag, source, label in CHECKED_FLAGS:
+        try:
+            current = _current(workdir, source, held)
+        except (ValueError, OSError) as error:
+            return 2, f"STOP(unreadable-address): {error}: ask the user to run /simulation-run instead"
+        recorded = _value(args, flag) or ""
         if recorded != current:
             refusals.setdefault(label, []).append(
                 f"{flag}: the run used {recorded or 'none'}, the workdir holds {current or 'none'} now"
@@ -135,6 +177,8 @@ def rerun(workdir: Path, run: str, out: str, only: list[str]) -> tuple[int, str]
         if unknown:
             return 2, "STOP(unknown-scenario): the run did not have " + ", ".join(unknown)
         args = _only(args, only)
+        if refused := _address_refusal(out, args):
+            return 2, f"STOP(address): {refused}"
     command = shlex.join(["python3", str(Path(__file__).resolve().parent / "run_start.py"), "--", *_without(args, "--out"), "--out", out])
     return 0, "\n".join([*exports, command])
 

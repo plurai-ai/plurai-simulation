@@ -20,7 +20,7 @@
         "backend_identity": {
           "approval_mode": "approve"
         },
-        "deploy_env": {
+        "copy_artifact": {
           "approval_mode": "approve"
         },
         "diagnose_mock": {
@@ -59,7 +59,16 @@
         "generate_scenarios_start": {
           "approval_mode": "approve"
         },
+        "get_artifact_diff": {
+          "approval_mode": "approve"
+        },
+        "get_artifact_history": {
+          "approval_mode": "approve"
+        },
         "get_artifact_meta": {
+          "approval_mode": "approve"
+        },
+        "get_pair_check": {
           "approval_mode": "approve"
         },
         "get_scenario": {
@@ -75,6 +84,9 @@
           "approval_mode": "approve"
         },
         "ground_workspace_start": {
+          "approval_mode": "approve"
+        },
+        "import_artifact": {
           "approval_mode": "approve"
         },
         "interact_edit_session": {
@@ -108,9 +120,6 @@
           "approval_mode": "approve"
         },
         "release_verdict_recompute": {
-          "approval_mode": "approve"
-        },
-        "relink_eval_scenario_set": {
           "approval_mode": "approve"
         },
         "revert_edited_policies": {

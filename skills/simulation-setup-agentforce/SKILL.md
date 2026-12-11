@@ -17,7 +17,8 @@ This skill is the Agentforce tail of `simulation-setup`. Preconditions:
 - A mock env is NOT a precondition. This skill plans the rewrite and writes no
   org metadata, so it runs before a world exists. The rewired copy IS deployed
   against ONE mock env — that is the bring-up (Step A7), and it is the only step
-  that needs the env id on disk as `.env_id` in the workdir.
+  that needs the mock of the env commit: the workdir's `.mock_service_url`, written by
+  `artifact_link.py mock-url --write` once the workspace names an env commit.
 
 When the smoke (Step A7) succeeds — or defers itself, which is what a first scan
 does — return to the `simulation-setup` skill, which is already loaded in this session, and
@@ -105,7 +106,7 @@ plurai-run-simulation
 Salesforce org  (brought up by `bash $WORKDIR/agentforce_mock_path.sh up`)
   └─ <Agent>_Plurai
        └─ each rewired action → generated Apex → callout:Plurai_Mock/mock/execute
-            └─ POST <Plurai backend REST base>/mock/<env id>/mock/execute
+            └─ POST <Plurai backend REST base>/mock/<workspace id>/<env sha>/mock/execute
                  {session_id, tool, args} → tool_events + world state
 ```
 
@@ -119,7 +120,7 @@ unchanged. Everything Agentforce-specific lives in this sub-skill's outputs.
    carries the `_Plurai` suffix and its own developer name. The customer's agent
    keeps running against real org data.
 2. **`plurai_session_id` is the ONLY session channel.** The credential URL
-   carries `/mock/<env id>` and is env-scoped, not session-scoped, and an
+   carries `/mock/<workspace id>/<env sha>` and is env-scoped, not session-scoped, and an
    `@InvocableMethod` receives only declared invocable variables. So the rewrite
    declares one Agent Script variable, marks it `visibility: "External"` so the
    Agent API can set it at session start, and binds it into every rewired
@@ -250,7 +251,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the
@@ -622,19 +623,19 @@ Each `finding:` line names its owner. `owner: agent` is the org's or the bundle'
 | `1` | the org or the bundle could not be read, or `plurai.config.yaml` sets `knowledge_out_of_audience` more than once | say what to fix in product terms (usually: log the `sf` CLI in to the org; keep the one answer line), then continue the scan without a snapshot |
 
 **Run `--plan` from the copied path on every scan**, including a re-scan where
-`.env_id` is already on disk. That run is what proves the copied module works
+`.mock_service_url` already names a mock. That run is what proves the copied module works
 where it now lives, against this bundle — and it is a plan, not a generation, so
 running it twice costs nothing and leaves nothing behind. `up` owns the tree and
 regenerates it from scratch against whichever mock env is live then.
 
-`--base-url` and the mock env id are bring-up inputs, not scan inputs.
+`--base-url` and the mock address are bring-up inputs, not scan inputs.
 `--base-url` is the Plurai backend REST base the callout reaches, its own path kept —
 the mock reverse proxy is mounted beside the REST routes on the same origin, so
-the endpoint is `<base>/mock/<env id>`. `resolve-plurai-urls.sh` is the one
+the endpoint is `<base>/mock/<workspace id>/<env sha>`. `resolve-plurai-urls.sh` is the one
 place that base is derived, and the lifecycle script sources it; there is no
 environment fallback inside the rewrite, because a guessed base builds a callout
-that silently leaves the org and reaches nothing. The mock env id comes from
-`.env_id` under the workdir. On the generate path both are refused when absent
+that silently leaves the org and reaches nothing. The mock address (`<workspace id>/<env sha>`) comes from
+the commit-addressed URL in `.mock_service_url` under the workdir. On the generate path both are refused when absent
 rather than guessed, which is the reason the scan plans instead of generating: a
 placeholder callout URL in org metadata ships on the next manual deploy.
 
@@ -648,7 +649,7 @@ it exists after a scan:
 ```
 <package dir>/generated/aiAuthoringBundles/<Agent>_Plurai/   the rewired copy
 <package dir>/generated/classes/                             one Apex class per rewired action, plus the shared callout
-<package dir>/generated/namedCredentials/Plurai_Mock         URL <Plurai backend REST base>/mock/<env id>
+<package dir>/generated/namedCredentials/Plurai_Mock         URL <Plurai backend REST base>/mock/<workspace id>/<env sha>
 <package dir>/generated/externalCredentials/Plurai_Mock_Auth the credential SHAPE; no secret
 <package dir>/generated/permissionsets/Plurai_Mock           access to the classes and the credential
 <DX root>/generated/manifest/                                package.xml + destructiveChanges.xml
@@ -844,12 +845,16 @@ The smoke is the bring-up, and its verdict is the health callout: Apex running
 inside the org, reaching the Plurai backend through the named credential, over
 exactly the path a rewired action takes.
 
-**Branch on the mock env id before anything else:**
+**Branch on the mock of the env commit before anything else:**
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
-[ -n "$(tr -d '[:space:]' < "$WORKDIR/.env_id" 2>/dev/null)" ] && echo present || echo absent
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" ensure --workdir "$WORKDIR" || exit $?
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" mock-url --workdir "$WORKDIR" --write >/dev/null 2>&1 && echo present || echo absent
 ```
+
+`ensure` links a workspace built before commits to its commits first. `mock-url --write` writes the address of the mock of the
+workspace's env commit to `.mock_service_url` and exits 1 when the workspace names no env commit yet.
 
 **Absent → the smoke is deferred, and on a first scan that is the expected
 outcome, not a failure.** The copy is deployed against ONE mock env and no env
@@ -866,7 +871,7 @@ setup it would block is otherwise complete:
 
 Put the resolved `$WORKDIR` in place of `<workdir>` before printing it. The
 customer runs that line in their own shell, where `$WORKDIR` is unset, and a
-named-env bench keeps the script under `plurai_sim/envs/<name>` rather than
+named-workspace bench keeps the script under `plurai_sim/envs/<name>` rather than
 `plurai_sim/`.
 
 **Present → ask, then run.**
@@ -900,8 +905,8 @@ never paste raw errors or stack traces at the user):
 
 | Symptom | Cause → fix |
 |---|---|
-| `no mock env id; run the plugin's env generation` | `.env_id` is missing under the workdir. Expected on the first scan, where Step A7 defers the smoke instead of reaching this. Reaching it from `up` means no world has been deployed → run `/simulation-generate-suite`, then `up` |
-| `the mock env has no live deployment` (410) | the env id resolves but nothing is deployed for it → regenerate the env |
+| `no mock address; run the plugin's env generation` | `.mock_service_url` names no commit-addressed mock under the workdir (the workspace names no env commit, or `artifact_link.py mock-url --write` has not run). Expected on the first scan, where Step A7 defers the smoke instead of reaching this. Reaching it from `up` means no world has been deployed → run `/simulation-generate-suite`, then `up` |
+| `the mock env has no live deployment` (410) | the env commit resolves but nothing is deployed for it → regenerate the env |
 | `the Plurai backend never answered 200 on /healthz` | `PLURAI_URL` points somewhere else, or at a base nothing serves; a 503 that never clears means the server is down |
 | `PLURAI_TOKEN is empty` | the token is unset → it is shell-only, and the credential would otherwise be created with no secret |
 | `is not an absolute URL` / non-HTTPS refusal | the base URL has no scheme or host, or is plain HTTP off loopback → a callout on such a URL leaves the org and reaches nothing |
@@ -938,7 +943,7 @@ never paste raw errors or stack traces at the user):
 
 ## Return to dispatcher
 
-Smoke green, or deferred because Step A7 found no `.env_id` → go back to
+Smoke green, or deferred because Step A7 found no env commit → go back to
 the `simulation-setup` skill (already loaded) at Step 11
 (chained skills: extract-scenario-variables → generate-evals), then the
 post-setup handoff.

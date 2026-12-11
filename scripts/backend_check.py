@@ -12,6 +12,8 @@ the session's bearer, and needs neither a backend tool nor the SDK. The answer s
   trust line in its place, since no login fixes that. A loopback backend needs no token, as for ``mcp_call.py``, and gets
   the request without one;
 * a 426: ``_client_handshake.refusal_text`` for the typed refusal, or for one with no typed body;
+* a 200 whose argument contract names artifacts by id: the backend was built before artifact history and is older than this plugin
+  (`backend_generation.py`); the check prints that text and exits 7, whatever floor the backend publishes;
 * a 200 whose SDK floor is above the SDK this plugin release installs: the same function's SDK text;
 * a 402 the gateway made for credit: the credit stop line, as ``mcp_call.py`` prints it;
 * anything else (no answer, an older backend without the route): nothing is said, and the check lets the skill go on.
@@ -51,6 +53,7 @@ import _platform  # noqa: E402 - hooks/ is on sys.path as of the lines above
 import _readiness  # noqa: E402
 import _run_driver  # noqa: E402 - the one list of the stoppers that file a refusal
 import _update_notice  # noqa: E402
+import backend_generation  # noqa: E402 - the one question "does this backend name artifacts by commit"
 import stop_message  # noqa: E402
 import url_guard  # noqa: E402 - the one answer to "may the bearer go to this URL"
 
@@ -143,6 +146,11 @@ def _check(env: dict[str, str] | None, harness: str | None) -> int:
         answer = json.loads(raw.decode('utf-8', 'replace'))
     except ValueError:
         return EXIT_OK
+    if backend_generation.predates_history(answer):
+        text = backend_generation.older_backend_text()
+        _client_handshake.record_refusal(_run_driver.SOURCE_BACKEND_CHECK, text)
+        print(text)
+        return EXIT_REFUSED
     sdk = _client_handshake.pinned_sdk_version()
     refusal = _client_handshake.sdk_refusal_from_contracts(answer, sdk)
     if refusal is not None:

@@ -6,8 +6,8 @@ The loop log has two readers and both are load-bearing:
 * **The next round.** Every critic pass arrives with no memory of the last one, so a
   re-reported WRONG FACT and an UNFIXED DEFECT look identical — both are "the critic said
   it again". The written adjudication is what tells them apart.
-* **The adoption precondition.** `/simulation-generate-suite` Step 3b may only pass
-  `adopt_from_scenario_set_id` when no SCENARIO-scope input edit happened after the
+* **The adoption precondition.** `/simulation-generate-suite` Step 3b may only top
+  the final batch up from the qualification commit (`top_up=true` with its `sha`) when no SCENARIO-scope input edit happened after the
   qualification batch. That is a fact about the round, not a memory: an `input-edit` entry
   here is what decides it, and an unlogged edit makes the backend refuse the adoption on its
   own. `--adoption-test` DECIDES it from the parsed entries — see `adoption_verdict`.
@@ -20,7 +20,7 @@ Usage:
     append_loop_log.py --kind input-edit --scope scenario \
         --finding "restock rule contradicted the data" \
         --sections "§5 Closed sets" --regens "scenarios+evals"
-    append_loop_log.py --adoption-test --donor-set a9fa01e07dff4920a4f5f359baf143b0
+    append_loop_log.py --adoption-test --donor-set 0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c
     append_loop_log.py --kind adjudication --finding "critic said declared_closed_set=true" \
         --read "source_registry.yaml:declared_closed_set" --actual "false"
     append_loop_log.py --kind job --outcome refused-publish --finding "eval extend <id>"
@@ -87,7 +87,7 @@ HEADER = '# Loop log\n\n_Loop-internal. Never customer-facing._\n'
 #
 # `critic` is read by Step 3b as a PRECONDITION: the final batch may only be generated once a
 # critic has judged the set it is about to be built from. Scoring is not judging, so the entry
-# must name the set (`--note "set <scenario_set_id>"`) — an entry for a superseded set proves
+# must name the set (`--note "set <scenarios commit>"`) — an entry for a superseded set proves
 # nothing about the current one.
 #
 # `job` is the terminal outcome of a backend job, and `--outcome` is a CLASS rather than free
@@ -639,7 +639,7 @@ def _derive_stage(art: Path) -> str:
 
     DERIVED, never declared. The stage decides whether a coverage re-draw carries a finding, so an
     actor allowed to name its own stage can name its way straight past it — the asymmetry the
-    critic gate already avoids by reading the committed scenario set id (`read_id.py`). This reads the same two
+    critic gate already avoids by reading the committed scenarios commit (`read_id.py`). This reads the same two
     facts that gate does: Step 3b's precondition IS a `critic` entry naming the current set, so
     the presence of one is exactly what separates "still validating the machinery" from
     "building the deliverable".
@@ -649,7 +649,7 @@ def _derive_stage(art: Path) -> str:
     """
     import read_id  # noqa: PLC0415 - sibling script: the one reader of the committed suite ids
 
-    set_id = read_id.committed_id(art.parent, 'scenarios')
+    set_id = read_id.committed_sha(art.parent, 'scenarios')
     try:
         lines = (art / 'loop_log.md').read_text(encoding='utf-8').splitlines()
     except OSError:
@@ -684,7 +684,7 @@ def _write_regen_token(art: Path) -> None:
             continue
 
 
-#: The shortest `--donor-set` the reference lookup will accept. Set ids are 32 hex characters; a
+#: The shortest `--donor-set` the reference lookup will accept. A scenarios commit is 40 hex characters; a
 #: prefix this long is still unambiguous in a loop log, and anything shorter is a substring match
 #: waiting to land on the wrong job.
 _MIN_DONOR_SET_ID = 8
@@ -759,8 +759,8 @@ def main() -> int:
     parser.add_argument('--adoption-test', action='store_true',
                         help="READ mode: decide Step 3b's adoption condition (a) from the log and exit. Nothing is "
                              'written. Needs --donor-set. Exit 0 = condition (a) holds; ANY non-zero = forfeited, so '
-                             'do not pass adopt_from_scenario_set_id.')
-    parser.add_argument('--donor-set', help='--adoption-test: the qualification scenario_set_id adoption would draw from')
+                             'do not top up from the qualification commit.')
+    parser.add_argument('--donor-set', help='--adoption-test: the qualification scenarios commit the top-up would start from')
     parser.add_argument('--lane', choices=LANES, help='which lane did it — rendered inline on the kind line')
     parser.add_argument('--scope', choices=SCOPES,
                         help='input-edit ONLY (and required there): which generation lane the edited FILE feeds. The '
@@ -803,7 +803,7 @@ def main() -> int:
         # used to pass the bare truthiness test and matched EVERY job entry.
         if len(donor) < _MIN_DONOR_SET_ID:
             parser.error(
-                f'--adoption-test needs --donor-set <the qualification scenario_set_id adoption would draw from> — '
+                f'--adoption-test needs --donor-set <the qualification scenarios commit the top-up would start from> — '
                 f'at least {_MIN_DONOR_SET_ID} characters. It is matched against the `job` entries, so a short value '
                 f'matches an arbitrary batch and the verdict reads exactly like a real one.'
             )

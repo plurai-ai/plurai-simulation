@@ -18,8 +18,8 @@ a client's pin, so `pinned` is always `null` there and the pin is its own marker
     grounding_mirror.py pinned  --workdir D                # print the version a generator call sends, or nothing
     grounding_mirror.py waived  --workdir D                # print `WAIVED until <expiry>` while a waiver covers the workspace, or nothing
     grounding_mirror.py send    --workdir D                # print what a generator call does with `ledger_version`: one line
-    grounding_mirror.py save    --workdir D --env-dir E [--workspace-id W]   # copy the mirror and the pin into a named env
-    grounding_mirror.py restore --env-dir E --workdir D [--workspace-id W]   # bring a named env's mirror and pin back
+    grounding_mirror.py save    --workdir D --env-dir E [--workspace-id W]   # copy the mirror and the pin into a named workspace
+    grounding_mirror.py restore --env-dir E --workdir D [--workspace-id W]   # bring a named workspace's mirror and pin back
 
 A mirror and its pin belong to the workspace the version was made for: every generator refuses a pin from another one.
 With `--workspace-id` (the workspace the env's generator calls send), `save` refuses a mirror of another workspace
@@ -72,6 +72,25 @@ LIST_PAGE = 10
 LIST_PAGES = 5
 
 
+def is_evidence_only(row: object) -> bool:
+    """Whether a changed row of a ledger diff moved no fact: its `from` and `to` are both mappings and say the same thing.
+
+    Re-grounding replaces the evidence ids behind a fact without moving it, so the row's `evidence` lists differ while its `tier`
+    and `value` do not. The two sides are compared as canonical JSON, which keeps `0` apart from `false` and `1` from `1.0`
+    (`==` equates them) and keeps the order of a list; a side that cannot be written as JSON is a change. Nothing else in the row
+    is compared: `display` is a label nothing builds from, so a row that differs only in its `display` is evidence-only too. A
+    row with no `from` or `to` of its own, or one that is not a mapping, is never evidence-only."""
+    if not isinstance(row, dict):
+        return False
+    before, after = row.get('from'), row.get('to')
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    try:
+        return json.dumps(before, sort_keys=True) == json.dumps(after, sort_keys=True)
+    except (TypeError, ValueError):
+        return False
+
+
 _WORKSPACE = re.compile(r'^manifest:\n  workspace_id: (.+)$', re.MULTILINE)
 
 
@@ -114,21 +133,26 @@ def workspace_job(workspace: str) -> Optional[str]:
     Asks `list_artifacts(kind='grounding', workspace_id=...)`, newest first, and skips a job that has made no version yet
     (`detail.ledger_version` unset). Raises WorkspaceListFailed when the backend cannot be asked.
     """
-    caller = Path(__file__).resolve().parent / 'mcp_call.py'
+    import mcp_call  # noqa: PLC0415 - sibling script: the one call of a backend tool over plain HTTP
+
     offset = 0
     for _ in range(LIST_PAGES):
-        arguments = json.dumps({'kind': 'grounding', 'workspace_id': workspace, 'limit': LIST_PAGE, 'offset': offset})
+        arguments = {'kind': 'grounding', 'workspace_id': workspace, 'limit': LIST_PAGE, 'offset': offset}
         try:
-            done = subprocess.run([sys.executable, '-B', str(caller), 'list_artifacts', arguments], capture_output=True, text=True, **utf8_child_text(), timeout=FETCH_SECONDS, check=False)
-            listing = json.loads(done.stdout) if done.returncode == 0 else None
+            code, out, err = mcp_call.call('list_artifacts', arguments, timeout=FETCH_SECONDS)
+            listing = json.loads(out) if code == 0 else None
         except (OSError, subprocess.TimeoutExpired, ValueError) as error:
             raise WorkspaceListFailed(type(error).__name__) from None
-        if done.returncode == _client_handshake.EXIT_VERSION_REFUSED:
-            raise _client_handshake.VersionRefused(done.stderr.strip())
+        if code == _client_handshake.EXIT_VERSION_REFUSED:
+            raise _client_handshake.VersionRefused(err.strip())
         if not isinstance(listing, dict) or not isinstance(listing.get('artifacts'), list):
-            raise WorkspaceListFailed(f'exit {done.returncode}')
+            raise WorkspaceListFailed(f'exit {code}')
         for row in listing['artifacts']:
-            detail = row.get('detail') if isinstance(row, dict) and isinstance(row.get('detail'), dict) else {}
+            if not isinstance(row, dict):
+                continue
+            detail = row.get('detail')
+            if not isinstance(detail, dict):
+                detail = {}
             if detail.get('ledger_version') and isinstance(row.get('id'), str) and _JOB_ID.match(row['id']):
                 return row['id']
         next_offset = listing.get('next_offset')
@@ -374,7 +398,7 @@ def _cmd_pin(args: argparse.Namespace) -> int:
 
 
 def _manifest_pin(env_dir: Path) -> Optional[str]:
-    """The version an env's manifest records, or None when it records none or cannot be read."""
+    """The version an workspace's manifest records, or None when it records none or cannot be read."""
     if not (env_dir / MANIFEST_NAME).is_file():
         return None
     try:
@@ -477,12 +501,12 @@ def main(argv: Optional[list] = None) -> int:
     pin = sub.add_parser('pin', help="pin the mirror's version once it is settled")
     pin.add_argument('--workdir', required=True)
     pin.set_defaults(func=_cmd_pin)
-    save = sub.add_parser('save', help="copy the mirror and the pin into a named env's directory")
+    save = sub.add_parser('save', help="copy the mirror and the pin into a named workspace's directory")
     save.add_argument('--workdir', required=True)
     save.add_argument('--env-dir', required=True)
     save.add_argument('--workspace-id', default=None, help="the env's own workspace (scripts/workspace_id.py): a mirror of another is refused")
     save.set_defaults(func=_cmd_save)
-    restore = sub.add_parser('restore', help="bring a named env's mirror and pin into the active workdir")
+    restore = sub.add_parser('restore', help="bring a named workspace's mirror and pin into the active workdir")
     restore.add_argument('--env-dir', required=True)
     restore.add_argument('--workdir', required=True)
     restore.add_argument('--workspace-id', default=None, help="the env's own workspace (scripts/workspace_id.py): a mirror of another is not brought back")

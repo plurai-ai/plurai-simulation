@@ -1,7 +1,7 @@
 """Which INPUT DOCUMENTS a `generate_scenarios_start` call carried — the baseline the re-draw
 gate compares against.
 
-WHY THIS EXISTS. `previous_scenario_set_id` keeps FLOW IDS stable and inherits no inputs, so
+WHY THIS EXISTS. The `sha` of the scenario commit a batch builds on keeps FLOW IDS stable and inherits no inputs, so
 every regeneration has to re-send the whole authoring input set itself. A call composed from
 working memory rather than from the markers on disk drops whatever was re-typed from context —
 most often an inline-only document with no stash lane — and the batch is authored against a world
@@ -14,7 +14,7 @@ names would call it a drop. Emptiness counts as absence: `scenario_state_schema_
 a document NOT sent, and a key present with a null value must not read as sent.
 
 CONTROL keys are deliberately absent from the map below. `count`, `redraws`, `interest`,
-`steering_demands`, `previous_scenario_set_id`, `adopt_from_scenario_set_id` and the rest shape
+`steering_demands`, `sha`, `top_up` and the rest shape
 one call, not the world it authors against — and they legitimately differ per call. The skills'
 own rules require it: the final delivery batch MUST omit `redraws`, so a naive "same arguments as
 call 1" check would refuse the one call the build exists to make.
@@ -71,7 +71,7 @@ INPUT_DOC_SOURCES: dict[str, str] = {
     "prd": '$WORKDIR/simulation_prd.md (or the stashed id in $WORKDIR/.prd_upload_id)',
     "plurai_config": '$WORKDIR/plurai.config.yaml (or the stashed id in $WORKDIR/.plurai_config_upload_id)',
     "state_schema": '$WORKDIR/scenario_state_schema.yaml — inline only, there is no upload lane; '
-                    "re-read it from the env job (job_status(id=<env_id>) -> detail.scenario_state_schema_yaml) if it is not on disk",
+                    "re-read it from the env generation job (job_status of that job -> detail.scenario_state_schema_yaml) if it is not on disk",
     "inputs_schema": '$WORKDIR/inputs_schema.yaml (written by the extract-scenario-variables skill; inline only)',
     "outputs_schema": '$WORKDIR/outputs_schema.yaml (written by the extract-scenario-variables skill; inline only)',
     "data_profile": '$WORKDIR/artifacts/data_profile.md (or the stashed id in $WORKDIR/.data_profile_upload_id)',
@@ -200,9 +200,13 @@ def server_checks_inputs(workdir: Path | None) -> bool:
         return False
 
 
+#: The argument that names the batch a generation builds on: the commit of the workspace's scenarios.
+PREDECESSOR_ARGUMENTS = ("sha",)
+
+
 def names_predecessor(tool_input: object) -> bool:
-    """Whether a call names ``previous_scenario_set_id``: the calls the backend checks for a dropped document."""
-    return isinstance(tool_input, dict) and _carries(tool_input.get("previous_scenario_set_id"))
+    """Whether a call names the batch it builds on (``sha``): the calls the backend checks for a dropped document."""
+    return isinstance(tool_input, dict) and any(_carries(tool_input.get(name)) for name in PREDECESSOR_ARGUMENTS)
 
 
 def input_doc_keys(tool_input: object) -> set[str]:

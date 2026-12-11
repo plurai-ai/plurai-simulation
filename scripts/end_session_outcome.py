@@ -197,7 +197,7 @@ def _gate_authority_lines(block: object) -> list[str]:
 
 def _is_revert(body: dict) -> bool:
     """A `revert_edited_policies` result: `reverted` / `skipped` and no `outcome` (an end result always has one)."""
-    return 'outcome' not in body and 'reverted' in body and 'eval_set_id' in body
+    return 'outcome' not in body and 'reverted' in body and 'session_id' in body
 
 
 def _revert(body: dict) -> int:

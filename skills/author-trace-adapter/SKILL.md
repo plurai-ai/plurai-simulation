@@ -159,7 +159,7 @@ an adapter called `langsmith` is silently dead code.** Name it for the agent or 
 ## Preconditions
 
 1. **`/simulation-scan-agent` has run** — `plurai_sim/plurai.config.yaml` exists, so there is
-   a workspace root to persist into.
+   a project folder to persist into.
 2. **`plurai` SDK installed in the client's venv, at a version that HAS the adapter layer.**
    Step 0 checks this. Install it as
    `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/resolve_plurai.py" --install-line` prints.
@@ -474,7 +474,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the

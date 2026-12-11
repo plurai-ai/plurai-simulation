@@ -5,7 +5,7 @@
     probe_mock.py <mock_url> --timing N
 
 `<mock_url>` is the absolute URL in `.mock_service_url` (a hosted backend serves it as
-`https://<host>/mock/<env_id>`). The probe speaks the mock's own wire, the one `plurai`'s
+`https://<host>/mock/<workspace id>/<env sha>/`). The probe speaks the mock's own wire, the one `plurai`'s
 `MockServiceClient` uses, and nothing else:
 
     GET  /health            -> {"status": "ok"}
@@ -18,7 +18,7 @@ may come back as a validation error on the tool's arguments; that is still an an
 running mock. The resolved bearer (`hooklib/_login_store.py`) goes only to the backend this session is bound
 to: it is sent when `<mock_url>` has the scheme, host and port of an origin the session
 pin recorded and of the resolved backend (`hooklib/session_pin.py`; none when there is no pin). A mock is served
-at `<backend>/mock/<env_id>/`, so it shares the backend's origin; a loopback mock beside a remote backend gets no
+at `<backend>/mock/<workspace id>/<env sha>/`, so it shares the backend's origin; a loopback mock beside a remote backend gets no
 bearer. Any other origin gets no Authorization header, and the probe
 prints one line saying the token was withheld. A redirect is never followed, so the bearer cannot
 reach a host the answer points at. A tokenless loopback backend needs no header and gets none.
@@ -87,6 +87,21 @@ def _call(
         return err.code, err.read().decode(errors="replace")
     except (urllib.error.URLError, OSError) as err:
         return 0, str(err)
+
+
+def health_ok(status: int, text: str) -> bool:
+    """Whether a `GET /health` answer (status, body text) says the mock runs: HTTP 200 with `{"status": "ok"}`."""
+    if status != 200:
+        return False
+    try:
+        return json.loads(text).get("status") == "ok"
+    except (ValueError, AttributeError):
+        return False
+
+
+def healthy(base: str) -> bool:
+    """Whether the mock at `base` answers its health call `ok`. The call is the one that starts a mock that is not running."""
+    return health_ok(*_call(base.rstrip("/"), "GET", "/health"))
 
 
 def _positive(value: str) -> int:
@@ -162,14 +177,8 @@ def main(argv: list[str] | None = None) -> int:
         return _timing(base, ns.timing)
 
     status, text = _call(base, "GET", "/health")
-    healthy = False
-    if status == 200:
-        try:
-            healthy = json.loads(text).get("status") == "ok"
-        except (ValueError, AttributeError):
-            healthy = False
     print(f"GET /health -> {status} {_brief(text)}")
-    if not healthy:
+    if not health_ok(status, text):
         return 1
 
     session_id = f"probe-{uuid.uuid4().hex[:12]}"

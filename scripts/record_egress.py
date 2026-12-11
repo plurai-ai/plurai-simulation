@@ -467,7 +467,7 @@ def _roster_bases(config_path: Path) -> list[str]:
 def _record_roster_relative_to_agent(block: dict, config_path: Path) -> None:
     """Rewrite `block['discovery']['scanned']` in place (see `normalize_scanned`) and say what changed.
 
-    Only for a config in `plurai_sim/`: that is the layout whose parent is the agent folder. A named env
+    Only for a config in `plurai_sim/`: that is the layout whose parent is the agent folder. A named workspace
     (`plurai_sim/envs/<name>/`) or a workspace-root config puts the SDK's base elsewhere, and a rewrite
     there would change the roster's bytes for no gain or tie it to this checkout's directory name.
     """

@@ -10,7 +10,7 @@ to the disk ledger (``record_finding``, ``prune_agent_findings`` and ``deliverab
 
 RUNS. The current build's qualification runs: ``runs/index.json`` ``stage: qualification``, or an unindexed folder
 named like one (``publish_report.QUALIFICATION_NAME``). An item counts only when its transcript's
-``metadata.scenario_set_id`` is a set ``suite_state.json`` recorded since the last reset or hand-off
+``metadata.scenario_sha`` is a set ``suite_state.json`` recorded since the last reset or hand-off
 (``bench_manifest``'s build boundary), so a set-aside build's runs on disk add nothing.
 
 CANDIDATE UNIT. A unit is (item, eval, turn): ``red_cells``' units, an item being a scenario, its stability retry or
@@ -136,6 +136,13 @@ def qualification_runs(runs: Path) -> list[Path]:
 # ── the units ────────────────────────────────────────────────────────────────────────────────
 
 
+def _scenario_of(transcript: Mapping[str, Any]) -> str:
+    """The scenarios commit a transcript was run on (`metadata.scenario_sha`); a transcript of a run that named its set by id holds
+    `metadata.scenario_set_id` instead."""
+    metadata = transcript.get('metadata') if isinstance(transcript.get('metadata'), dict) else {}
+    return str(metadata.get('scenario_sha') or metadata.get('scenario_set_id') or '')
+
+
 def _clean(results: Mapping[str, Any]) -> bool:
     return all(isinstance(results.get(key), dict) and results[key].get('clean') is True for key in ('measurement_integrity', 'user_sim_integrity'))
 
@@ -188,7 +195,7 @@ def _units(workdir: Path) -> tuple[list[dict[str, Any]], set[str], int]:
         ruled, _ = red_cells.ruled_units(run, audit)
         for item, folder in sorted(run.dirs.items()):
             transcript = _json(folder / 'transcript.json')
-            if not isinstance(transcript, dict) or str((transcript.get('metadata') or {}).get('scenario_set_id') or '') not in sets:
+            if not isinstance(transcript, dict) or _scenario_of(transcript) not in sets:
                 continue
             doc = verdicts_file.read(folder)
             recorded = verdicts_file.run_cells(doc)

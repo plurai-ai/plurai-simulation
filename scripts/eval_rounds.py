@@ -47,13 +47,13 @@ a tool the world could not answer, so the agent never reached what the scenario 
 those replies is learned on voided evidence. A row naming a ``thread_id`` other than the conversation's current attempt
 is stale and not counted. It decides nothing else: no block, no record.
 
-FLAGGED. ``flagged --run-dir <final run> --scenario-set-id <final set> --out "$ART/flagged_evals.json"`` names each eval
+FLAGGED. ``flagged --run-dir <final run> --scenario-sha <final commit> --out "$ART/flagged_evals.json"`` names each eval
 the run's audit ruled ``FALSE RED`` / ``FALSE PASS`` with an eval-owned cause (:data:`FLAG_CAUSES`), counted off the
 audit rows, not off the corrections that applied. No eval round follows the suite's
 final run, so those evals are flagged for improvement: the file carries one customer line (``line``, each eval by its
 display name) and ``display_names`` (every policy's, off the workdir's ``policies_config.yaml``); a run with no audit
 writes the file with no policy (exit 0), and
-``flagged-line --file <it> --scenario-set-id <the set>`` prints it, rebuilt from the file's ``policies``, only for that set
+``flagged-line --file <it> --scenario-sha <the commit>`` prints it, rebuilt from the file's ``policies``, only for that set
 (a file of another build prints nothing). Each policy also carries ``rulings`` (at most :data:`MAX_RULINGS`): the audit text of its ``rubric`` / ``type`` rows
 (:data:`RULING_CAUSES`), which the NEXT build's ``/generate-evals`` folds into its eval intent — the rule repair happens
 where the rule is authored, off this run's path. :data:`POSTFINAL_EVAL_ROUND_ENV` set to ``1`` (the suite's bounded round runs again) flags nothing.
@@ -480,11 +480,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument('--audit', required=True, help='the final run dir whose red_cell_audit.json rules it')
     p = sub.add_parser('flagged')
     p.add_argument('--run-dir', required=True, help='the final run dir, after verdict_corrections.py build')
-    p.add_argument('--scenario-set-id', required=True, help='the final scenario set (the file is valid for it only)')
+    p.add_argument('--scenario-sha', required=True, help='the final scenarios commit (the file is valid for it only)')
     p.add_argument('--out', required=True, help='$ART/flagged_evals.json')
     p = sub.add_parser('flagged-line')
     p.add_argument('--file', required=True, help='$ART/flagged_evals.json')
-    p.add_argument('--scenario-set-id', required=True, help='the current final scenario set')
+    p.add_argument('--scenario-sha', required=True, help='the current final scenarios commit')
     args = ap.parse_args(argv)
     try:
         if args.cmd == 'flagged':
@@ -493,7 +493,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             except red_cell_audit.AuditMissing as exc:  # no audit: nothing is flagged, never a failure
                 print(f'eval_rounds: {exc} — no eval flagged', file=sys.stderr)
                 found = {}
-            doc = {'schema': FLAGGED_SCHEMA, 'run': Path(args.run_dir).name, 'scenario_set_id': args.scenario_set_id.strip(),
+            doc = {'schema': FLAGGED_SCHEMA, 'run': Path(args.run_dir).name, 'scenario_sha': args.scenario_sha.strip(),
                    'round': postfinal_round(), 'policies': found, 'line': flagged_line(found),
                    'display_names': release_verdict.policy_display_names(release_verdict.run_workdir(Path(args.run_dir)))}
             out = Path(args.out)
@@ -508,7 +508,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             doc = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else None
             # The line is rebuilt from the file's policies, never read back: a file an earlier plugin wrote keeps its policies,
             # while its stored line carries that plugin's wording.
-            if isinstance(doc, dict) and doc.get('schema') == FLAGGED_SCHEMA and doc.get('scenario_set_id') == args.scenario_set_id.strip() \
+            if isinstance(doc, dict) and doc.get('schema') == FLAGGED_SCHEMA and doc.get('scenario_sha') == args.scenario_sha.strip() \
                     and isinstance(doc.get('policies'), dict):
                 line = flagged_line(doc['policies'])
                 if line:

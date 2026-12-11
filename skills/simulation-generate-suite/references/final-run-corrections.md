@@ -4,7 +4,7 @@
 The one procedure that turns a FINAL scored run's red-cell audit into the verdicts the report shows. Two places run it,
 each on its own run and never both on one: `/simulation-generate-suite`'s deliverable step 4 (the suite's own final run,
 after that step's repairs) and `/simulation-run` Step 4d (an official final run). It needs the run dir (`$OUT`), that
-run's `run_upload_id` and the current `.eval_set_id`. These steps are pre-authorized by the invocation — never ask
+run's `run_upload_id` and the current eval commit. These steps are pre-authorized by the invocation — never ask
 consent for them.
 
 **One run, one audit.** The audit rows, the labels and the corrections belong to the run whose replies they quote. Never copy
@@ -102,13 +102,17 @@ The one thing that crosses is the suite's `$ART/audit_patterns.json`: a hint to 
    overrules the reader's `none` (the red shows as not yet traced). A skipped tie-break is a loop-log note
    (`append_loop_log.py --kind note --lane eval --finding "tie-break skipped: <why>"`), never a block.
 
-3c. **Gap receipt, and a check for each gap.** Write `job_status(id=<the current .eval_set_id>)`'s result to
-   `$ART/eval_set_job.json` as returned (a missing or unreadable one costs only the regression folders: each finding's
-   gap still mints), then read which check owns each finding in this run:
+3c. **Gap receipt, and a check for each gap.** Fetch the eval commit's meta to `$ART/eval_set_job.json` as returned (a
+   missing or unreadable one costs only the regression folders: each finding's gap still mints), then read which check
+   owns each finding in this run:
 
    ```bash
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
    OUT="$(cat "$WORKDIR/.last_run")"
+   EVAL_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?
+   WORKSPACE_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run_address.py" workspace --workdir "$WORKDIR")" || exit $?
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" get_artifact_meta "{\"workspace_id\": \"$WORKSPACE_ID\", \"kind\": \"evals\", \"sha\": \"$EVAL_SHA\"}" \
+     > "$ART/eval_set_job.json" || rm -f "$ART/eval_set_job.json"
    "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" gap-receipt "$ART/agent_findings.md" --run "$OUT" \
      --ledger "$ART/eval_set_job.json" --policies "$WORKDIR/policies_config.yaml" > "$ART/gap_receipt_final.json"
    ```
@@ -130,13 +134,12 @@ The one thing that crosses is the suite's `$ART/audit_patterns.json`: a hint to 
       Exit 2 names each fix, made in the same session: strip a scoring field (the check stays); revert an existing
       judge that took the provenance (`revert_edited_policies`) and ADD a separate check; fold a second check for one
       finding into its first.
-   4. **Rescore, applied.** `EVAL_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?; SCENARIO_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?`, then
-      `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/rescore_run.py" --run-dir "$OUT" --eval-set-id "$EVAL_SET_ID" --scenario-set-id "$SCENARIO_SET_ID" --run-upload-id <this run's run_upload_id> --results-dir "$ART/rescore_results" --pin "$WORKDIR"`
+   4. **Rescore, applied.** `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/rescore_run.py" --run-dir "$OUT" --run-upload-id <this run's run_upload_id> --results-dir "$ART/rescore_results" --pin "$WORKDIR"`
       (`rescore='changed'`: only the added checks are judged; never `--summary`).
    5. **Delta audit** of the reds it adds: `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/red_cells.py" list --run-dir "$OUT" --unaudited --split-dir "$ART/red_cells_unaudited"`,
       audited as step 3's exit-6 pass (each red with its check's clause, never the finding; permit-only is `FALSE RED`
       `rubric`), saved and uploaded as step 1's, then step 2's labels and step 3's `build` and `check`.
-   6. **Label.** For each `regression` row (`EVAL_SET_ID` bound as in 4), `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" sample-payload <its folder> --recorded --owner <its minted check> --eval-set-id "$EVAL_SET_ID"`
+   6. **Label.** For each `regression` row (`WORKSPACE_ID` and `EVAL_SHA` bound as in 3c's block), `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" sample-payload <its folder> --recorded --owner <its minted check> --workspace-id "$WORKSPACE_ID" --eval-sha "$EVAL_SHA"`
       → `score_sampled_replies` → the result saved as `$ART/scored_<finding>.json`. Then
       `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" mint-check "$WORKDIR/policies_config.yaml" --baseline "$ART/policies_before_landing.yaml" --verify "$ART/gap_receipt_final.json" --run "$OUT" [--scored <finding>=$ART/scored_<finding>.json …]`
       prints one `LABEL:` line per minted check (`verified`, `fit_only`, `unverified: <why>`, `disputed: <why>`) and

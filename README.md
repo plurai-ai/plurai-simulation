@@ -76,7 +76,7 @@ Using another coding agent or Windows? See the [Copilot CLI](docs/install-copilo
 ## Watch your simulation live
 
 Everything from a run comes together in one page: `plurai_sim/artifacts/report.html`, beside your agent's code
-(`plurai_sim/envs/<name>/artifacts/report.html` when you use a named environment).
+(`plurai_sim/envs/<name>/artifacts/report.html` when you use a named workspace).
 
 ![A walkthrough of the report page](docs/images/plurai-report-walkthrough.gif)
 
@@ -183,11 +183,14 @@ tools. Everything happens in the generated `simulate.py`, and your production co
 - n8n
 - Claude Code plugin commands and skills
 
-## Simulation Environments
+## Workspaces
 
-Save your mocked world, scenarios and evals as a named environment you can commit, and switch between several, for
-example one per component you test. Just ask in chat: _"save this as env `billing`"_, _"switch to env `billing`"_ or
-_"list envs"_. See [Simulation Environments](docs/environments.md) for what is saved and what to commit.
+Save your mocked world, scenarios and evals as a named workspace you can commit, and switch between several, for
+example one per component you test. Just ask in chat: _"save this as workspace `billing`"_, _"switch to workspace `billing`"_ or
+_"list workspaces"_. The older phrases _"save this as env `billing`"_, _"switch to env `billing`"_ and _"list envs"_ still work.
+To see the versions of your scenarios, evals or env, ask _"show the history of my scenarios"_; _"what changed between these two versions"_
+compares two, and _"use the older scenarios"_ switches to an earlier one without removing any.
+See [Workspaces](docs/environments.md) for what is saved and what to commit.
 
 ## Spend and credits
 

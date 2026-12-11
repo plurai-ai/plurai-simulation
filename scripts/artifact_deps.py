@@ -2,8 +2,8 @@
 """`artifacts/manifest.json` — what each artifact on the page was built from — and its blast radius.
 
     artifact_deps.py record  <wd> (--run NAME | --suite | --pull policies|scenarios)
-    artifact_deps.py check   <wd> [--refresh] --json
-    artifact_deps.py apply   <wd> [--refresh]
+    artifact_deps.py check   <wd> --json
+    artifact_deps.py apply   <wd>
     artifact_deps.py declare <wd> env-edited
 
 An edit rarely changes one file: a grading edit to one scenario dates that scenario's verdicts, the
@@ -14,22 +14,25 @@ it compares, each with the action a move costs. Nothing branches per artifact: `
 asks each input's comparator in `COMPARE`, and keeps the HEAVIEST action per item
 (`rerun` > `rescore` > `pull` > `rebuild`). A whole-run (or whole-set) entry subsumes its items.
 
-CURRENT values come only from files the plugin already writes (the suite ids, read through `read_id.py`,
-`.env_id`, the corpus markers, the harness files, `policies_config.yaml`, `artifacts/.pieces/`,
-`suite_state.json`) plus the backend observations `--refresh` stores in `current.remote`. RECORDED
+CURRENT values come only from files the plugin already writes (the suite's commits read through `read_id.py`, the env commit, the
+corpus markers, the harness files, `policies_config.yaml`, `artifacts/.pieces/`, `suite_state.json`). RECORDED
 values are read from the producer's own file each time (`run.json`, each item's verdicts, `suite.json`,
 `runs/index.json`, `pieces.json`); the manifest records only what no producer stamps (harness, env,
 corpus and per-policy shas for a run; content shas for suite.json and the renders; pull revisions).
 
 UNVERIFIED IS NEVER CURRENT. An input whose recorded or current side cannot be read is reported with
-reason `unverified` and that input's action — including a remote axis with no observation at all, and
-one whose latest `--refresh` failed after the last good observation.
+reason `unverified` and that input's action.
 
 `check --json` prints `{schema, adopted, stale[], rebuild[], pull[], rewind}` and exits 0 (2 when the
-workdir is not a directory). `apply` = check, then every `pull` (scenario slots/set via
-`report_pieces.bundle`, policies via the artifact file route — refused while an edit session holds a
-draft), then every `rebuild` in D4 → D5 → D6 order, then prints the post-apply `check` JSON (plus
-`applied`, `errors`). It never rescores, re-runs, deletes or edits a run. `declare env-edited` bumps
+workdir is not a directory). `apply` = check, then every `pull` (a scenario set or eval set
+is a commit and is not pulled: the entry is reported as an error), then every `rebuild` in D4 → D5 → D6 order, then prints the post-apply `check` JSON (plus
+`applied`, `errors`). `apply` exits 1 when `errors` is not empty, a pull it could not make included: what it rebuilt is built
+from the files already on disk. It never rescores, re-runs, deletes or edits a run.
+
+A scenario set is compared in one spelling, `<workspace id>@<sha>` (`set_key.canonical`): the report's pull record holds that form,
+the workspace's marker holds the sha alone.
+
+`declare env-edited` bumps
 `current.env_epoch` (an in-place env edit changes nothing on disk). `stale_items(workdir)` and
 `draft_sections(workdir)` are pure and local, for `publish_report.py`.
 
@@ -46,24 +49,22 @@ import os
 import re
 import subprocess
 import sys
-import urllib.error
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, Optional
-from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(1, str(HERE.parent / 'hooklib'))
-import _no_redirect  # noqa: E402 - a redirect must not carry the bearer on
 import corpus_coordinate  # noqa: E402 - sibling script: all three corpus marker shapes are read there
 import fix_verification  # noqa: E402 - sibling script: the fix plan's header and table grammar live there
 import harness_fingerprint  # noqa: E402 - sibling script: the harness fingerprint lives there
 import lane_pin  # noqa: E402 - sibling script: the staleness reason vocabulary is owned there
-import read_id  # noqa: E402 - sibling script: the one reader of the committed suite ids
+import read_id  # noqa: E402 - sibling script: the one reader of the committed suite commits
+import runs_index  # noqa: E402 - sibling script: the reader of `runs/index.json`
+import set_key  # noqa: E402 - sibling script: the one spelling of a scenario set
+import workspace_id  # noqa: E402 - sibling script: the one builder of the workspace id
 import record_finding  # noqa: E402 - sibling script: the findings store reader lives there
-import url_guard  # noqa: E402 - the one answer to "may the bearer go to this URL"
 import verdicts_file  # noqa: E402 - the one reader of an item's verdicts
 from _stdio import utf8_child_text  # noqa: E402 - sibling script: UTF-8 children on Windows
 
@@ -80,21 +81,18 @@ _RANK = {action: rank for rank, action in enumerate(ACTIONS)}
 #: The reasons `lane_pin` already names are read off its table, so a rename there fails here at import.
 _PIN = {reason: reason for reason in lane_pin.REASONS}
 R_SET = _PIN['scenario-set-moved']
-R_GT = _PIN['gt-revision-moved']
 R_EVAL_SET = _PIN['eval-set-moved']
 R_EVAL_REV = _PIN['eval-revision-moved']
 R_HARNESS = _PIN['harness-fingerprint-changed']
 R_CORPUS = _PIN['corpus-moved']
-R_UNATTRIBUTED = 'gt-edit-unattributed'
 R_ENV = 'env-edited'
 R_UNVERIFIED = 'unverified'
 R_RUN_STALE = 'run-stale'
 R_INPUT = 'input-changed'
-REASONS = (R_SET, R_GT, R_UNATTRIBUTED, R_EVAL_SET, R_EVAL_REV, R_HARNESS, R_ENV, R_CORPUS, R_UNVERIFIED, R_RUN_STALE, R_INPUT)
+REASONS = (R_SET, R_EVAL_SET, R_EVAL_REV, R_HARNESS, R_ENV, R_CORPUS, R_UNVERIFIED, R_RUN_STALE, R_INPUT)
 
-POLICIES_STATE_HEADER = 'X-Plurai-Policies-State'
-HTTP_TIMEOUT = 10.0
 EXIT_UNREADABLE = 2
+EXIT_APPLY_ERRORS = 1
 
 #: A recorded input nobody recorded — distinct from a recorded `None`; both read as unverified.
 UNRECORDED = object()
@@ -131,13 +129,6 @@ def _read_json(path: Path) -> Any:
 def _doc(path: Path) -> dict:
     doc = _read_json(path)
     return doc if isinstance(doc, dict) else {}
-
-
-def _marker(workdir: Path, name: str) -> Optional[str]:
-    try:
-        return (workdir / name).read_text(encoding='utf-8').strip() or None
-    except (OSError, UnicodeDecodeError):
-        return None
 
 
 def _mtime(path: Path) -> Optional[float]:
@@ -192,7 +183,7 @@ def _verdicts(scenario_dir: Path) -> Optional[dict]:
 
 
 def empty_manifest(baseline: str) -> dict:
-    return {'schema': MANIFEST_SCHEMA, 'baseline': baseline, 'current': {'env_epoch': 0, 'remote': {}}, 'artifacts': {}}
+    return {'schema': MANIFEST_SCHEMA, 'baseline': baseline, 'current': {'env_epoch': 0}, 'artifacts': {}}
 
 
 def read_manifest(workdir: Path) -> tuple[Optional[dict], Optional[str]]:
@@ -203,7 +194,7 @@ def read_manifest(workdir: Path) -> tuple[Optional[dict], Optional[str]]:
     doc = _read_json(path)
     if not isinstance(doc, dict) or doc.get('schema') != MANIFEST_SCHEMA:
         return None, f'{path} is not a {MANIFEST_SCHEMA} manifest'
-    doc.setdefault('current', {}).setdefault('remote', {})
+    doc.setdefault('current', {})
     doc['current'].setdefault('env_epoch', 0)
     doc.setdefault('artifacts', {})
     return doc, None
@@ -216,6 +207,14 @@ def _run_key(run: str) -> str:
 # --------------------------------------------------------------------------- the context: current coordinates
 
 
+def _workspace_of(workdir: Path) -> Optional[str]:
+    """The workspace id the workdir's commits belong to, or None while the bench has none or it cannot be built. Never mints one."""
+    try:
+        return workspace_id.existing_workspace_of(workdir)
+    except (workspace_id.Refused, read_id.ConflictError, OSError, ValueError):
+        return None
+
+
 class Ctx:
     """One workdir's current coordinates, read once, and the entries emitted so far (D8–D10 read D7's)."""
 
@@ -224,10 +223,21 @@ class Ctx:
         self.art = workdir / 'artifacts'
         self.manifest = manifest
         self.entries: list[Entry] = []
-        self.current_set = read_id.committed_id(workdir, 'scenarios')
-        self.current_eval = read_id.committed_id(workdir, 'evals')
+        # A workspace names each kind by its commit; a commit never moves, so there is no later revision to observe.
+        named = read_id.shas(workdir)
+        self.current_set = named['scenarios']
+        self.workspace = _workspace_of(workdir)
+        #: The scenario set in the one spelling every record is compared in (`set_key.canonical`).
+        self.current_key = set_key.canonical(self.current_set, self.workspace)
+        self.current_eval = named['evals']
+        self.current_env = named['env']
+        self.runs_index = runs_index.load(self.art)
         self.pieces = _doc(self.art / '.pieces' / 'pieces.json')
         self._harness: Any = UNRECORDED
+
+    def canon(self, recorded: Any) -> Any:
+        """A recorded scenario set in the spelling of `current_key`; a value that is not text (unrecorded) as it is."""
+        return set_key.canonical(recorded, self.workspace) if isinstance(recorded, str) else recorded
 
     # -- local axes
 
@@ -240,7 +250,7 @@ class Ctx:
         return self._harness
 
     def env(self) -> list:
-        return [_marker(self.wd, '.env_id'), _int(self.manifest['current'].get('env_epoch')) or 0]
+        return [self.current_env, _int(self.manifest['current'].get('env_epoch')) or 0]
 
     def corpus(self) -> Any:
         """Sorted ids; `'absent'` when no marker exists; None when one exists and cannot be read (unknown)."""
@@ -289,81 +299,36 @@ class Ctx:
         rec = self.manifest['artifacts'].get(key)
         return rec if isinstance(rec, dict) and isinstance(rec.get('inputs'), dict) else None
 
-    # -- remote axes: the newest observation wins; a failed refresh newer than it is unverified
-
-    def _failed_after(self, ident: str, at: float) -> bool:
-        failed = _epoch((self.manifest['current']['remote'].get(ident) or {}).get('failed_at'))
-        return failed is not None and failed >= at
-
-    def remote_set(self, set_id: Optional[str]) -> Optional[tuple[float, int, Optional[list]]]:
-        """`(at, gt_revision, edit_log scenarios or None)` — None when unverified."""
-        if not set_id:
-            return None
-        seen: list[tuple[float, int, Optional[list]]] = []
-        rec = self.manifest['current']['remote'].get(set_id) or {}
-        if _int(rec.get('gt_revision')) is not None:
-            log = rec.get('edit_log')
-            seen.append((_epoch(rec.get('fetched_at')) or 0.0, rec['gt_revision'], list(log) if isinstance(log, list) else None))
-        meta_path = self.art / '.pieces' / f'meta_{set_id}.json'
-        detail = _doc(meta_path).get('detail')
-        if isinstance(detail, dict) and _int(detail.get('gt_revision')) is not None:
-            seen.append((_mtime(meta_path) or 0.0, detail['gt_revision'], edit_log_scenarios(detail.get('edit_log'))))
-        if not seen:
-            return None
-        best = max(seen, key=lambda obs: obs[0])
-        return None if self._failed_after(set_id, best[0]) else best
-
-    def remote_eval(self, eval_id: Optional[str]) -> Optional[tuple[float, str]]:
-        """`(at, eval_revision)` — None when unverified."""
-        if not eval_id:
-            return None
-        seen: list[tuple[float, str]] = []
-        rec = self.manifest['current']['remote'].get(eval_id) or {}
-        if _str(rec.get('eval_revision')):
-            seen.append((_epoch(rec.get('fetched_at')) or 0.0, rec['eval_revision'].strip()))
-        pulled = self.record('policies_config.yaml')
-        if pulled and pulled['inputs'].get('eval_set') == eval_id and _str(pulled['inputs'].get('eval_revision')):
-            seen.append((_epoch(pulled.get('recorded_at')) or 0.0, pulled['inputs']['eval_revision'].strip()))
-        state = _doc(self.art / 'suite_state.json')
-        for phase in state.get('phases') or []:
-            if not isinstance(phase, dict) or not _str(phase.get('eval_revision')):
-                continue
-            ids = phase.get('ids') if isinstance(phase.get('ids'), dict) else {}
-            if ids.get('eval_set', (state.get('ids') or {}).get('eval_set')) == eval_id:
-                seen.append((_epoch(phase.get('at')) or 0.0, phase['eval_revision'].strip()))
-        if not seen:
-            return None
-        best = max(seen, key=lambda obs: obs[0])
-        return None if self._failed_after(eval_id, best[0]) else best
-
     # -- where a run's / the bundle's recorded set comes from
 
     def run_set(self, run: str, doc: dict) -> Any:
+        # A `run.json` the report schema names `scenario_set_id` holds the scenarios commit; one that names its set by id holds an id.
         if _str(doc.get('scenario_set_id')):
             return doc['scenario_set_id'].strip()
-        for entry in _doc(self.art / 'runs' / 'index.json').get('runs') or []:
-            if isinstance(entry, dict) and entry.get('name') == run and _str(entry.get('scenario_set_id')):
-                return entry['scenario_set_id'].strip()
+        entry = self.indexed(run)
+        if _str(entry.get('scenario_sha')):
+            return entry['scenario_sha'].strip()
         rec = self.record(_run_key(run))
         return rec['inputs'].get('scenario_set', UNRECORDED) if rec else UNRECORDED
 
-    def bundle_recorded(self) -> tuple[Any, Any]:
-        """`(set id, gt_revision)` the page's scenarios were pulled at: pieces.json, the pull record, suite.json."""
+    def indexed(self, run: str) -> dict:
+        """The run's entry in `runs/index.json` (its address, among other fields), or `{}`."""
+        return self.runs_index.runs.get(run, {})
+
+    def run_eval(self, run: str, doc: dict) -> Any:
+        """The eval set a run was scored with: its run.json's id, else the commit its index entry holds."""
+        entry = self.indexed(run)
+        return _str(doc.get('eval_set_id')) or _str(entry.get('eval_sha')) or UNRECORDED
+
+    def bundle_recorded(self) -> Any:
+        """The set id the page's scenarios were pulled at: pieces.json, the pull record, suite.json."""
         scen = self.pieces.get('scenarios') if isinstance(self.pieces.get('scenarios'), dict) else {}
         if _str(scen.get('set_id')):
-            return scen['set_id'].strip(), _int(scen.get('gt_revision'))
+            return scen['set_id'].strip()
         rec = self.record('artifacts/scenarios/')
         if rec and _str(rec['inputs'].get('scenario_set')):
-            return rec['inputs']['scenario_set'], _int(rec['inputs'].get('gt_revision'))
-        return _str(_doc(self.art / 'suite.json').get('scenario_set_id')) or UNRECORDED, None
-
-
-def edit_log_scenarios(raw: object) -> Optional[list]:
-    """The scenario each `edit_log` entry edited, in order; None when any entry does not name one."""
-    if not isinstance(raw, list):
-        return None
-    names = [entry.get('scenario') for entry in raw if isinstance(entry, dict)]
-    return names if len(names) == len(raw) and all(isinstance(n, str) and n for n in names) else None
+            return rec['inputs']['scenario_set']
+        return _str(_doc(self.art / 'suite.json').get('scenario_set_id')) or UNRECORDED
 
 
 # --------------------------------------------------------------------------- comparators: one per coordinate
@@ -386,7 +351,7 @@ def _equal_or_moved(recorded: Any, current: Any) -> list:
 
 
 def _cmp_scenario_set(ctx: Ctx, recorded: Any) -> list:
-    return _equal_or_moved(recorded, ctx.current_set)
+    return _equal_or_moved(ctx.canon(recorded), ctx.current_key)
 
 
 def _cmp_eval_set(ctx: Ctx, recorded: Any) -> list:
@@ -405,79 +370,17 @@ def _cmp_corpus(ctx: Ctx, recorded: Any) -> list:
     return _equal_or_moved(recorded, ctx.corpus())
 
 
-def gt_moved(ctx: Ctx, recorded_gt: Optional[int]) -> Any:
-    """For the CURRENT set: `[]` current, a set of moved scenarios, `R_UNATTRIBUTED`, or `R_UNVERIFIED`."""
-    observed = ctx.remote_set(ctx.current_set)
-    if observed is None or recorded_gt is None:
-        return R_UNVERIFIED
-    _, current_gt, log = observed
-    if current_gt == recorded_gt:
-        return set()
-    if current_gt < recorded_gt:
-        return R_UNVERIFIED
-    # Attribution guard: the log names one edit per revision, or the moved scenarios cannot be named.
-    if log is None or len(log) != current_gt:
-        return R_UNATTRIBUTED
-    return set(log[recorded_gt:current_gt])
-
-
-def _cmp_gt_slots(ctx: Ctx, recorded: dict) -> list:
-    if recorded['set'] != ctx.current_set:
-        return CURRENT  # the scenario_set input answers for a different set
-    moved = gt_moved(ctx, recorded['gt'])
-    if isinstance(moved, str):
-        return [Moved(reason=moved)]
-    return [Moved(suffix=slot) for slot in sorted(moved)]
-
-
-def _cmp_gt_revision(ctx: Ctx, recorded: dict) -> list:
-    if recorded['set'] != ctx.current_set:
-        return CURRENT
-    moved = gt_moved(ctx, recorded['gt'])
-    if isinstance(moved, str):
-        return [Moved(reason=moved)]
-    return [Moved()] if recorded['scenario'] in moved else CURRENT
-
-
 def _cmp_graph_source(ctx: Ctx, recorded: dict) -> list:
     meta = _doc(ctx.art / '.pieces' / f'meta_{recorded["set"]}.json')
     return [Moved()] if recorded['source'] == 'envelope' and meta.get('status') == 'done' else CURRENT
 
 
 def _cmp_policies_revision(ctx: Ctx, recorded: dict) -> list:
-    if recorded['eval_set'] != ctx.current_eval:
-        return CURRENT
-    observed = ctx.remote_eval(ctx.current_eval)
-    if observed is None:
-        return _UNVERIFIED
-    if recorded['rev'] is None:
-        # No pull stamped this file's revision: it is current only if it was written after every observation.
-        written = _mtime(ctx.policies_path())
-        return CURRENT if written is not None and written >= observed[0] else _UNVERIFIED
-    return CURRENT if recorded['rev'] == observed[1] else [Moved()]
+    return CURRENT  # a commit has no later revision
 
 
 def _cmp_eval_revision(ctx: Ctx, recorded: dict) -> list:
-    if recorded['eval_set'] != ctx.current_eval:
-        return CURRENT
-    observed = ctx.remote_eval(ctx.current_eval)
-    if observed is None or recorded['rev'] is None:
-        return _UNVERIFIED
-    if recorded['rev'] == observed[1]:
-        return CURRENT
-    changed = _changed_policies(ctx, recorded.get('policies'))
-    return [Moved(suffix=name) for name in changed] if changed else [Moved()]
-
-
-def _changed_policies(ctx: Ctx, recorded: Optional[dict]) -> list:
-    """Per-policy items only when the run's policy shas were recorded AND the local file is proven at the
-    current revision (D3 emitted nothing); otherwise none, and the whole scenario is stale."""
-    if not isinstance(recorded, dict) or any(entry.row == 'D3' for entry in ctx.entries) or not ctx.policies_path().exists():
-        return []
-    current = ctx.policy_shas()
-    if current is None:
-        return []
-    return sorted(name for name in set(recorded) | set(current) if recorded.get(name) != current.get(name))
+    return CURRENT
 
 
 def _newest(paths: list[Path]) -> Optional[float]:
@@ -585,8 +488,6 @@ COMPARE: dict[str, Callable[[Ctx, Any], list]] = {
     'harness': _cmp_harness,
     'env': _cmp_env,
     'corpus': _cmp_corpus,
-    'gt_slots': _cmp_gt_slots,
-    'gt_revision': _cmp_gt_revision,
     'graph_source': _cmp_graph_source,
     'policies_revision': _cmp_policies_revision,
     'eval_revision': _cmp_eval_revision,
@@ -613,14 +514,13 @@ class Item(NamedTuple):
 def _items_bundle(ctx: Ctx) -> list:
     if not (ctx.art / 'scenarios').is_dir():
         return []
-    set_id, gt = ctx.bundle_recorded()
-    return [Item(None, None, {'scenario_set': set_id, 'gt_slots': {'set': set_id, 'gt': gt}})]
+    return [Item(None, None, {'scenario_set': ctx.bundle_recorded()})]
 
 
 def _items_graph(ctx: Ctx) -> list:
     if not (ctx.art / 'scenarios' / 'dimension_graph.yaml').is_file():
         return []
-    set_id, _ = ctx.bundle_recorded()
+    set_id = ctx.bundle_recorded()
     scen = ctx.pieces.get('scenarios') if isinstance(ctx.pieces.get('scenarios'), dict) else {}
     return [Item(None, None, {'scenario_set': set_id, 'graph_source': {'set': set_id, 'source': scen.get('graph_source')}})]
 
@@ -633,8 +533,8 @@ def _items_policies(ctx: Ctx) -> list:
     pieces = ctx.pieces.get('policies') if isinstance(ctx.pieces.get('policies'), dict) else {}
     if pulled and pulled['inputs'].get('sha') == sha:
         eval_set, rev = pulled['inputs'].get('eval_set'), _str(pulled['inputs'].get('eval_revision'))
-    elif pieces.get('sha256') == sha and _str(pieces.get('eval_set_id')):
-        eval_set, rev = pieces['eval_set_id'].strip(), None
+    elif pieces.get('sha256') == sha and _str(pieces.get('eval_sha')):
+        eval_set, rev = pieces['eval_sha'].strip(), None
     else:
         eval_set, rev = UNRECORDED, None
     return [Item(None, None, {'eval_set': eval_set, 'policies_revision': {'eval_set': eval_set, 'rev': rev}})]
@@ -679,7 +579,7 @@ def _items_runs(ctx: Ctx) -> list:
             if out_dir and Path(out_dir).name == run and _str(pin.get('harness_fingerprint')):
                 harness = pin['harness_fingerprint']
         run_set = ctx.run_set(run, doc)
-        eval_set = _str(doc.get('eval_set_id')) or UNRECORDED
+        eval_set = ctx.run_eval(run, doc)
         items.append(Item(artifact, None, {'scenario_set': run_set, 'harness': harness, 'env': recorded.get('env', UNRECORDED),
                                            'corpus': recorded.get('corpus', UNRECORDED), 'eval_set': eval_set}, run))
         integrity = doc.get('run_integrity') if isinstance(doc.get('run_integrity'), dict) else {}
@@ -690,11 +590,8 @@ def _items_runs(ctx: Ctx) -> list:
             # A rescore moved this item's frame: its verdicts.json names the revisions it was judged against.
             rescored = verdicts is not None and verdicts_file.rescored(verdicts)
             judged = verdicts_file.judged_against(verdicts) if rescored and verdicts is not None else {}
-            gt = _int(judged.get('gt_revision'))
-            gt = gt if gt is not None else _int(doc.get('gt_revision'))
             rev = _str(judged.get('eval_revision')) or _str(per_scenario.get(scenario)) or _str(integrity.get('eval_revision'))
             items.append(Item(artifact, scenario, {
-                'gt_revision': {'set': run_set, 'gt': gt, 'scenario': scenario},
                 'eval_revision': {'eval_set': eval_set, 'rev': rev, 'policies': None if rescored else recorded.get('policies')},
             }, run))
     return items
@@ -790,7 +687,7 @@ class Row(NamedTuple):
 
 DEPENDENCIES: tuple = (
     Row('D1', 'artifacts/scenarios/', 'slot', _items_bundle,
-        (Input('scenario_set', 'pull', R_SET), Input('gt_slots', 'pull', R_GT)), 'apply'),
+        (Input('scenario_set', 'pull', R_SET),), 'apply'),
     Row('D2', 'artifacts/scenarios/dimension_graph.yaml', None, _items_graph,
         (Input('scenario_set', 'pull', R_SET), Input('graph_source', 'pull', R_UNVERIFIED)), 'apply'),
     Row('D3', 'policies_config.yaml', None, _items_policies,
@@ -804,7 +701,7 @@ DEPENDENCIES: tuple = (
         (Input('run_set', 'rebuild', R_INPUT),), 'apply'),
     Row('D7', 'artifacts/runs/<run>/run.json', 'scenario[/policy]', _items_runs,
         (Input('scenario_set', 'rerun', R_SET), Input('harness', 'rerun', R_HARNESS), Input('env', 'rerun', R_ENV),
-         Input('corpus', 'rerun', R_CORPUS), Input('gt_revision', 'rescore', R_GT), Input('eval_set', 'rescore', R_EVAL_SET),
+         Input('corpus', 'rerun', R_CORPUS), Input('eval_set', 'rescore', R_EVAL_SET),
          Input('eval_revision', 'rescore', R_EVAL_REV)), 'flow'),
     Row('D8', 'artifacts/runs/<run>/release_verdict.json', None, _items_release_verdict,
         (Input('run_state', None, R_RUN_STALE),), 'flow'),
@@ -864,8 +761,8 @@ def _subsumed(entry: Entry, entries: list) -> bool:
 def rewind_runs(ctx: Ctx) -> set:
     """The runs a rewind is decided on: the current set's runs, the scored run, and the newest run."""
     dirs = ctx.run_dirs()
-    runs = {d.name for d in dirs if ctx.run_set(d.name, _doc(d / 'run.json')) == ctx.current_set}
-    scored = _str(_doc(ctx.art / 'runs' / 'index.json').get('scored_run'))
+    runs = {d.name for d in dirs if ctx.canon(ctx.run_set(d.name, _doc(d / 'run.json'))) == ctx.current_key}
+    scored = _str(ctx.runs_index.scored_run)
     if scored:
         runs.add(scored)
     if dirs:
@@ -907,16 +804,8 @@ def adopt(ctx: Ctx) -> None:
         inputs.pop('scenario_set')  # producers stamp it; adopting today's set would bless an old-set run
         ctx.manifest['artifacts'][_run_key(run_dir.name)] = {'producer': 'adopted', 'adopted': True, 'recorded_at': at, 'inputs': inputs}
     if ctx.policies_path().is_file():
-        observed = ctx.remote_eval(ctx.current_eval)
         ctx.manifest['artifacts']['policies_config.yaml'] = {'producer': 'adopted', 'adopted': True, 'recorded_at': at, 'inputs': {
-            'eval_set': ctx.current_eval, 'eval_revision': observed[1] if observed else None, 'sha': ctx.policies_sha()}}
-
-
-def _seed_remote(ctx: Ctx, ident: Optional[str], fields: dict, at: float) -> None:
-    """Fill an EMPTY remote slot from what a producer observed; never overrides a refresh or a failure."""
-    remote = ctx.manifest['current']['remote']
-    if ident and ident not in remote and all(v is not None for v in fields.values()):
-        remote[ident] = {**fields, 'fetched_at': _iso(at), 'source': 'run'}
+            'eval_set': ctx.current_eval, 'eval_revision': None, 'sha': ctx.policies_sha()}}
 
 
 def record_run(ctx: Ctx, run: str) -> Optional[str]:
@@ -925,11 +814,6 @@ def record_run(ctx: Ctx, run: str) -> Optional[str]:
     if not isinstance(doc, dict):
         return f'{run_dir}/run.json is absent or unreadable'
     ctx.manifest['artifacts'][_run_key(run)] = {'producer': 'simulation-run', 'recorded_at': _now(), 'inputs': run_inputs(ctx, run)}
-    at = _epoch(_doc(run_dir / 'run_summary.json').get('written_at')) or _mtime(run_dir / 'run.json') or 0.0
-    integrity = doc.get('run_integrity') if isinstance(doc.get('run_integrity'), dict) else {}
-    set_id = _str(doc.get('scenario_set_id')) or ctx.current_set
-    _seed_remote(ctx, set_id, {'gt_revision': _int(doc.get('gt_revision'))}, at)
-    _seed_remote(ctx, _str(doc.get('eval_set_id')), {'eval_revision': _str(integrity.get('eval_revision'))}, at)
     return None
 
 
@@ -951,122 +835,29 @@ def record_pull(ctx: Ctx, what: str) -> Optional[str]:
     if what == 'policies':
         if not ctx.policies_path().is_file():
             return f'{ctx.policies_path()} is absent'
-        observed = ctx.remote_eval(ctx.current_eval)
-        inputs = {'eval_set': ctx.current_eval, 'eval_revision': observed[1] if observed else None, 'sha': ctx.policies_sha()}
+        inputs = {'eval_set': ctx.current_eval, 'eval_revision': None, 'sha': ctx.policies_sha()}
         ctx.manifest['artifacts']['policies_config.yaml'] = {'producer': 'pull', 'recorded_at': _now(), 'inputs': inputs}
         return None
-    observed = ctx.remote_set(ctx.current_set)
     ctx.manifest['artifacts']['artifacts/scenarios/'] = {'producer': 'pull', 'recorded_at': _now(), 'inputs': {
-        'scenario_set': ctx.current_set, 'gt_revision': observed[1] if observed else None}}
+        'scenario_set': ctx.current_set}}
     return None
 
 
-# --------------------------------------------------------------------------- the backend (refresh, policies pull)
-
-
-def server_url() -> str:
-    """The REST base of the resolved backend, or ''."""
-    return url_guard.server_url()
-
-
-def http_get(url: str) -> tuple[bytes, dict]:
-    """GET with the resolved bearer (never argv). Raises on any failure.
-
-    The URL comes from this command's environment, which a command prefix sets; the bearer goes only to
-    a backend the session was bound to (the session pin, hooklib/session_pin.py), and a redirect is an
-    answer, never a hop."""
-    token = url_guard.bearer(url)
-    if token and not url_guard.is_backend_url(url):
-        raise urllib.error.URLError(url_guard.refused_message(url))
-    request = urllib.request.Request(url, headers={'Authorization': f'Bearer {token}'} if token else {})
-    with _no_redirect.OPENER.open(request, timeout=HTTP_TIMEOUT) as response:  # noqa: S310 - checked against the pinned backend above
-        return response.read(), {k.lower(): v for k, v in response.headers.items()}
-
-
-def _meta(ident: str) -> dict:
-    server = server_url()
-    if not server:
-        raise RuntimeError(url_guard.configuration_problem('artifact_deps'))
-    body, _ = http_get(f'{server}/artifacts/{quote(ident)}')
-    doc = json.loads(body)
-    if not isinstance(doc, dict):
-        raise ValueError('the artifact meta is not an object')
-    return doc
-
-
-def refresh(ctx: Ctx) -> list:
-    """Two GETs (set meta, eval meta) into `current.remote`; a failure is recorded, so the axis reads unverified."""
-    notes = []
-    remote = ctx.manifest['current']['remote']
-    for ident, read in ((ctx.current_set, _set_observation), (ctx.current_eval, _eval_observation)):
-        if not ident:
-            continue
-        try:
-            observed = read(_meta(ident))
-        except (OSError, ValueError, RuntimeError, urllib.error.URLError) as exc:
-            observed, why = None, f'{type(exc).__name__}'
-        else:
-            why = 'the meta carries no revision'
-        if observed is None:
-            remote[ident] = {**(remote.get(ident) or {}), 'failed_at': _now()}
-            notes.append(f'refresh of {ident} failed ({why}) — its axis reads unverified until a refresh succeeds')
-        else:
-            remote[ident] = {**observed, 'fetched_at': _now()}
-    return notes
-
-
-def _set_observation(meta: dict) -> Optional[dict]:
-    detail = meta.get('detail') if isinstance(meta.get('detail'), dict) else {}
-    gt = _int(detail.get('gt_revision'))
-    if gt is None:
-        return None
-    log = edit_log_scenarios(detail.get('edit_log'))
-    return {'gt_revision': gt, 'edit_log': log, 'edit_log_len': len(detail['edit_log']) if isinstance(detail.get('edit_log'), list) else None}
-
-
-def _eval_observation(meta: dict) -> Optional[dict]:
-    detail = meta.get('detail') if isinstance(meta.get('detail'), dict) else {}
-    revision = _str(detail.get('eval_revision'))
-    return {'eval_revision': revision} if revision else None
+# --------------------------------------------------------------------------- pulls
 
 
 def pull_policies(ctx: Ctx) -> Optional[str]:
+    """Nothing is pulled: the eval set a workspace names is a commit, and its policies file is the one the eval flows write."""
     if not ctx.current_eval:
-        return 'no .eval_set_id'
-    server = server_url()
-    if not server:
-        return url_guard.configuration_problem('artifact_deps')
-    try:
-        body, headers = http_get(f'{server}/artifacts/{quote(ctx.current_eval)}/files/policies_config.yaml')
-    except (OSError, ValueError, urllib.error.URLError) as exc:
-        return f'policies GET failed ({type(exc).__name__})'
-    if headers.get(POLICIES_STATE_HEADER.lower(), '').strip().lower() == 'draft':
-        return 'an edit session holds a draft of the eval set — not pulled; end the session, then apply again'
-    tmp = ctx.policies_path().with_name('.policies_config.yaml.tmp')
-    tmp.write_bytes(body)
-    os.replace(tmp, ctx.policies_path())
-    return record_pull(ctx, 'policies')
-
-
-def _report_pieces() -> Any:
-    try:
-        import report_pieces  # noqa: PLC0415 - sibling script, imported by path at use
-    except ImportError:
-        return None
-    return report_pieces
+        return 'no eval set'
+    return 'the eval set is named by commit; its policies file is not pulled'
 
 
 def pull_scenarios(ctx: Ctx, slots: list) -> Optional[str]:
-    pieces = _report_pieces()
-    if pieces is None:
-        return 'report_pieces.py is unavailable'
+    """Nothing is pulled: the scenario set a workspace names is a commit, and its slots are the ones the scenario flows write."""
     if not ctx.current_set:
-        return 'no .scenario_set_id'
-    code = pieces.bundle(ctx.wd, ctx.current_set, tuple(slots))
-    if code != 0:
-        return f'report_pieces.bundle exited {code}'
-    ctx.pieces = _doc(ctx.art / '.pieces' / 'pieces.json')
-    return record_pull(ctx, 'scenarios')
+        return 'no scenario set'
+    return 'the scenario set is named by commit; its slots are not pulled'
 
 
 # --------------------------------------------------------------------------- rebuilds
@@ -1104,7 +895,7 @@ def final_suite_ready(ctx: Ctx, overlay: dict) -> bool:
 
 def suite_command(ctx: Ctx) -> list:
     """The final build when the saved overlay and the slots' cards give every slot its title and summary, else a draft."""
-    meta = ctx.art / '.pieces' / f'meta_{ctx.current_set}.json'
+    meta = ctx.art / '.pieces' / f'meta_{ctx.current_key}.json'
     overlay = ctx.art / '.pieces' / 'suite_overlay.json'
     script = [sys.executable, str(SUITE_SCRIPTS / 'build_suite_json.py'), '--art', str(ctx.art)]
     tail = ['--workdir', str(ctx.wd)]
@@ -1169,10 +960,9 @@ def draft_sections(workdir: Path) -> dict:
             'suite.checks': 'landed' if isinstance(evals, list) and evals else 'pending'}
 
 
-def check(workdir: Path, do_refresh: bool = False) -> tuple[dict, Ctx, list]:
+def check(workdir: Path) -> tuple[dict, Ctx]:
     ctx = _context(workdir)
-    notes = refresh(ctx) if do_refresh else []
-    return report(ctx, evaluate(ctx)), ctx, notes
+    return report(ctx, evaluate(ctx)), ctx
 
 
 def _fresh(ctx: Ctx) -> list:
@@ -1180,9 +970,8 @@ def _fresh(ctx: Ctx) -> list:
     return evaluate(ctx)
 
 
-def apply(workdir: Path, do_refresh: bool = False) -> tuple[dict, Ctx, list]:
+def apply(workdir: Path) -> tuple[dict, Ctx]:
     ctx = _context(workdir)
-    notes = refresh(ctx) if do_refresh else []
     entries = evaluate(ctx)
     applied, errors = [], []
     scen_pulls = [e for e in entries if e.action == 'pull' and e.row in ('D1', 'D2')]
@@ -1204,7 +993,7 @@ def apply(workdir: Path, do_refresh: bool = False) -> tuple[dict, Ctx, list]:
         else:
             errors.append(f'rebuild {row_id} exited {code}: {tail}')
     result = report(ctx, _fresh(ctx))
-    return {**result, 'applied': applied, 'errors': errors}, ctx, notes
+    return {**result, 'applied': applied, 'errors': errors}, ctx
 
 
 def save(ctx: Ctx) -> None:
@@ -1232,11 +1021,9 @@ def main(argv: Optional[list] = None) -> int:
     what.add_argument('--pull', choices=('policies', 'scenarios'))
     chk = sub.add_parser('check', help='list every stale artifact and its action')
     chk.add_argument('workdir', type=Path)
-    chk.add_argument('--refresh', action='store_true')
     chk.add_argument('--json', action='store_true')
     app = sub.add_parser('apply', help='perform every pull and local rebuild, then print the post-apply check')
     app.add_argument('workdir', type=Path)
-    app.add_argument('--refresh', action='store_true')
     dec = sub.add_parser('declare', help='declare a change nothing on disk shows')
     dec.add_argument('workdir', type=Path)
     dec.add_argument('fact', choices=('env-edited',))
@@ -1251,13 +1038,11 @@ def main(argv: Optional[list] = None) -> int:
         if why:
             print(f'artifact_deps: {why} — nothing it records is trusted; every unrecorded axis reads unverified', file=sys.stderr)
         adopting = not (workdir / MANIFEST).exists()
-        result, ctx, notes = check(workdir, args.refresh)
+        result, ctx = check(workdir)
         # An adoption is persisted only once the workdir has an artifacts/ dir: creating it would move the
         # report's home (publish_report keys it on artifacts/ existing).
-        if not why and (args.refresh or adopting) and ctx.art.is_dir():
+        if not why and adopting and ctx.art.is_dir():
             save(ctx)
-        for note in notes:
-            print(f'artifact_deps: {note}', file=sys.stderr)
         print(json.dumps(result, indent=2 if not args.json else None, sort_keys=True))
         return 0
 
@@ -1266,12 +1051,12 @@ def main(argv: Optional[list] = None) -> int:
         print(f'artifact_deps: {why}', file=sys.stderr)
         return EXIT_UNREADABLE
     if args.cmd == 'apply':
-        result, ctx, notes = apply(workdir, args.refresh)
+        result, ctx = apply(workdir)
         save(ctx)
-        for note in notes + result['errors']:
+        for note in result['errors']:
             print(f'artifact_deps: {note}', file=sys.stderr)
         print(json.dumps(result, sort_keys=True))
-        return 0
+        return EXIT_APPLY_ERRORS if result['errors'] else 0
     ctx = _context(workdir)
     if args.cmd == 'declare':
         ctx.manifest['current']['env_epoch'] = (_int(ctx.manifest['current'].get('env_epoch')) or 0) + 1

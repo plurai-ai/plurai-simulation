@@ -286,6 +286,9 @@ from fetch_env_file import gap_reason  # noqa: E402 - the ONE reading of a witne
 import writer_readers  # noqa: E402 - the ONE reading of which tool reads back what a write tool writes
 import mock_shape_probe  # noqa: E402 - the ONE reading of the mock's answers against the agent's types the mock gate joins
 import real_reader_probe  # noqa: E402 - the ONE reading of the real-reader probe the mock gate joins
+import run_address  # noqa: E402 - the ONE reader of the env commit that keys a world
+import artifact_address  # noqa: E402 - the names of the commit markers
+import read_id  # noqa: E402 - the ONE reader of the commits a workspace holds
 import coverage_census  # noqa: E402 - the ONE count of contract units per disposition (report-only)
 from _stdio import utf8_child_text  # noqa: E402 - sibling script: UTF-8 children on Windows
 
@@ -2216,8 +2219,8 @@ def _mock_unbuilt(workdir: Path) -> str | None:
     config or the contract test last changed was built from other inputs: its answers to the new tests would
     read as mock defects. And a mock off this machine sits behind the backend's bearer proxy, which the token
     reaches only on the bound backend's origin (`probe_mock.py`)."""
-    url_file, contract = workdir / '.mock_service_url', workdir / 'test_mock_contract.py'
-    url = url_file.read_text(encoding='utf-8').strip() if url_file.is_file() else ''
+    url_file, contract = workdir / artifact_address.MOCK_URL_FILE, workdir / 'test_mock_contract.py'
+    url = artifact_address.read_mock_url(workdir)
     if not url:
         return MOCK_UNBUILT
     # A bench whose setup writes no contract tests (a hosted agent) is decided by the world's witness tests alone.
@@ -2266,7 +2269,7 @@ def mode_rule_holds(rule: str, doc: dict[str, Any]) -> bool:
 #:     sdk       the SDK the smokes import (:func:`sdk_identity_stamp`)
 #:     corpus    each declared corpus root, file or tree
 #:     probe_world  the probe world `seed_readback` Inits (:data:`SEED_PROBE_WORLD`)
-#:     mock      the deployed mock's handles (`.mock_service_url`, `.env_id`) and the contract tests run against it
+#:     mock      the deployed mock's handles (`.mock_service_url`, the env commit) and the contract tests run against it
 #:
 #: and the manifest SECTIONS it acts on — what `command_for` passes it (the agent's language and entry
 #: symbol, the interception route, the corpus roots and the stateless finding) and what the script
@@ -2415,8 +2418,11 @@ _INPUT_READERS: dict[str, Callable[[Path, dict[str, Any]], Any]] = {
         str(rel): _tree_digest(resolve_source(workdir, str(rel)), exclude=workdir) for rel in ((doc.get('sources') or {}).get('corpus_roots') or [])
     },
     'probe_world': lambda workdir, _doc: sha256_path(workdir / SEED_PROBE_WORLD),
-    'mock': lambda workdir, _doc: {name: sha256_path(workdir / name) for name in (
-        '.mock_service_url', '.env_id', 'test_mock_contract.py', 'conftest.py', *(f'{MOCK_WITNESS_DIR}/{f}' for f in MOCK_WITNESS_FILES))},
+    'mock': lambda workdir, _doc: {
+        **{name: sha256_path(workdir / name) for name in (
+            '.mock_service_url', 'test_mock_contract.py', 'conftest.py', *(f'{MOCK_WITNESS_DIR}/{f}' for f in MOCK_WITNESS_FILES))},
+        'env_sha': run_address.env_sha_or_empty(workdir),
+    },
 }
 
 
@@ -2832,10 +2838,8 @@ def check_env(check: dict[str, Any], workdir: Path) -> dict[str, str]:
     behind the backend's bearer proxy and keeps the pair only when that mock is on the pinned backend origin
     (`probe_mock._bearer_for`). A declared check is a script from the workdir and never gets it."""
     env = {name: value for name, value in os.environ.items() if name not in ('PLURAI_URL', 'PLURAI_TOKEN')}
-    if check['runner'] == 'builtin' and check['id'] == 'mock_contract':
-        url_file = workdir / '.mock_service_url'
-        if url_file.is_file() and _bearer_for(url_file.read_text(encoding='utf-8').strip()):
-            env |= {name: os.environ[name] for name in ('PLURAI_URL', 'PLURAI_TOKEN') if name in os.environ}
+    if check['runner'] == 'builtin' and check['id'] == 'mock_contract' and _bearer_for(artifact_address.read_mock_url(workdir)):
+        env |= {name: os.environ[name] for name in ('PLURAI_URL', 'PLURAI_TOKEN') if name in os.environ}
     return env
 
 
@@ -3225,13 +3229,8 @@ def harness_served_rows(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
             for tool in writer_readers.world_served_without_mock(config)}
 
 
-def _env_id(workdir: Path) -> str:
-    path = workdir / '.env_id'
-    return path.read_text(encoding='utf-8').strip() if path.is_file() else ''
-
-
 def read_mock_waivers(workdir: Path) -> dict[str, dict[str, Any]]:
-    """`artifacts/mock_waivers.json` `waivers`: tool -> {because, cite, owner, env_id, at}. Internal: no customer artifact reads it."""
+    """`artifacts/mock_waivers.json` `waivers`: tool -> {because, cite, owner, env_sha, at}. Internal: no customer artifact reads it."""
     data = _read_json(workdir / 'artifacts' / MOCK_WAIVERS_FILENAME)
     waivers = data.get('waivers') if isinstance(data, dict) else None
     return {str(k): v for k, v in waivers.items() if isinstance(v, dict)} if isinstance(waivers, dict) else {}
@@ -3271,20 +3270,20 @@ def waiver_refusal(config: dict[str, Any], tool: str, status: str, waiver: dict[
 def mock_tools(doc: dict[str, Any], results: list[dict[str, Any]], workdir: Path) -> dict[str, dict[str, Any]]:
     """C10 `verification.mock_tools`: per mocked tool `{status, reason, test?, read_back?: {reader: probe status}, waiver? |
     waiver_refused?}` from the recorded
-    `mock_contract` result and the waivers written for THIS world (`.env_id`). A check that did not pass leaves every tool
+    `mock_contract` result and the waivers written for THIS world (its env commit). A check that did not pass leaves every tool
     `no_verdict`."""
     mocked = [str(t['name']) for t in doc['surfaces']['tools'] if t.get('mode') != 'real']
     result = next((r for r in results if r.get('id') == 'mock_contract'), None)
     passed = result is not None and result.get('status') in _PASSING
     witnesses = (result or {}).get('witnesses') or {} if passed else {}
     why = 'mock_contract did not run' if result is None else str(result.get('evidence') or result.get('reason') or result.get('status'))
-    waivers, env_id = read_mock_waivers(workdir), _env_id(workdir)
+    waivers, env_sha = read_mock_waivers(workdir), run_address.env_sha_or_empty(workdir)
     config = _load_yaml(workdir / 'plurai.config.yaml') or {}
     unread = unread_writes(workdir)
     store_splits = {writer: (store, real) for writer, store, real in writer_readers.store_splits(config)}
-    probed = real_reader_pairs(workdir, env_id)
-    shapes = mock_shape_probe.verdicts(workdir, env_id)
-    no_read = None if shapes else mock_shape_probe.unread(workdir, env_id)
+    probed = real_reader_pairs(workdir, env_sha)
+    shapes = mock_shape_probe.verdicts(workdir, env_sha)
+    no_read = None if shapes else mock_shape_probe.unread(workdir, env_sha)
     out: dict[str, dict[str, Any]] = {}
     for tool in mocked:
         witness = witnesses.get(f'surfaces.tools[{tool}]') if passed else None
@@ -3337,14 +3336,15 @@ def mock_tools(doc: dict[str, Any], results: list[dict[str, Any]], workdir: Path
             elif pair.get('status') != real_reader_probe.WITNESSED and entry['status'] == 'witnessed':
                 entry.update(status=MOCK_NO_VERDICT, reason=f'real_reader_probe reached no verdict on {pair.get("read_tool")}: {pair.get("reason")}')
         if shape := shapes.get(tool) or no_read:
-            # The mock's answers read against the agent's own types. A mismatch is a mock defect the gate names; unverified says only that.
+            # The mock's answers read against the agent's own types and declared keys. A mismatch or an answer empty on every
+            # witnessed call is a mock defect the gate names; unverified says only that.
             entry['shape'] = shape
-            if shape.get('status') == mock_shape_probe.MISMATCH:
-                said = mock_shape_probe.mismatch_reason(tool, shape)
+            if reason_of := mock_shape_probe.WARNS.get(shape.get('status')):
+                said = reason_of(tool, shape)
                 entry.update(status='failed', reason=said if entry['status'] == 'witnessed' else f'{entry["reason"]}; {said}')
                 entry.setdefault('test', shape.get('test'))
         waiver = waivers.get(tool)
-        if entry['status'] != 'witnessed' and waiver and waiver.get('env_id') == env_id:
+        if entry['status'] != 'witnessed' and waiver and env_sha and waiver.get('env_sha') == env_sha:
             if refused := waiver_refusal(config, tool, entry['status'], waiver):
                 entry['waiver_refused'] = refused
             else:
@@ -3369,11 +3369,11 @@ def _outside_gate(workdir: Path) -> str:
     return f'; {len(served)} world-served real tool(s) outside the gate' if served else ''
 
 
-def real_reader_pairs(workdir: Path, env_id: str) -> dict[str, list[dict[str, Any]]]:
+def real_reader_pairs(workdir: Path, env_sha: str) -> dict[str, list[dict[str, Any]]]:
     """Writer -> its `drive: real_reader` pairs' verdicts from `real_reader_probe.py`, for THIS world. A pair the world
     owes and no probe of this world decided is `no_verdict`: the probe did not run, never a pass."""
     recorded = real_reader_probe.read_result(workdir)
-    verdicts = {str(p.get('test')): p for p in (recorded or {}).get('pairs') or [] if isinstance(p, dict)} if (recorded or {}).get('env_id') == env_id else {}
+    verdicts = {str(p.get('test')): p for p in (recorded or {}).get('pairs') or [] if isinstance(p, dict)} if env_sha and (recorded or {}).get('env_sha') == env_sha else {}
     out: dict[str, list[dict[str, Any]]] = {}
     for pair in real_reader_probe.probe_pairs(workdir):
         # A pair the world ships waived (`no_reader`, cited) is decided by the manifest itself, probe or no probe.
@@ -3433,7 +3433,7 @@ def cmd_mock_gate(args: argparse.Namespace) -> int:
     every state (2 only for a refused `--waive`). With `--waive`, first records a waiver for one tool in this world."""
     workdir = resolve_workdir(args.workdir)
     if args.waive:
-        waiver = {'because': args.because, 'cite': (args.cite or '').strip(), 'owner': args.owner, 'env_id': _env_id(workdir), 'at': _now()}
+        waiver = {'because': args.because, 'cite': (args.cite or '').strip(), 'owner': args.owner, 'env_sha': run_address.env_sha_or_empty(workdir), 'at': _now()}
         entry = mock_gate(workdir)[1].get(args.waive)
         refused = 'it is not a mocked tool with a recorded mock_contract verdict in this world' if entry is None else \
             waiver_refusal(_load_yaml(workdir / 'plurai.config.yaml') or {}, args.waive, str(entry['status']), waiver)
@@ -3461,7 +3461,7 @@ def cmd_mock_gate(args: argparse.Namespace) -> int:
     log = workdir / 'artifacts' / MOCK_GATE_LOG
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open('a', encoding='utf-8') as handle:
-        handle.write(json.dumps({'at': _now(), 'env_id': _env_id(workdir), 'state': MOCK_GATE_STATES[code].lower().replace(' ', '_'), 'why': why,
+        handle.write(json.dumps({'at': _now(), 'env_sha': run_address.env_sha_or_empty(workdir), 'state': MOCK_GATE_STATES[code].lower().replace(' ', '_'), 'why': why,
                                  'mock_tools': tools}, sort_keys=True) + '\n')
     print(f'MOCK_GATE={MOCK_GATE_STATES[code].replace(" ", "_")}')
     return 0
@@ -3484,7 +3484,7 @@ def cmd_local_parity(args: argparse.Namespace) -> int:
     except OSError:
         log = ''
     record = rv.parity_record(args.exit_code, log)
-    _write_json(path, {**record, 'at': _now(), 'env_id': _env_id(workdir)})
+    _write_json(path, {**record, 'at': _now(), 'env_sha': run_address.env_sha_or_empty(workdir)})
     print(f'local-parity: UNPROVEN — exit {args.exit_code}: ' + ('; '.join(record['errors']) or 'no error line'))
     print('LOCAL_PARITY=UNPROVEN')
     return 0
@@ -4756,13 +4756,11 @@ def cmd_coverage(args: argparse.Namespace) -> int:
 #
 # WHY THIS FILE OWNS IT. The manifest is the bench's own declaration-plus-proof mechanism, and
 # the suite's phase record is the same shape one layer up: a claim about what happened, written
-# by the step that made it happen, read by whoever comes next. The alternative shipped for a year
-# and is what §F2 of the register calls untyped IPC — one marker FILE per id (`.scenario_set_id`,
-# `.eval_set_id`, `.corpus_id`), each written by a different skill, none carrying WHEN it was
-# written, by which phase, at which round, or against which eval revision. A session that died at
-# 21:50 with its final set landing at 21:57 left a `.scenario_set_id` naming the OLD set and no
-# way for the next session to know a newer one existed; four suites at 3.5-4.3 h were re-entered
-# from scratch or not at all.
+# by the step that made it happen, read by whoever comes next. One marker FILE per handle
+# (`.scenario_sha`, `.eval_sha`, `.corpus_id`), each written by a different skill, records neither
+# when it was written, by which phase, at which round, nor against which eval revision, so a session
+# that dies between a set landing and its marker update cannot tell the next session that a newer
+# set exists.
 #
 # NOT IN THE MANIFEST ITSELF, deliberately. `bench_manifest.json` is COMMITTED to the customer's
 # repo (it is the bench's declaration, like `plurai.config.yaml`); a phase counter is per-RUN
@@ -4914,14 +4912,16 @@ def open_build(phases: list[Any]) -> dict[str, Any] | None:
         return None
     return records[-1]
 
-#: The ids a phase can hand forward, and the marker file each one MIRRORS today. The mapping is
+#: The ids a phase can hand forward, and the marker file each one MIRRORS. The mapping is
 #: the whole point of `phase resume`: it is what lets the typed record and the untyped IPC be
-#: compared instead of trusted in turn.
+#: compared instead of trusted in turn. A scenario set, an eval set and an env are named by commit:
+#: their marker is the sha marker, read through `read_id.py`'s order (a named workspace holds the
+#: sha in its manifest alone).
 SUITE_IDS = {
-    'scenario_set': '.scenario_set_id',
-    'eval_set': '.eval_set_id',
+    'scenario_set': '.scenario_sha',
+    'eval_set': '.eval_sha',
     'corpus': '.corpus_id',
-    'env': '.env_id',
+    'env': '.env_sha',
     'run_upload': None,
 }
 
@@ -4998,6 +4998,14 @@ def _refuse_suite_state(workdir: Path, why: str) -> int:
 
 
 def _marker(workdir: Path, name: str) -> str | None:
+    """The value a suite marker holds: for a commit marker, the sha the workspace names (its manifest key or its marker file)."""
+    kind = artifact_address.KIND_OF_MARKER.get(name)
+    if kind is not None:
+        try:
+            found = read_id.committed_sha(workdir, kind)
+        except read_id.ConflictError:
+            found = None
+        return found
     try:
         value = (workdir / name).read_text(encoding='utf-8').strip()
     except OSError:
@@ -5055,17 +5063,16 @@ JOB_STATUS_BACKOFF_S = (2.0, 5.0)
 
 def _read_job_status(job_id: str) -> tuple[str | None, str]:
     """ONE read of `job_status(id=<job_id>)`'s `status` over plain HTTP (`mcp_call.py`), or (None, why)."""
+    import mcp_call  # noqa: PLC0415 - sibling script: the one call of a backend tool over plain HTTP
+
     try:
-        proc = subprocess.run(
-            [sys.executable, str(Path(__file__).resolve().parent / 'mcp_call.py'), 'job_status', json.dumps({'id': job_id})],
-            capture_output=True, text=True, **utf8_child_text(), timeout=60, check=False,
-        )
+        code, out, _err = mcp_call.call('job_status', {'id': job_id}, timeout=60)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f'job_status could not be called ({type(exc).__name__})'
-    if proc.returncode != 0:
-        return None, f'job_status exited {proc.returncode}'
+    if code != 0:
+        return None, f'job_status exited {code}'
     try:
-        status = json.loads(proc.stdout).get('status')
+        status = json.loads(out).get('status')
     except (ValueError, AttributeError):
         return None, 'job_status answered no readable envelope'
     return (status, '') if isinstance(status, str) and status else (None, 'job_status answered no status')
@@ -5384,8 +5391,8 @@ def _phase_resume(workdir: Path) -> int:
     if not phases:
         print('resume_phase: none — no phase has been recorded for this workdir')
         # …which is a fresh build ONLY if no id is lying around either. A workdir carrying a
-        # `.scenario_set_id` nothing recorded is the shipped state this record replaces, not a
-        # first run, and reading it as one is how a landed set gets abandoned.
+        # `.scenario_sha` that no phase recorded holds a landed set, not a first run, and
+        # reading it as one abandons that set.
         return _report_marker_disagreements(workdir, doc)
     last = phases[-1]
     landed = [p for p in phases if p.get('status') == 'landed']

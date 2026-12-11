@@ -9,7 +9,8 @@ written atomically (keys sorted), so a second call over the same disk writes the
 
     {"schema": "plurai-runs-index/1",
      "scored_run": <name of the LAST `final` run that has its red-cell audit, else null>,
-     "runs": [{"name", "stage", "stage_source", "written_at", "eval_set_id", "scenario_set_id", "trials"}, ...]}
+     "runs": [{"name", "stage", "stage_source", "written_at", "workspace_id", "scenario_sha", "eval_sha", "env_sha",
+                "trials"}, ...]}
 
 `runs[]` covers every top-level `artifacts/runs/<name>/run.json` — never a trial subdir — ordered by
 `(written_at, numeric-aware name)`. Each field has ONE source:
@@ -22,10 +23,14 @@ written atomically (keys sorted), so a second call over the same disk writes the
     stage_source     `add` | `run_json` | `recorded` | null — which of the above the stage came from.
     written_at       `run_summary.json` `written_at` (normalised to UTC ISO-8601 when it parses), else the
                      run.json mtime as ISO-8601 UTC.
-    eval_set_id      `run.json` `eval_set_id`, else null.
-    scenario_set_id  the value this index already holds for the run, else `$WORKDIR/.scenario_set_id` at the
-                     moment the run is FIRST indexed (the run step indexes right after it builds run.json, so
-                     that is the set that ran); never rewritten later. run.json carries no scenario set id.
+    workspace_id,    the address the run measured: `run_summary.json` `address`, which the runner stamps with the
+    scenario_sha,    workspace and the commit of each kind the run used (a kind it did not use is absent: null). With no
+    eval_sha,        `address` there, the value this index already holds for the run. A run made before commits
+    env_sha          stamps none: its set ids (from its files, else from the `scenario_set_id` and `eval_set_id` an index of the
+                     earlier plugin recorded for it) are read through `artifacts/linked_ids.json`, which `artifact_link.py ensure`
+                     writes. An id that is not linked yet leaves its field null, and the index keeps that id on the entry
+                     (`scenario_set_id`, `eval_set_id`) until a later write links it. A run's address is never taken from the
+                     workdir's current commits: the commit a run measured is the one it records or the link names, else unknown.
     trials           `run.json` `trials.n`, else null.
 
 A `final` run with no `red_cell_audit.json` (`red_cell_audit.path`) is never the scored run: its reds are unaudited,
@@ -57,6 +62,7 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 SCHEMA = 'plurai-runs-index/1'
 INDEX = 'index.json'
@@ -64,7 +70,8 @@ INDEX = 'index.json'
 RUN_STAGES = ('qualification', 'final', 'verify', 'repeat')
 #: Where a run's stage came from, in precedence order (`recorded` is any earlier non-`add` value).
 STAGE_SOURCES = ('add', 'run_json', 'recorded')
-ENTRY_KEYS = ('name', 'stage', 'stage_source', 'written_at', 'eval_set_id', 'scenario_set_id', 'trials')
+ADDRESS_FIELDS = ('workspace_id', 'scenario_sha', 'eval_sha', 'env_sha')
+ENTRY_KEYS = ('name', 'stage', 'stage_source', 'written_at', *ADDRESS_FIELDS, 'trials')
 EXIT_USAGE, EXIT_NO_RUNS = 2, 3
 
 
@@ -92,10 +99,73 @@ def _name_key(name: str) -> list[tuple[int, int, str]]:
     return [(0, int(part), '') if part.isdigit() else (1, 0, part) for part in re.split(r'(\d+)', name) if part]
 
 
-def _scenario_set_id(workdir: Path) -> str | None:
-    import read_id  # noqa: PLC0415 - sibling script: the one reader of the committed suite ids
+def _linked_address(run_dir: Path, before: dict, artifacts: Path) -> tuple[dict[str, str | None], dict[str, str]]:
+    """The address of a run made before commits, read through `linked_ids.json`, and the old ids that are not linked yet.
 
-    return read_id.committed_id(workdir, 'scenarios')
+    A run's own files name its sets first, else the ids an index of the earlier plugin recorded for it. A set whose id is not linked leaves
+    its field null and its id in the second part: the index keeps that id so a later write, after `artifact_link.py ensure`, can link it."""
+    import artifact_address  # noqa: PLC0415 - sibling script: the id pattern
+    import linked_ids  # noqa: PLC0415 - sibling script: the commits the ids of an old run became
+
+    def recorded(key: str) -> str | None:
+        return old_id(before.get(key))
+
+    def old_id(value: object) -> str | None:
+        """`value` when it is an id from before commits; a commit sha is no id to link."""
+        ok = isinstance(value, str) and artifact_address.ID_PATTERN.match(value) and not artifact_address.SHA_PATTERN.match(value)
+        return value if ok else None
+
+    document = linked_ids.load(artifacts)
+    ids = linked_ids.run_ids(run_dir)
+    scenario_id = old_id(ids.scenarios) or linked_ids.full_scenario_id(ids.scenarios_prefix, linked_ids.scenario_candidates(artifacts.parent, document)) or recorded('scenario_set_id')
+    eval_id = old_id(ids.evals) or recorded('eval_set_id')
+    found: dict[str, str | None] = dict.fromkeys(ADDRESS_FIELDS)
+    pending: dict[str, str] = {}
+    for kind, field, key, value in (('scenarios', 'scenario_sha', 'scenario_set_id', scenario_id), ('evals', 'eval_sha', 'eval_set_id', eval_id)):
+        if value is None:
+            continue
+        found[field] = linked_ids.sha_of(document, kind, value)
+        if found[field] is None:
+            pending[key] = value
+    if (found['scenario_sha'] or found['eval_sha']) and document['workspace_id']:
+        found['workspace_id'] = document['workspace_id']
+    return found, pending
+
+
+def _address(summary: object, before: dict, run_dir: Path, artifacts: Path) -> tuple[dict[str, str | None], dict[str, str]]:
+    """The four address fields of one run and the old ids still waiting to be linked: the summary's `address`, else what the index held,
+    else what the link says of the run's old ids, else unknown (null). Never the workdir's current commits."""
+    import run_address  # sibling script: the one reader of the address a run stamped
+
+    stamped = run_address.stamped_of(summary)
+    if any(isinstance(stamped.get(key), str) and stamped[key] for key in ADDRESS_FIELDS):
+        return {key: stamped[key] if isinstance(stamped.get(key), str) and stamped[key] else None for key in ADDRESS_FIELDS}, {}
+    held = {key: before.get(key) for key in ADDRESS_FIELDS}
+    linked, pending = _linked_address(run_dir, before, artifacts)
+    # What the index already holds stays; a field it holds as null is filled from the link, so a set linked by a later `ensure` is picked up.
+    merged = {key: held[key] or linked[key] for key in ADDRESS_FIELDS}
+    return merged, {key: value for key, value in pending.items() if not merged['scenario_sha' if key == 'scenario_set_id' else 'eval_sha']}
+
+
+class Loaded(NamedTuple):
+    """`runs/index.json` as a reader sees it: the entries keyed by run name and the name of the scored run."""
+
+    runs: dict[str, dict]
+    scored_run: object
+
+
+def load(art: Path) -> Loaded:
+    """The index in `art/runs/index.json`, as written, with its entries keyed by run name (the first of a repeated name wins).
+
+    Empty when the file is absent or does not parse; the schema is not checked, which only `write` does."""
+    doc = _read_json(art / 'runs' / INDEX)
+    if not isinstance(doc, dict):
+        return Loaded({}, None)
+    runs: dict[str, dict] = {}
+    for entry in doc.get('runs') or []:
+        if isinstance(entry, dict) and isinstance(entry.get('name'), str):
+            runs.setdefault(entry['name'], entry)
+    return Loaded(runs, doc.get('scored_run'))
 
 
 def _previous(index_path: Path) -> dict[str, dict]:
@@ -104,7 +174,7 @@ def _previous(index_path: Path) -> dict[str, dict]:
         return {}
     doc = _read_json(index_path)
     if not isinstance(doc, dict) or doc.get('schema') != SCHEMA or not isinstance(doc.get('runs'), list):
-        print(f'note: {index_path.name} is not a {SCHEMA} index — rebuilt from disk; recorded stages and scenario sets are not carried over.',
+        print(f'note: {index_path.name} is not a {SCHEMA} index — rebuilt from disk; recorded stages and addresses are not carried over.',
               file=sys.stderr)
         return {}
     return {str(e['name']): e for e in doc['runs'] if isinstance(e, dict) and isinstance(e.get('name'), str)}
@@ -133,14 +203,13 @@ def build_index(workdir: Path, added: dict[str, str]) -> dict:
     """The index document for `workdir` — pure over the disk (and the index already on it)."""
     runs_dir = workdir / 'artifacts' / 'runs'
     prior = _previous(runs_dir / INDEX)
-    current_set = _scenario_set_id(workdir)
     entries = []
     for run_json in sorted(runs_dir.glob('*/run.json')):
         run_dir = run_json.parent
         name = run_dir.name
         run = _read_json(run_json)
         if not isinstance(run, dict):
-            print(f'note: {name}/run.json does not parse to an object — indexed with its stage, eval set and trials unknown.', file=sys.stderr)
+            print(f'note: {name}/run.json does not parse to an object — indexed with its stage and trials unknown.', file=sys.stderr)
             run = {}
         summary = _read_json(run_dir / 'run_summary.json')
         if isinstance(summary, dict) and summary.get('aborted'):
@@ -155,13 +224,14 @@ def build_index(workdir: Path, added: dict[str, str]) -> dict:
             written = datetime.fromtimestamp(run_json.stat().st_mtime, tz=timezone.utc).isoformat()
         trials = run.get('trials')
         n = trials.get('n') if isinstance(trials, dict) else None
+        address, pending = _address(summary, before, run_dir, workdir / 'artifacts')
         entries.append({
             'name': name,
             'stage': stage,
             'stage_source': source,
             'written_at': written,
-            'eval_set_id': run['eval_set_id'] if isinstance(run.get('eval_set_id'), str) else None,
-            'scenario_set_id': before['scenario_set_id'] if 'scenario_set_id' in before else current_set,
+            **address,
+            **pending,
             'trials': n if isinstance(n, int) and not isinstance(n, bool) else None,
         })
     for name in sorted(set(added) - {e['name'] for e in entries}):

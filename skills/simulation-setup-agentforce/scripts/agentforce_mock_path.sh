@@ -18,8 +18,8 @@
 #
 # The environment supplies the plugin's own PLURAI_URL and PLURAI_TOKEN:
 # `resolve-plurai-urls.sh` turns the first into SERVER_URL, the Plurai backend REST base the callout
-# reaches, and the second is the bearer the credential principal carries. A `.env_id` file under
-# the workdir holds the mock env id the plugin's env generation created. SF_ORG_ALIAS names the
+# reaches, and the second is the bearer the credential principal carries. The workdir's `.mock_service_url`
+# holds the address of the mock of the env commit the plugin's env generation created. SF_ORG_ALIAS names the
 # org; unset, the `sf` CLI's own default target org is used.
 
 # `paths` and `names` assign AGENT_ROOT/DX_ROOT/PACKAGE_DIR/WORKDIR and
@@ -156,7 +156,7 @@ cmd_up() {
     }
 
     # Generation comes first because it is local, free, and it is what refuses a non-HTTPS base or
-    # a missing env id — no point warming a sandbox for a URL the callout could never use. It also
+    # a missing mock address — no point warming a sandbox for a URL the callout could never use. It also
     # prints the actions that stay real, which the developer needs whatever happens next.
     py "$rewire" --project-dir "$AGENT_ROOT" --base-url "$base" "$@"
 
@@ -177,11 +177,11 @@ cmd_up() {
     # The proxy answers 503 while the env's sandbox restarts, which clears in seconds, so that one
     # code is worth waiting on. 410 says the env has no live deployment at all, and no amount of
     # waiting produces one.
-    local env_id
-    env_id="$(py "$rewire" --project-dir "$AGENT_ROOT" --print-env-id)"
+    local mock_address
+    mock_address="$(py "$rewire" --project-dir "$AGENT_ROOT" --print-mock-address)"
     for attempt in 1 2 3 4 5; do
-        code="$(probe "${base}/mock/${env_id}/health")"
-        echo "env ${env_id} health attempt ${attempt}: ${code}"
+        code="$(probe "${base}/mock/${mock_address}/health")"
+        echo "mock ${mock_address} health attempt ${attempt}: ${code}"
         [ "$code" = 503 ] || break
         [ "$attempt" = 5 ] || sleep 5
     done
@@ -278,7 +278,7 @@ cmd_up() {
     fi
     record_agent_id
 
-    echo "the rewired copy ${copy} is active against mock env ${env_id}"
+    echo "the rewired copy ${copy} is active against the mock ${mock_address}"
 }
 
 # The harness drives the copy over the Agent API, which addresses an agent by its BotDefinition

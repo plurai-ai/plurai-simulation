@@ -2,7 +2,7 @@
 # stage-inputs.sh — `git add` the plurai inputs a command just wrote, in the CUSTOMER's repo.
 #
 #   bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh"                       # everything present
-#   bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh" .scenario_set_id      # what THIS step wrote
+#   bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh" .scenario_sha         # what THIS step wrote
 #
 # WHY IT EXISTS. The managed .gitignore block leaves the authored inputs and the
 # backend-identity markers stageable — and nothing ever staged them. `git status` collapses an
@@ -10,7 +10,7 @@
 # held nothing; the loss surfaced only on a fresh clone. Un-ignoring a file is not tracking it.
 #
 # WHY BESIDE EACH WRITE, not once at setup. Most of these files do not exist when
-# /simulation-scan-agent runs — .scenario_set_id, .eval_set_id, policies_config.yaml and the
+# /simulation-scan-agent runs — .scenario_sha, .eval_sha, policies_config.yaml and the
 # corpus markers are written by LATER commands. A single staging step at scan time can only
 # ever stage what scan itself produced, so each command stages its own output as it lands.
 #
@@ -42,8 +42,9 @@ if [ -z "${WORKDIR:-}" ] || [ ! -d "$WORKDIR" ]; then
 fi
 
 # Every input a plurai command authors. Dotfiles here are the BACKEND-IDENTITY markers only —
-# the ids naming ground truth that lives on the backend, which the managed block re-includes.
-# Machine-local state (.run_mode, .turn_timeout, .last_run, .mock_service_url, .env_id,
+# the commits and ids naming ground truth that lives on the backend, which the managed block re-includes.
+# `.scenario_sha`, `.eval_sha` and `.env_sha` are the default workspace's commit markers: the commits its artifacts are at.
+# Machine-local state (.run_mode, .turn_timeout, .last_run, .mock_service_url,
 # .ingest_host) is ignored by that block and is deliberately absent from this list —
 # .turn_timeout describes THIS developer's agent on THIS machine, not the shared suite.
 # _storage.py/_mocks.py: the split-template helpers simulate.py imports (canonical names pinned
@@ -63,7 +64,7 @@ fi
 # NOT here: the `.artifact_*_url` markers. They address a published page on ONE claude.ai account,
 # and `url` only updates an artifact its own account owns — so a committed URL is one a teammate's
 # clone can never republish to, only be refused by. They stay ignored and machine-local, like
-# `.mock_service_url` and `.env_id`.
+# `.mock_service_url`.
 # bench_manifest.json + probes/ are INPUTS in the same sense simulate.py is: they are the bench's
 # typed self-description and the checks that prove it, authored once and re-run on every scan. A
 # clone without them can re-verify nothing — which is the state every bench was in before they
@@ -82,8 +83,8 @@ fi
 # by `grounding_mirror.py pull`) and `.ledger_version` the version a suite was pinned to: together they say
 # which facts the committed env was built on, so a clone sees them without the backend.
 # `inputs_schema.yaml` / `outputs_schema.yaml` are authored inputs of every scenario batch (inline only, written by
-# /extract-scenario-variables): a clone's first batch names the committed `.scenario_set_id` as its predecessor, and
-# the backend refuses a batch that drops a document its predecessor chain was built from.
+# /extract-scenario-variables): a clone's first batch names the committed `.scenario_sha` as its parent, and
+# the backend refuses a batch that drops a document its parent commit was built from.
 DEFAULT_INPUTS="simulate.py plurai.config.yaml simulation_prd.md \
 bench_manifest.json probes host_probes \
 artifacts/data_profile.md artifacts/scenarios.md artifacts/evals.md \
@@ -91,9 +92,9 @@ artifacts/agent_findings.md artifacts/fixes.md \
 artifacts/pre_generation_findings.md artifacts/scan_contract.json artifacts/verification.json regressions \
 trace_scenarios \
 scenario_variables.yaml scenario_state_schema.yaml inputs_schema.yaml outputs_schema.yaml eval_intent.yaml policies_config.yaml \
-test_mock_contract.py _storage.py _mocks.py .scenario_set_id .eval_set_id .corpus_id .corpus_ids \
+test_mock_contract.py _storage.py _mocks.py .corpus_id .corpus_ids \
 .corpus_scope .knowledge_bases .doc_examples_set_id .scenario_bundle_id .document_fields .workspace_id \
-grounding_ledger.yaml .ledger_version"
+.scenario_sha .eval_sha .env_sha grounding_ledger.yaml .ledger_version"
 
 if [ "$#" -gt 0 ]; then
   REQUESTED="$*"
@@ -184,39 +185,6 @@ for f in $REQUESTED; do
     MISSING="$MISSING $f"
   fi
 done
-
-# A scenario or eval set id has copies that `write_id_file.py` moves together: an env folder's marker, that folder's
-# manifest key and the root marker. CI refuses copies that disagree, so the copies of a staged marker are staged with it.
-# A marker counts as a copy when it holds the same bytes as the staged one; the root of a repo whose CI tests another env
-# holds that env's id and stays as it is. A copy marker brings its folder's manifest along.
-_stage_copy() {
-  _label="${1#"$REPO"/}"
-  case " $STAGED " in *" $_label "*) return 0 ;; esac
-  _classify "$1" "$_label"
-  if ! _add "$1"; then
-    echo "stage-inputs: git add failed for $1" >&2
-    exit 1
-  fi
-  STAGED="$STAGED $_label"
-}
-# `_copy_dirs` holds one directory per line, read back line by line: a repo path with a space is one directory.
-case "$WORKDIR" in
-  */plurai_sim/envs/*) _copy_dirs="${WORKDIR%/envs/*}" ;;
-  *) _copy_dirs="$(for _d in "$WORKDIR"/envs/*/; do [ -d "$_d" ] && printf '%s\n' "${_d%/}"; done)" ;;
-esac
-for f in $REQUESTED; do
-  case "$f" in .scenario_set_id | .eval_set_id) ;; *) continue ;; esac
-  [ -e "$WORKDIR/$f" ] || continue
-  [ -e "$WORKDIR/plurai.env.yaml" ] && _stage_copy "$WORKDIR/plurai.env.yaml"
-  while IFS= read -r _dir; do
-    [ -n "$_dir" ] || continue
-    cmp -s "$_dir/$f" "$WORKDIR/$f" || continue
-    _stage_copy "$_dir/$f"
-    [ -e "$_dir/plurai.env.yaml" ] && _stage_copy "$_dir/plurai.env.yaml"
-  done <<< "$_copy_dirs"
-done
-unset _copy_dirs _dir _d _label
-unset -f _stage_copy
 
 # Every OTHER top-level `*.py` is harness too: conftest.py and test_agent_envelope.py (the contract
 # tier), _skill_tools.py, and any helper module simulate.py imports — without which a clone cannot
@@ -318,7 +286,7 @@ if [ "$EXPLICIT" = 0 ] && [ -f "$WORKDIR/bridge/bridge.map.json" ]; then
   fi
 fi
 
-# The env manifests travel with the artifacts they pin. Globbed, so an absent envs/ is simply
+# The workspace manifests travel with the artifacts they pin. Globbed, so an absent envs/ is simply
 # no match — never an error, and never staged as a literal pattern.
 for m in "$WORKDIR"/envs/*/plurai.env.yaml; do
   [ -e "$m" ] || continue

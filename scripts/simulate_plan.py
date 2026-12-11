@@ -279,11 +279,11 @@ def _read_json(path: Path) -> object:
 
 
 def _suite_id(workdir: Path, kind: str) -> str:
-    """The committed scenario or eval set id, read through `read_id.py` in CI's order; '' when none is recorded."""
+    """What names the committed scenario or eval set, read through `read_id.py` in CI's order: its commit sha; '' when none is recorded."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import read_id  # noqa: PLC0415 - sibling script: the one reader of the committed suite ids
+    import read_id  # noqa: PLC0415 - sibling script: the one reader of the committed suite ids and commits
 
-    return read_id.committed_id(workdir, kind) or ''
+    return read_id.committed_sha(workdir, kind) or ''
 
 
 def _read_line(path: Path) -> str:
@@ -315,7 +315,7 @@ def _art(workdir: Path) -> Path:
 
 
 def _agent_root(workdir: Path) -> Path:
-    """The directory that holds `plurai_sim/` (a named env lives below it), as `resolve-workdir.sh` defines it."""
+    """The directory that holds `plurai_sim/` (a named workspace lives below it), as `resolve-workdir.sh` defines it."""
     for candidate in (workdir, *workdir.parents):
         if candidate.name == 'plurai_sim':
             return candidate.parent
@@ -1033,7 +1033,7 @@ def _record_env_file(workdir: Path, value: str) -> tuple[str, str | None]:
 
 
 def _apply_env_file(workdir: Path, recorded: object) -> str:
-    """Write a named env file into the bench manifest's `harness.env_file`, the one place the harness and every
+    """Write a named workspace file into the bench manifest's `harness.env_file`, the one place the harness and every
     presence check read it from: relative to the agent module when the file is under it, else absolute."""
     if not isinstance(recorded, str):
         return 'no settings-location answer recorded'
@@ -1120,7 +1120,7 @@ def run_stage(workdir: Path, since: float | None) -> str:
     entry = ([r for r in index['runs'] if r['stage'] == 'final'] or [None])[-1]
     current = _suite_id(workdir, 'scenarios')
     written = _parse_time(entry.get('written_at')) if entry else None
-    if (entry and entry.get('stage') == 'final' and current and entry.get('scenario_set_id') == current
+    if (entry and entry.get('stage') == 'final' and current and current == entry.get('scenario_sha')
             and written is not None and written >= since):
         return 'present'
     return 'run'

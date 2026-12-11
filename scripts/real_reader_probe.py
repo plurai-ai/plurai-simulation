@@ -17,7 +17,7 @@ world passes; a real reader nothing overlays — the store the agent actually re
 `writer_reader_mode_split` a world-state read cannot see (it proves only that the mock stored the write).
 
 Writes `artifacts/real_reader_probe.json`
-`{schema: plurai-real-reader-probe/1, env_id, pairs: [{test, write_tool, read_tool, status, reason}]}` with
+`{schema: plurai-real-reader-probe/1, env_sha, pairs: [{test, write_tool, read_tool, status, reason}]}` with
 `status ∈ {witnessed, failed, no_verdict, waived}`; `bench_manifest.py mock-gate` reads it. A pair with no `probe`, a
 harness with no `probe_read`, or a call that raised is `no_verdict` — never a pass. A pair the world ships with
 `waived: {because: no_reader, cite}` instead of a probe (its real reader shows none of the written fields) is
@@ -37,6 +37,9 @@ import sys
 import uuid
 from pathlib import Path
 from typing import Any
+
+import artifact_address
+import run_address
 
 SCHEMA = 'plurai-real-reader-probe/1'
 RESULT = Path('artifacts') / 'real_reader_probe.json'
@@ -135,13 +138,12 @@ def _harness(workdir: Path) -> Any:
 
 def run(workdir: Path) -> tuple[int, dict[str, Any]]:
     pairs = probe_pairs(workdir)
-    env_id = (workdir / '.env_id').read_text(encoding='utf-8').strip() if (workdir / '.env_id').is_file() else ''
-    record: dict[str, Any] = {'schema': SCHEMA, 'env_id': env_id, 'pairs': []}
+    record: dict[str, Any] = {'schema': SCHEMA, 'env_sha': run_address.env_sha_or_empty(workdir), 'pairs': []}
     if pairs:
         try:
             import plurai  # noqa: PLC0415 - the harness interpreter's SDK
 
-            url = (workdir / '.mock_service_url').read_text(encoding='utf-8').strip()
+            url = artifact_address.read_mock_url(workdir)
             plurai.configure(url)
             client = plurai.MockServiceClient(base_url=url)
             hook = getattr(_harness(workdir), HOOK, None)

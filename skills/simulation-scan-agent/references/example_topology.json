@@ -76,8 +76,8 @@
     },
     {
       "name": "ReplyDrafter",
-      "status": "mocked",
-      "why": "test control: LLM drafting is non-deterministic; pinned so assertions are repeatable",
+      "status": "live",
+      "why": "live: the agent's own reply-drafting model; its drafts are what is tested, mocked below it at the store",
       "call": null
     }
   ],

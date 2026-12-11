@@ -57,7 +57,7 @@ bound to (the client asked the wrong question — nothing was requested);
 3 INCONCLUSIVE — the manifest could not be read, or is absent or empty, which means "nothing
 found yet" (job still running, workspace gone) and never "this set has no files".
 
-Usage: fetch_slot_bundle.py --set-id <id> --out "$ART/scenarios" [<slot> ...]
+Usage: fetch_slot_bundle.py --set-id <workspace id>@<scenario sha, or an id> --out "$ART/scenarios" [<slot> ...]
 """
 
 from __future__ import annotations
@@ -79,6 +79,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'hooklib'))
 import _confine  # noqa: E402 - after the sys.path lines it depends on
 import _no_redirect  # noqa: E402 - a redirect must not carry the bearer on
 import backend_identity_marker  # noqa: E402
+import set_key  # noqa: E402 - the route of a scenario set: a commit's, or an id's
 import url_guard  # noqa: E402 - the one answer to "may the bearer go to this URL"
 
 REQUIRED = ('scenario.yaml',)  # a slot that cannot produce this is a failure, not an absence
@@ -101,7 +102,7 @@ def _get(url: str, token: str, timeout: float) -> bytes:
 def manifest(server: str, set_id: str, token: str, timeout: float) -> tuple[list[dict] | None, dict[str, object]]:
     """The backend's `[{path, size_bytes}]` for one set (None when it declined to say), and the
     `{path: bytes}` of every file it names as withheld."""
-    meta = json.loads(_get(f'{server}/artifacts/{set_id}', token, timeout))
+    meta = json.loads(_get(f'{server}{set_key.meta_route(set_id)}', token, timeout))
     detail = meta.get('detail') or {}
     return detail.get('files'), withheld_files(meta.get('withheld_files', detail.get('withheld_files')))
 
@@ -150,8 +151,8 @@ def _url_for(server: str, set_id: str, path: str) -> str:
     """
     slot, _, rest = path.partition('/')
     if rest.startswith('documents/'):
-        return f'{server}/documents/{set_id}/{quote(slot)}/{quote(rest[len("documents/"):])}'
-    return f'{server}/artifacts/{set_id}/files/{quote(path)}'
+        return f'{server}{set_key.document_route(set_id, slot, rest[len("documents/"):])}'
+    return f'{server}{set_key.file_route(set_id, path)}'
 
 
 def fetch(server: str, set_id: str, entries: list[dict], out_dir: str, token: str, timeout: float) -> dict[str, str | None]:
@@ -229,12 +230,12 @@ def main(argv: list[str] | None = None) -> int:
     if not args.set_id.strip():
         # REFUSED BY NAME, at the same exit as a missing backend, because it is the same class
         # of fault: the client asked the wrong question. The documented invocation is
-        # `--set-id "$(python3 .../read_id.py scenarios)"`, so a missing id expands to the
-        # empty string, builds `GET <server>/artifacts/` and comes back 404/405 — caught below
+        # `--set-id "$(python3 .../set_key.py print)"`, so a missing key expands to the
+        # empty string, builds a route with no set and comes back 404/405 — caught below
         # and printed as INCONCLUSIVE, on which the skill text says "re-run it". That loop never
         # resolves and under the headless driver it burns the phase budget to a STALL.
-        print('fetch_slot_bundle: --set-id is empty — the id was not read (is '
-              '`$WORKDIR/.scenario_set_id` there?). Nothing requested.', file=sys.stderr)
+        print('fetch_slot_bundle: --set-id is empty — the key was not read (does the workspace name a '
+              'scenarios commit? `set_key.py print` says). Nothing requested.', file=sys.stderr)
         return 2
     # The bearer rides every request below, so the backend must be the one the session was started with.
     # Checked before anything is requested: this command's environment can name any host.

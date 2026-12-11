@@ -57,8 +57,10 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import _no_redirect  # noqa: E402 - a redirect must not carry the bearer on
+import read_id  # noqa: E402 - sibling script: the conflict error a manifest can raise
 import report_pieces  # noqa: E402 - sibling script: server resolution, atomic writes, the clock
 import knowledge_insights  # noqa: E402 - sibling script: the Knowledge base tab's block
+import workspace_id  # noqa: E402 - sibling script: the one builder of the workspace id
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE = 0, 1, 2
 GET_TIMEOUT = 120.0
@@ -120,7 +122,6 @@ LINK_WORDS = {
 #: Backend spend is internal telemetry: a key naming it is dropped from every copy and summary.
 _SPEND_KEY = re.compile(r'cost|spend|usd|price|billing', re.IGNORECASE)
 _DOC_HEADER = re.compile(r'\[Document:\s*([^|\]]+?)\s*(?:\|[^\]]*)?\]')
-_PLAIN_WS = re.compile(r'[A-Za-z0-9_-]{1,64}')
 
 MAX_TOPICS = 8
 MAX_DOCS_LISTED = 6
@@ -990,20 +991,12 @@ def render_knowledge_md(summary: dict, out_of_reach: list = ()) -> str:
 # ── the trace brief ───────────────────────────────────────────────────────────
 def read_workspace_id(workdir: Path) -> tuple[Optional[str], Optional[str]]:
     """(workspace id, problem) — read only, never minted: no marker means no brief was ever published."""
-    workdir = Path(workdir)
-    root, alias = workdir, None
-    if workdir.parent.name == 'envs' and workdir.parent.parent.name == 'plurai_sim':
-        root, alias = workdir.parent.parent, workdir.name
-    marker = root / '.workspace_id'
-    if not marker.exists():
-        return None, None
     try:
-        value = marker.read_text(encoding='utf-8').strip()
+        return workspace_id.existing_workspace_of(Path(workdir)), None
+    except (workspace_id.Refused, read_id.ConflictError) as exc:
+        return None, str(exc)
     except OSError as exc:
-        return None, f'.workspace_id cannot be read ({type(exc).__name__})'
-    if not _PLAIN_WS.fullmatch(value):
-        return None, '.workspace_id does not hold a plain id'
-    return (f'{value}.{alias}' if alias else value), None
+        return None, f'the workspace id cannot be read ({type(exc).__name__})'
 
 
 def _job_quality(server: str, job_id: str) -> tuple[Optional[str], Optional[list]]:

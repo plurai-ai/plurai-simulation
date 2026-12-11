@@ -57,8 +57,9 @@ defaults. Set either only to point a run somewhere other than where the bring-up
 
 ## Before the first run
 
-1. **A mock env.** The copy is deployed against exactly one, and its id must be in
-   `<workdir>/.env_id`. The plugin's env generation writes it.
+1. **A mock env.** The copy is deployed against exactly one commit of it, and the address of its mock must be in
+   `<workdir>/.mock_service_url` (`/mock/<workspace id>/<env sha>/`). The plugin's env generation and
+   `artifact_link.py mock-url --write` write it.
 2. **The two Plurai values, in the shell.** These are the same pair every other Plurai
    command uses; there is nothing new to obtain. They stay in the shell for the whole
    sequence, and neither belongs on a command line, in a file, or in a commit. The token
@@ -116,13 +117,18 @@ From a plain shell, the SDK's own runner is the same thing:
 ```bash
 source <workdir>/resolve-plurai-urls.sh
 plurai-run-simulation \
-  --scenario-set-id "$(cat <workdir>/.scenario_set_id)" \
+  --workspace-id "$(cat <workdir>/.workspace_id)" \
+  --scenario-sha "$(cat <workdir>/.scenario_sha)" \
   --scenario-id <id_1> --scenario-id <id_2> \
   --agent-module-path <workdir>/simulate.py \
   --mock-service-url "$(cat <workdir>/.mock_service_url)" \
-  --eval-set-id "$(cat <workdir>/.eval_set_id)" \
+  --env-sha "$(cat <workdir>/.env_sha)" \
+  --eval-sha "$(cat <workdir>/.eval_sha)" \
   --out <workdir>/runs/$(date +%Y%m%d-%H%M%S)
 ```
+
+A named workspace keeps its commits in the `plurai.env.yaml` beside its `simulate.py` (`workspace_id`, `scenario_sha`,
+`eval_sha`, `env_sha`): run from that folder and leave the four address flags out, and the runner reads them there.
 
 **Every turn and every action is metered against your Flex Credits.** Name the scenarios
 you want. Dropping `--scenario-id` entirely runs the whole set, which is the expensive
@@ -173,7 +179,7 @@ retrieved record it keeps (a namespaced one belongs to the platform, not the cop
 
 | What you see | What it means |
 |---|---|
-| `the mock env has no live deployment` | the env id in `.env_id` has no deployment; regenerate the env, then `up` again |
+| `the mock env has no live deployment` | the env commit in `.mock_service_url` has no deployment; regenerate the env, then `up` again |
 | `the Plurai backend never answered 200 on /healthz` | `PLURAI_URL` points somewhere else, or the server is down |
 | `is not the backend this session is bound to` | `PLURAI_URL` is not the server `.plurai_backend_origin` records; export that one, or re-run the Plurai setup against the other |
 | the Apex health callout fails | the callout never left the org — usually the permission-set grant or the credential push |

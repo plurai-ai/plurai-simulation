@@ -109,7 +109,8 @@ def judging(doc: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def judged_against(doc: Mapping[str, Any]) -> Dict[str, Any]:
-    """``{eval_set_id, eval_revision, scenario_set_id, gt_fingerprint, gt_revision, kept_from_earlier_revision}``."""
+    """``{workspace_id, eval_sha, scenario_sha, eval_revision, gt_fingerprint, gt_revision, kept_from_earlier_revision}``; a file that names its
+    sets by ``eval_set_id`` and ``scenario_set_id`` carries those ids instead."""
     block = doc.get('judged_against')
     return dict(block) if isinstance(block, dict) else {}
 

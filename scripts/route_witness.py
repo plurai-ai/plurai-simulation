@@ -32,9 +32,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'hooklib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _no_redirect  # noqa: E402 - the opener that stamps the plugin on every request and never follows a redirect
+import artifact_address  # sibling script: the mock URL file and its reader
 import url_guard  # noqa: E402 - the one answer to "may the bearer go to this URL"
 
-MOCK_URL_FILE = '.mock_service_url'
+MOCK_URL_FILE = artifact_address.MOCK_URL_FILE
 SESSION_ENV = 'PLURAI_ROUTE_SMOKE_SESSION'
 _TIMEOUT = 30
 
@@ -46,10 +47,7 @@ def self_witnessed(workdir: Path) -> bool:
 
 
 def _base(workdir: Path) -> str:
-    try:
-        url = (workdir / MOCK_URL_FILE).read_text(encoding='utf-8').strip()
-    except OSError:
-        url = ''
+    url = artifact_address.read_mock_url(workdir)
     if not url:
         raise RuntimeError(f'{workdir / MOCK_URL_FILE} is absent or empty: the world is not deployed, so there is no mock to witness the route')
     return url.rstrip('/')

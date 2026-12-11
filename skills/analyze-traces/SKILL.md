@@ -95,7 +95,7 @@ trace failure. `--max-new N` and `--max-total N` pass through to Step 7b unchang
 cap and the total cap on trace scenarios for this run, else 5 and 10. `--source <langsmith|langfuse>
 --project <name>` answer Step 1's platform and project, so that ask is not made (`/simulate` passes both).
 
-**Open the flow window** (flow-fidelity) after resolving `$WORKDIR` (named-env
+**Open the flow window** (flow-fidelity) after resolving `$WORKDIR` (named-workspace
 aware, as in scan-agent Step 0):
 
 ```bash
@@ -248,7 +248,7 @@ stay in it, and this step adds the exported traces as one more part. Nothing her
 a model name, a cost knob or a topology file.
 
 **1. Check the env (the anchor check), before anything is exported.** The trace part is delivered on
-top of the ACTIVE env's descriptions, and `scenario_variables.yaml` is one of them: the helper reads
+top of the ACTIVE workspace's descriptions, and `scenario_variables.yaml` is one of them: the helper reads
 it, so its exit code says whether this shell is on the right env before any byte leaves. The output
 is not used; the declared inventory the backend binds the traces to comes from the delivered
 descriptions.
@@ -258,7 +258,7 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLU
 ```
 
 **Exit 3 is the wrong env, not "no anchor"**: the resolved workdir is not an existing directory (a
-stale active env, or no `plurai_sim/` under this shell). Stop, fix the active env (`manage-envs`),
+stale active workspace, or no `plurai_sim/` under this shell). Stop, fix it (`manage-envs`),
 and re-run. Exit 2 (no workdir resolved, or a resolver refusal) stops the same way, and so does exit
 4 (the file exists but is unreadable: not UTF-8, or an I/O error): fix the file and re-run. Any
 non-zero exit stops this step; never export or deliver the traces after one.
@@ -306,7 +306,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/sdk_call.py" --refusal-stderr "$PLURAI_BI
 # --workspace-root is REQUIRED on every ingest call: omitted, it silently unarms the
 # ingest target pin and pins a phantom plurai_sim/ under whatever directory the shell is in.
 # Both paths go through $PLURAI_DIR for the same reason — a relative literal resolves against
-# the session cwd, and under a named env $PLURAI_DIR is plurai_sim/envs/<name>.
+# the session cwd, and under a named workspace $PLURAI_DIR is plurai_sim/envs/<name>.
 #   add --limit <int> to cap the export while iterating
 #   stdout → the part entries (a JSON list), saved to $ART/trace_part_entry.json
 #   stderr → first the resolved TARGET line (`plurai ingest-traces: uploading to <backend> (target
@@ -591,14 +591,12 @@ has nothing to take from them, so leave the env out of the apply set below.
 
 **Then detect what already exists** (this is the generate-vs-edit signal):
 
-- **env generated?** — the id is in `$PLURAI_DIR/.env_id` (the bare layout writes it there and
-  nowhere else — check it FIRST, or a customer who never used named envs reads as "not generated"
-  and their existing mock silently keeps the pre-brief world), else an `env_id` in the active
-  env's own `$PLURAI_DIR/plurai.env.yaml` (the named layout; never a sibling env's manifest), else
-  `list_artifacts(kind='env')` returns one for this agent.
-  (`.mock_service_url` alone is a stale per-run handle — don't rely on it.)
-- **scenarios generated?** — `$PLURAI_DIR/.scenario_set_id` exists, or `list_artifacts(kind='scenarios')`.
-- **evals generated?** — `$PLURAI_DIR/.eval_set_id` exists, or `list_artifacts(kind='evals')`.
+- **env generated?** — `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" env --absent ''` prints the env commit (the bare layout
+  holds it in `$PLURAI_DIR/.env_sha`, a named workspace in its own `$PLURAI_DIR/plurai.env.yaml`; never a sibling's manifest), or
+  nothing. Check it FIRST, or a customer who never named a workspace reads as "not generated" and their existing mock silently
+  keeps the pre-brief world. (`.mock_service_url` alone is a stale per-run handle — don't rely on it.)
+- **scenarios generated?** — `read_id.py scenarios --absent ''` prints a commit.
+- **evals generated?** — `read_id.py evals --absent ''` prints a commit.
 
 **Then confirm the whole apply set in ONE question, and act on the answer per surface.**
 Sanction it immediately before the ask — `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" sanction apply-brief` —
@@ -613,10 +611,10 @@ surface:
 - **NOT yet generated** → generate it; the backend AUTO-consumes the brief, no extra wiring. Env-gen, scenarios and evals are ALL `/simulation-generate-suite` — so a brief published BEFORE that command runs is the cheap path: the mock, the scenarios and the evals are all BORN grounded and nothing needs an edit session.
 - **Already generated** → EDIT it per the brief (don't silently leave it stale). Pass
   `include_trace_brief=True` so the backend injects the relevant brief slice:
-  - **evals** → open `/edit-evals` (`edit_session_start(target_kind='evals', target_id=<eval_set_id>, workspace_id=<bench workspace id>, ledger_version=<the pin>)`),
+  - **evals** → open `/edit-evals` (`edit_session_start(target_kind='evals', workspace_id=<bench workspace id>, sha=<read_id.py evals>, ledger_version=<the pin>)`),
     then `interact_edit_session(session_id, "apply the production trace brief — make the evals catch the
     observed failures and tolerate the observed anomalies", include_trace_brief=True)`; verify + `end_edit_session`.
-  - **env** → open `/edit-env`: `edit_session_start(target_kind='env', target_id=<env_id>, workspace_id=<bench workspace id>, ledger_version=<the pin>)` →
+  - **env** → open `/edit-env`: `edit_session_start(target_kind='env', workspace_id=<bench workspace id>, sha=<read_id.py env>, ledger_version=<the pin>)` →
     `interact_edit_session(session_id, "make the mock reproduce the observed production world state + tool
     returns", include_trace_brief=True)` → verify → `end_edit_session` (REDEPLOYS the env so the live mock reflects the edits).
   - **scenarios** → open `/refine-scenarios`: `interact_with_scenario_request(session_id,
@@ -844,7 +842,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the

@@ -14,8 +14,8 @@ Who owns what (the plugin is the admin, the server reports):
 From the report:
 
 * REVERT — every policy in ``guard.silenced_true_reds`` (a red the linked audit ruled TRUE_RED that the committed
-  edit no longer fails). The plugin follows up with ``revert_edited_policies(eval_set_id, session_id, policies)``
-  (:data:`revert_call`), restoring those policies' pre-session bodies as a new committed revision.
+  edit no longer fails). The plugin follows up with ``revert_edited_policies(workspace_id, sha, session_id, policies)``
+  (:data:`revert_call`), restoring those policies' pre-session bodies as a child commit of the commit the session shipped.
 * INTENDED — a ``dropped_verdicts`` / ``lost_reds`` item the audit ruled ``FALSE_RED`` or ``OUT_OF_SCOPE``: the
   narrowing the edit was for. Kept, labelled. So is a ``dropped_verdicts`` item the plugin's own scope triage ruled
   ``OUT OF SCOPE`` (``--scope-rows``: red-cell audit rows ``{item, policy, turn, verdict: IN SCOPE | OUT OF SCOPE}``, a
@@ -28,7 +28,7 @@ An item on a reverted policy is neither: the revert restores it. Nothing is deci
 nothing (``outcome`` other than ``committed``), or that carries no guard object.
 
 Prints one JSON object: ``{outcome, guard_status, run_upload_id, revert, revert_call, intended, named_risks}``;
-``revert_call`` is the tool's arguments, or null when nothing is reverted. Each kept item is the guard's own
+``revert_call`` is the tool's arguments except ``workspace_id``, which the caller adds, or null when nothing is reverted. Each kept item is the guard's own
 ``{item, policy, turn, fingerprint, now, audit_ruling}`` plus ``kind`` (``dropped_verdict`` | ``lost_red`` |
 ``unevaluated``). Internal: none of this is customer text.
 
@@ -123,7 +123,7 @@ def decide(result: Dict[str, Any], scope_rows: Sequence[Dict[str, Any]] = ()) ->
                 out['named_risks'].append(kept)
     out['revert'] = revert
     if revert:
-        out['revert_call'] = {'eval_set_id': result.get('target_id'), 'session_id': result.get('session_id'), 'policies': revert}
+        out['revert_call'] = {'sha': result.get('sha'), 'session_id': result.get('session_id'), 'policies': revert}
     return out
 
 

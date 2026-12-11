@@ -12,12 +12,12 @@ fill's stdout is its JSON line):
 * scenarios, running — the flow graph off the envelope (`detail.dimension_graph`, one atomic DB row;
   the file route can 404 or serve a half-written YAML mid-run) → `artifacts/scenarios/dimension_graph.yaml`.
 * scenarios, done — the set's bundle (`fetch_slot_bundle.py` into a staging dir, then the swap), its
-  `GET /artifacts/<set>` meta → `artifacts/.pieces/meta_<set>.json`, then the draft `suite.json`.
-* evals, done — the policies `/generate-evals` pulled: their `(eval_set_id, sha256)` is recorded and
+  the set's meta (`GET /workspaces/<workspace id>/scenarios/<sha>`) → `artifacts/.pieces/meta_<set>.json`, then the draft `suite.json`.
+* evals, done — the policies `/generate-evals` pulled: their `(eval_sha, sha256)` is recorded and
   the draft is rebuilt.
 
 THE CACHE. `artifacts/.pieces/pieces.json` (`plurai-pieces/1`) keys what is on the page: the set and
-its `gt_revision`, where the graph came from (`envelope` | `bundle`), the policies' eval set and sha. A
+where the graph came from (`envelope` | `bundle`), the policies' eval set and sha. A
 pull runs only when its key differs. A failed pull leaves the cache and the page untouched (retried
 next wake); a fetch failure (exit 1) keeps the staging dir and records `last_error`.
 
@@ -25,7 +25,7 @@ ONE CURRENT COPY. A new set (its early graph or its bundle) moves the old set's 
 `suite.json`, `scenarios.md`, `evals.md`, suite charts and `final_set_meta.json` to
 `artifacts/history/<old set id>/` (never overwritten: `-2`, `-3`), then moves the staged set into
 place, then writes `pieces.json` LAST. A same-set refresh after a GT edit swaps only the edited slot
-folders (the old ones go to `history/<set>@gt<old revision>/`). The page never reads `history/` or
+folders (a set pulled again goes to `history/<set>@repulled/`). The page never reads `history/` or
 `.pieces/`: no report schema key is rooted there, and `*` never crosses `/`.
 
 Runs are not moved: they are what the user ran, and stale labels (artifact_deps.py) say what they are.
@@ -54,6 +54,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import _no_redirect  # noqa: E402 - a redirect must not carry the bearer on
 from _stdio import utf8_child_text  # noqa: E402 - sibling script: UTF-8 children on Windows
+import set_key  # noqa: E402 - sibling script: the key and the routes of a scenario set
 
 SUITE_SCRIPTS = HERE.parent / 'skills' / 'simulation-generate-suite' / 'scripts'
 FETCH = SUITE_SCRIPTS / 'fetch_slot_bundle.py'
@@ -73,7 +74,7 @@ EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_INCONCLUSIVE = 0, 1, 2, 3
 META_TIMEOUT = 10.0
 FETCH_TIMEOUT = 900.0
 BUILD_TIMEOUT = 300.0
-_SAFE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
+_SAFE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._@-]*')
 
 
 def _log(message: str) -> None:
@@ -117,11 +118,6 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _rev(value: Any) -> int:
-    """`gt_revision` is the count of accepted edits; absent reads as none yet."""
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
-
-
 # ── the cache ─────────────────────────────────────────────────────────────────
 def read_pieces(workdir: Path) -> dict:
     data = _read_json(_art(workdir) / PIECES / 'pieces.json')
@@ -136,8 +132,7 @@ def _set_of_meta(path: Path) -> Optional[str]:
     meta = _read_json(path)
     if not isinstance(meta, dict):
         return None
-    detail = meta.get('detail') if isinstance(meta.get('detail'), dict) else meta
-    return str(detail.get('scenario_set_id') or meta.get('id') or '') or None
+    return set_key.of_meta(meta)
 
 
 def page_set(workdir: Path) -> Optional[str]:
@@ -261,8 +256,7 @@ def _dump_yaml(data: dict) -> str:
 
 # ── the pieces ────────────────────────────────────────────────────────────────
 def _envelope_set(envelope: dict) -> Optional[str]:
-    detail = envelope.get('detail') if isinstance(envelope.get('detail'), dict) else {}
-    return _safe_id(envelope.get('id') or detail.get('scenario_set_id'))
+    return _safe_id(set_key.of_meta(envelope))
 
 
 def _graph(workdir: Path, envelope: dict) -> list[str]:
@@ -295,21 +289,19 @@ def _graph(workdir: Path, envelope: dict) -> list[str]:
         (staged / GRAPH).write_text(text, encoding='utf-8')
         _retire(art, on_page or 'unknown-set', SET_FILES, incoming=set_id)
         os.replace(staged, art / 'scenarios')
-    _write_pieces(workdir, {**pieces, 'scenarios': {'set_id': set_id, 'gt_revision': None, 'graph_source': 'envelope', 'pulled_at': _now()}})
+    _write_pieces(workdir, {**pieces, 'scenarios': {'set_id': set_id, 'graph_source': 'envelope', 'pulled_at': _now()}})
     return ['graph']
 
 
 def _bundle(workdir: Path, envelope: dict) -> list[str]:
-    """The set's bundle once its job is done, unless the page already holds it at this revision."""
+    """The set's bundle once its job is done, unless the page already holds it."""
     if envelope.get('status') != 'done':
         return []
     set_id = _envelope_set(envelope)
     if not set_id:
         return []
-    detail = envelope.get('detail') if isinstance(envelope.get('detail'), dict) else {}
     cached = read_pieces(workdir).get('scenarios') or {}
-    if (cached.get('set_id') == set_id and cached.get('graph_source') == 'bundle' and cached.get('gt_revision') == _rev(detail.get('gt_revision'))
-            and (_art(workdir) / 'scenarios').is_dir()):
+    if cached.get('set_id') == set_id and cached.get('graph_source') == 'bundle' and (_art(workdir) / 'scenarios').is_dir():
         return []
     _, changed = _pull(workdir, set_id, (), sys.stderr)
     return changed
@@ -321,15 +313,16 @@ def _policies_key(workdir: Path) -> Optional[dict]:
         return None
     import read_id  # noqa: PLC0415 - sibling script: the one reader of the committed suite ids
 
-    return {'eval_set_id': read_id.committed_id(Path(workdir), 'evals'), 'sha256': _sha256(path)}
+    return {'eval_sha': read_id.committed_sha(Path(workdir), 'evals'), 'sha256': _sha256(path)}
 
 
 def _policies(workdir: Path, envelope: dict) -> list[str]:
-    """Policies the eval job's caller pulled: recorded by `(eval_set_id, sha256)`, then the draft rebuilt."""
+    """Policies the eval job's caller pulled: recorded by `(eval_sha, sha256)`, then the draft rebuilt."""
     if envelope.get('status') != 'done':
         return []
     key = _policies_key(workdir)
-    if key is None or not key['eval_set_id'] or key['eval_set_id'] != str(envelope.get('id') or ''):
+    detail = envelope.get('detail') if isinstance(envelope.get('detail'), dict) else {}
+    if key is None or not key['eval_sha'] or key['eval_sha'] != str(detail.get('sha') or ''):
         return []  # not this eval set's policies on disk yet; the next wake (or `draft`) picks them up
     if read_pieces(workdir).get('policies') == key:
         return []
@@ -367,20 +360,6 @@ def sync(workdir: Path, envelope: dict) -> list[str]:
 
 
 # ── the bundle pull + swap ────────────────────────────────────────────────────
-def _moved_slots(old: Any, new: int, edit_log: Any, names: Any) -> Optional[tuple[str, ...]]:
-    """The slots edited between two GT revisions, or None when the edit log cannot attribute them."""
-    if not isinstance(old, int) or isinstance(old, bool) or not isinstance(edit_log, list) or len(edit_log) != new or old > new:
-        return None
-    moved = []
-    for entry in edit_log[old:new]:
-        slot = _safe_id(entry.get('scenario')) if isinstance(entry, dict) else None
-        if slot is None:
-            return None
-        if slot not in moved and (not isinstance(names, list) or slot in [str(n) for n in names]):
-            moved.append(slot)
-    return tuple(moved)
-
-
 def _pull(workdir: Path, set_id: str, slots: tuple[str, ...], out: TextIO) -> tuple[int, list[str]]:
     workdir = Path(workdir)
     art = _art(workdir)
@@ -393,36 +372,27 @@ def _pull(workdir: Path, set_id: str, slots: tuple[str, ...], out: TextIO) -> tu
         _log(refusal)
         return EXIT_USAGE, []
     try:
-        meta = _get_json(f'{server}/artifacts/{set_id}')
+        meta = _get_json(f'{server}{set_key.meta_route(set_id)}')
     except Exception as exc:  # noqa: BLE001 - "could not find out" is INCONCLUSIVE
         _log(f'{set_id}: INCONCLUSIVE — the set meta could not be read ({type(exc).__name__}). Nothing pulled.')
         return EXIT_INCONCLUSIVE, []
     if not isinstance(meta, dict) or meta.get('status') not in (None, 'done'):
         _log(f'{set_id}: not done yet; nothing pulled')
         return EXIT_INCONCLUSIVE, []
-    detail = meta.get('detail') if isinstance(meta.get('detail'), dict) else {}
-    rev = _rev(detail.get('gt_revision', meta.get('gt_revision')))
 
     pieces = read_pieces(workdir)
     cached = pieces.get('scenarios') if isinstance(pieces.get('scenarios'), dict) else {}
     on_page = page_set(workdir)
     envelope_only = cached.get('set_id') == set_id and cached.get('graph_source') == 'envelope'
     landed = on_page == set_id and not envelope_only and (art / 'scenarios').is_dir()
-    old_rev = cached.get('gt_revision') if cached.get('set_id') == set_id else None
 
     meta_text = json.dumps(meta, indent=2, ensure_ascii=False) + '\n'
     wanted: Optional[tuple[str, ...]] = None  # None = the whole set
     if landed:
-        # The set is on the page: re-pull only the slots asked for plus those the GT edits since the
-        # cached revision moved; an edit log that cannot name them costs the whole set.
-        moved = () if old_rev == rev else _moved_slots(old_rev, rev, detail.get('edit_log'), detail.get('scenario_names'))
-        wanted = None if moved is None else tuple(dict.fromkeys((*slots, *moved)))
-        if wanted == ():
-            if old_rev == rev:
-                _log(f'{set_id}: already on the page at gt_revision {rev}; nothing pulled')
-                return EXIT_OK, []
-            _write_atomic(art / PIECES / f'meta_{set_id}.json', meta_text)
-            _write_pieces(workdir, {**pieces, 'scenarios': {**cached, 'gt_revision': rev, 'pulled_at': _now()}})
+        # The set is on the page, and a commit never changes: re-pull only the slots asked for.
+        wanted = tuple(dict.fromkeys(slots))
+        if not wanted:
+            _log(f'{set_id}: already on the page; nothing pulled')
             return EXIT_OK, []
     elif slots:
         _log(f'{set_id}: not on the page yet, so the whole set is pulled rather than {list(slots)}')
@@ -437,7 +407,7 @@ def _pull(workdir: Path, set_id: str, slots: tuple[str, ...], out: TextIO) -> tu
         return code, []
     _write_atomic(art / PIECES / f'meta_{set_id}.json', meta_text)
 
-    gt_name = f'{set_id}@gt{old_rev if isinstance(old_rev, int) else "unknown"}'
+    repulled = f'{set_id}@repulled'
     if wanted:
         hist: Optional[Path] = None
         for slot in wanted:
@@ -445,7 +415,7 @@ def _pull(workdir: Path, set_id: str, slots: tuple[str, ...], out: TextIO) -> tu
             if not source.is_dir():
                 continue
             if place.exists():
-                hist = hist or _history_dir(art, gt_name)
+                hist = hist or _history_dir(art, repulled)
                 hist.mkdir(parents=True, exist_ok=True)
                 os.replace(place, hist / slot)
             os.replace(source, place)
@@ -454,7 +424,7 @@ def _pull(workdir: Path, set_id: str, slots: tuple[str, ...], out: TextIO) -> tu
         if envelope_only:
             _discard(art, 'scenarios')  # the envelope's graph, superseded by this set's own full one
         elif on_page == set_id:
-            _retire(art, gt_name, ('scenarios',))  # same set re-pulled whole; its suite.json is rebuilt
+            _retire(art, repulled, ('scenarios',))  # same set re-pulled whole; its suite.json is rebuilt
         else:
             _retire(art, on_page or 'unknown-set', SET_FILES, incoming=set_id)
         if (art / 'scenarios').exists():
@@ -463,7 +433,7 @@ def _pull(workdir: Path, set_id: str, slots: tuple[str, ...], out: TextIO) -> tu
         os.replace(staged, art / 'scenarios')
 
     pieces.pop('last_error', None)
-    _write_pieces(workdir, {**pieces, 'scenarios': {'set_id': set_id, 'gt_revision': rev, 'graph_source': 'bundle', 'pulled_at': _now()}})
+    _write_pieces(workdir, {**pieces, 'scenarios': {'set_id': set_id, 'graph_source': 'bundle', 'pulled_at': _now()}})
     _, wrote = draft(workdir, out)
     return EXIT_OK, ['bundle'] + (['suite'] if wrote else [])
 
@@ -501,7 +471,8 @@ def draft(workdir: Path, out: Optional[TextIO] = None) -> tuple[int, bool]:
         print(f'no saved meta for {set_id}; no draft written', file=out)
         return EXIT_OK, False
     current = _read_json(art / 'suite.json')
-    if isinstance(current, dict) and not current.get('draft') and current.get('scenario_set_id') == set_id:
+    committed = set_key.parse(set_id)  # a suite names its set by the commit sha alone; the pieces name it `<workspace id>@<sha>`
+    if isinstance(current, dict) and not current.get('draft') and committed is not None and current.get('scenario_set_id') == committed[1]:
         print(f'the final suite.json of {set_id} is in place; no draft written', file=out)
         return EXIT_OK, False
     argv = [sys.executable, str(BUILD), '--draft', '--art', str(art), '--meta', str(meta), '--workdir', str(workdir)]
@@ -544,7 +515,7 @@ def main(argv: Optional[list] = None) -> int:
     if args.command == 'bundle':
         args.slots = [*args.slots, *extra]
         if not args.set_id.strip():
-            print('report_pieces: --set-id is empty — the id was not read (is `$WORKDIR/.scenario_set_id` there?). Nothing requested.', file=sys.stderr)
+            print('report_pieces: --set-id is empty — the id was not read (does the workspace name a scenarios commit?). Nothing requested.', file=sys.stderr)
             return EXIT_USAGE
         return bundle(args.workdir, args.set_id.strip(), tuple(args.slots), out=sys.stdout)
     code, _ = draft(args.workdir, sys.stdout)

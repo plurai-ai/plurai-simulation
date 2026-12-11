@@ -1136,20 +1136,22 @@ def invoke_agent(payload, config=None):
 #
 # Run via either:
 #
-#   1. plurai-run-simulation CLI (recommended), resolving scenarios BY ID
+#   1. plurai-run-simulation CLI (recommended), resolving scenarios BY COMMIT
 #      from a Plurai backend:
 #      $ plurai-run-simulation \
-#          --scenario-set-id <id> --scenario-id <id> \
+#          --workspace-id <id> --scenario-sha <sha> --scenario-id <id> \
 #          --agent-module-path ./simulate.py \
 #          --out ./run-output
 #
 #   2. plurai.Orchestrator from your own script:
+#      from plurai.artifact_address import RunAddress
 #      from plurai.orchestrator import Orchestrator
 #      async with Orchestrator(
 #          base_url="<backend URL>",
 #          simulate_path=Path("./simulate.py"),
 #      ) as o:
-#          result = await o.run(scenario_set_id="<id>", scenario_id="<id>")
+#          address = RunAddress(workspace_id="<id>", scenario_sha="<sha>")
+#          result = await o.run(address=address, scenario_id="<id>")
 #
 # `seed_state` (if defined above) is auto-discovered by the child — no need
 # to pass it through any constructor.

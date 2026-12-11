@@ -210,14 +210,14 @@ ANCHORED_HARNESSES = ("cursor",)
 
 #: The backend tools the plugin's Codex MCP file approves, by exact name, for a run with nobody to ask.
 #: Every tool of the backend's MCP surface that the skills call, except the destructive ones
-#: (``cancel_job``, ``delete_artifact``, ``delete_trace_brief``, ``delete_upload``, ``undeploy_env``),
+#: (``cancel_job``, ``delete_artifact``, ``delete_trace_brief``, ``delete_upload``, ``delete_workspace_artifact``),
 #: which keep Codex's own approval. A tool no skill calls (``fetch_upload``, ``get_mock_event_log``,
 #: ``recover_trace_brief``) keeps it too. A tool the backend adds later is not here, so it asks until someone
 #: lists it. Sorted, because the generated file is compared with this list.
 BACKEND_APPROVED_TOOLS: tuple[str, ...] = (
     "attach_run_report",
     "backend_identity",
-    "deploy_env",
+    "copy_artifact",
     "diagnose_mock",
     "edit_scenario_gt",
     "edit_session_start",
@@ -230,12 +230,16 @@ BACKEND_APPROVED_TOOLS: tuple[str, ...] = (
     "generate_env_start",
     "generate_evals_start",
     "generate_scenarios_start",
+    "get_artifact_diff",
+    "get_artifact_history",
     "get_artifact_meta",
+    "get_pair_check",
     "get_scenario",
     "get_trace_brief_meta",
     "get_trace_failures",
     "get_upload_meta",
     "ground_workspace_start",
+    "import_artifact",
     "interact_edit_session",
     "interact_with_scenario_request",
     "job_status",
@@ -247,7 +251,6 @@ BACKEND_APPROVED_TOOLS: tuple[str, ...] = (
     "prewarm_dimension_graph_start",
     "refine_scenarios_start",
     "release_verdict_recompute",
-    "relink_eval_scenario_set",
     "revert_edited_policies",
     "score_run",
     "score_sampled_replies",

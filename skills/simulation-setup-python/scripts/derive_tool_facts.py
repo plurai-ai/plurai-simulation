@@ -94,6 +94,27 @@ block are not kept, and a block holding a YAML anchor or alias is left as writte
                       returns: every_row, evidence: <path>:<line>}` whose evidence is a line inside the called
                       function in the installed library; a range answers none. verify_config's
                       `row_source_uncited` names the rest (:func:`row_source_answer`).
+  result_reads        for a tool whose derivation is a bare container (`dict`, `list`, `json...`, `unknown`) with no field:
+                      `{by: <param or null>, <value or '*'>: [{path, site}]}`, the keys the agent's own code reads off the
+                      result (`x["a"]["b"]`, `.get("a")`, `"a" in x`, `for i in x["a"]` then `i["b"]` as `a[].b`) at the
+                      call sites that resolve to its `original_function`: a bare `f(...)` in the file defining `f` or a file
+                      importing it by that name; an `x.f(...)` where `x` is imported as the seam's module, or, for a method,
+                      in the class's own file or a file importing or instantiating the class (any other receiver, such as
+                      `es.search` or `cfg.get`, does not count); through one wrapper that returns it, resolved the same way.
+                      Keyed by the string a parameter receives there (a literal, a module constant here or imported by name,
+                      or `Class.ATTR` a class body binds; one holding whitespace keys nothing), the parameter ranked by an
+                      `enum` arg first, then a selector name (`*_id`, `*_type`, ...), then the most sites; a tie keys none,
+                      and `'*'` holds the sites with no string. A floor of the shape.
+                      A result stored under a string key on a base (`y = {k: x}`, `y[k] = x`; the key a string there or at the
+                      wrapper's caller, six characters or more, not a generic name) is read on where that key is read off the
+                      same base identifier (`y.get(k)`, `y[k]`, `self.y[k]`); a dict returned or passed on (a graph node's
+                      state update `return {k: x}`) has no base and is read on wherever that key is read. Once: those
+                      entries carry `via: <key>`. A seam
+                      or wrapper whose name is generic (`get`, `run`, `search`, `ask`, ...) is not followed: its call sites are
+                      every client's. Each file is parsed once; past ~20 s over all tools, a tool not finished reads
+                      `result_reads: not traced (time budget)`.
+  result_escapes      [file:line, ...]: where that result (or a part of it) is returned on whole, stored or passed to a
+                      call, so its readers are elsewhere (:func:`result_reads`); a returned read is that read, no escape.
 
 Every line is advisory: the model chooses the seam and the evidence; nothing here is a gate. A static walk
 cannot tell a call that leaves the process from an in-process library accessor, so `row_sources` lists
@@ -124,6 +145,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Union
@@ -1625,6 +1647,599 @@ def declaration_sites(dirs: list[tuple[Path, Path]], names: set[str], config: Pa
     return sites
 
 
+# --- the consumer side: what the agent's own code reads off a result the producer does not type -----
+
+#: Return kinds that name a container and nothing in it (and `unknown`): the reads of the callers are then the only shape on disk.
+_BARE = frozenset({'dict', 'list', 'json', 'json[dict]', 'json[list]', 'unknown'})
+#: Calls a value passes through with its shape (`dict(x)`), and calls that only inspect it (nothing escapes).
+_COPIES = frozenset({'dict', 'list', 'tuple', 'sorted', 'copy', 'deepcopy'})
+_INSPECTS = frozenset({'isinstance', 'len', 'bool', 'str', 'repr', 'int', 'float', 'type', 'id', 'hasattr', 'print',
+                       'debug', 'info', 'warning', 'error', 'exception', 'critical', 'log'})
+#: Bounds: call sites read per tool, wrapper callers per wrapper, reads kept per key.
+_READ_SITES, _WRAPPER_CALLERS, _READ_CAP = 60, 20, 40
+#: The wall time, in seconds, the consumer side may take over every tool together: a tool not finished in it reads
+#: :data:`UNTRACED_BUDGET`.
+_READS_BUDGET_S = 20.0
+UNTRACED_BUDGET = 'not traced (time budget)'
+#: A value stored under a string key on a base (`y[k] = x`, `y = {k: x}`) is read on where that key is read off the same
+#: base identifier (`y.get(k)`, `y[k]`, `self.y[k]`), or, for a dict with no base (returned or passed on, like a graph
+#: node's state update), off any base, for a key distinctive enough to join on: at least
+#: :data:`_STORE_KEY_MIN` characters and none of these generic names. At most :data:`_STORE_SITES` read sites.
+_STORE_KEY_MIN = 6
+#: The base of a dict literal no key read may join (:meth:`_Reads._dict_base`): passed to a call, put in a list, ...
+_NO_JOIN = '\x00'
+_STORE_STOP = frozenset({'messages', 'content', 'result', 'results', 'output', 'outputs', 'values',
+                         'response', 'payload', 'context', 'params', 'config', 'metadata', 'status', 'errors'})
+_STORE_SITES = 12
+#: Function names too common to trace by: a seam (or a wrapper of one) so named is not followed, whatever its call sites
+#: resolve to, since every client has a `get` / `search` and the reads around them are no reading of this tool's result.
+_GENERIC_SEAMS = frozenset({'get', 'post', 'put', 'patch', 'delete', 'invoke', 'ainvoke', 'run', 'arun', 'call', 'send',
+                            'request', 'execute', 'query', 'fetch', '__call__', 'search', 'chat', 'complete', 'create',
+                            'lookup', 'ask', 'predict', 'generate'})
+
+
+#: A parameter named as a selector (`subagent_type`, `kind`, `agentName`): what a variant is keyed by, after an `enum` arg.
+_SELECTOR = re.compile(r'(?:^|_)(?i:id|name|type|kind|agent)$|[a-z](?:Id|Name|Type|Kind|Agent)$')
+_WHITESPACE = re.compile(r'\s')
+
+
+def generic_seam(tool: str, descriptor: dict[str, Any]) -> str | None:
+    """The seam's last name when it is generic (:data:`_GENERIC_SEAMS`), else None."""
+    name = str(descriptor.get('original_function') or tool).rpartition('.')[2]
+    return name if name in _GENERIC_SEAMS else None
+
+
+def bare_return(facts: dict[str, Any]) -> bool:
+    """The derivation types the container but nothing in it: no field the code or a class names."""
+    members = set(str(facts['type']).split('|')) - {'null'}
+    return bool(members) and members <= _BARE and not facts['field_sites'] and not facts['shape']
+
+
+def _callee(call: ast.Call) -> str | None:
+    func = call.func
+    return func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+
+
+def _params(fn: _FuncDef, method: bool = False) -> tuple[list[str], set[str]]:
+    """(positional parameter names, every parameter name); a method's `self`/`cls` dropped."""
+    positional = [a.arg for a in [*fn.args.posonlyargs, *fn.args.args]]
+    if positional and (method or positional[0] in ('self', 'cls')):
+        positional = positional[1:]
+    return positional, {*positional, *(a.arg for a in fn.args.kwonlyargs)}
+
+
+def _bind(call: ast.Call, params: tuple[list[str], set[str]]) -> dict[str, ast.expr]:
+    """Which argument expression each parameter receives at `call`."""
+    bound: dict[str, ast.expr] = {}
+    for param, arg in zip(params[0], call.args):
+        if isinstance(arg, ast.Starred):
+            break
+        bound[param] = arg
+    bound |= {k.arg: k.value for k in call.keywords if k.arg and (k.arg in params[1] or not params[1])}  # an unread def: every keyword
+    return bound
+
+
+def _render_path(path: tuple[str, ...]) -> str:
+    return '.'.join(path).replace('.[]', '[]')
+
+
+def _dotted(expr: ast.expr) -> str | None:
+    """`a.b.c` for a Name / Attribute chain, else None."""
+    parts: list[str] = []
+    while isinstance(expr, ast.Attribute):
+        parts.append(expr.attr)
+        expr = expr.value
+    return '.'.join([expr.id, *reversed(parts)]) if isinstance(expr, ast.Name) else None
+
+
+def _ident(expr: ast.expr | None) -> str | None:
+    """The identifier a keyed read or store sits on: `state` for `state[k]` and for `self.state[k]`."""
+    return expr.id if isinstance(expr, ast.Name) else expr.attr if isinstance(expr, ast.Attribute) else None
+
+
+def _string_of(node: ast.stmt, name: str) -> str | None:
+    """The string literal `node` binds `name` to (`name = "x"`, `name: str = "x"`), else None."""
+    if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+        value = node.value
+    elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+        value = node.value
+    else:
+        return None
+    return value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else None
+
+
+class _File:
+    """One parsed source file's names: the functions and classes it defines, what it imports and by which local name, and
+    the string literals its module-level names and class attributes are bound to."""
+
+    def __init__(self, path: Path, tree: ast.Module, module: str) -> None:
+        self.path, self.tree, self.module = path, tree, module
+        package = module.split('.') if path.name == '__init__.py' else module.split('.')[:-1]
+        methods = {id(n) for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for n in c.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        #: Functions a bare call here can reach (any depth, methods aside), classes, and the class each method is in.
+        self.defs = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and id(n) not in methods}
+        self.classes = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)}
+        self.owner = {id(m): c.name for c in self.classes.values() for m in c.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        #: local name -> (module, the name it has there): `from m import a as b`; local dotted name -> the module it names.
+        self.imported: dict[str, tuple[str, str]] = {}
+        self.modules: dict[str, str] = {}
+        for node in ast.walk(tree):  # a function-local import binds its name for the calls beside it too
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.asname:
+                        self.modules[alias.asname] = alias.name
+                    else:
+                        head = alias.name.split('.')
+                        self.modules |= {'.'.join(head[:i]): '.'.join(head[:i]) for i in range(1, len(head) + 1)}
+            elif isinstance(node, ast.ImportFrom):
+                base = node.module or ''
+                if node.level:
+                    kept = package[:len(package) - node.level + 1] if node.level - 1 <= len(package) else []
+                    base = '.'.join([*kept, *([node.module] if node.module else [])])
+                for alias in node.names:
+                    if alias.name != '*':
+                        self.imported[alias.asname or alias.name] = (base, alias.name)
+                        self.modules[alias.asname or alias.name] = f'{base}.{alias.name}' if base else alias.name  # `from pkg import mod`
+        self.constants = {t.id: s for node in tree.body for t in (node.targets if isinstance(node, ast.Assign) else [getattr(node, 'target', None)])
+                          if isinstance(t, ast.Name) and (s := _string_of(node, t.id)) is not None}
+
+    def class_constant(self, cls: str, attr: str) -> str | None:
+        """The string literal class `cls` (an Enum or a plain class) binds `attr` to in its own body."""
+        node = self.classes.get(cls)
+        return next((s for stmt in node.body if (s := _string_of(stmt, attr)) is not None), None) if node else None
+
+    def imports_name(self, name: str) -> bool:
+        """`name` is imported here by that name, from any module (`from m import name [as local]`)."""
+        return any(orig == name for _, orig in self.imported.values())
+
+
+class _Target:
+    """A function call sites are resolved to: its name, its class (a method) or None, its module and its file."""
+
+    def __init__(self, name: str, cls: str | None, module: str, path: Path | None) -> None:
+        self.name, self.cls, self.module, self.path = name, cls, module, path.resolve() if path else None
+
+
+class _OutOfTime(Exception):
+    """The consumer side's wall time ran out (:data:`_READS_BUDGET_S`)."""
+
+
+#: Name parts that tie no receiver to a seam on their own (`es_client`, `self.api`): every client has them.
+_GENERIC_NAME_PARTS = frozenset({'self', 'cls', 'client', 'clients', 'service', 'services', 'api', 'sdk', 'obj', 'instance', 'inst',
+                                 'impl', 'conn', 'connection', 'session', 'handler', 'manager', 'the', 'default', 'base'})
+
+
+def _name_parts(name: str) -> set[str]:
+    """`es_client` -> {es, client}; `DeskClient` -> {desk, client}: snake and camel parts, lower-cased, 2+ characters (a short
+    prefix such as `es_` or `db_` names the client, so `es_client` is never a generic receiver)."""
+    words = re.findall(r'[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+', name.replace('.', '_'))
+    return {w.lower() for w in words if len(w) >= 2}
+
+
+def _receiver_ties(receiver: str | None, here: '_File', target: '_Target') -> bool:
+    """A receiver this file cannot resolve reaches the seam only when its own name shares a part with the seam's class or
+    module (`self.desk` -> `DeskClient`), or, named only generically (`self.client`), when the call sits in the seam's own
+    top-level package (in a flat layout, where the seam is a root-level module, any root-level module)."""
+    own = _name_parts((receiver or '').rpartition('.')[2])
+    seam = (_name_parts(target.cls or '') | _name_parts(target.module.rpartition('.')[2])) - _GENERIC_NAME_PARTS
+    if own & seam:
+        return True
+    if not (own and own <= _GENERIC_NAME_PARTS and target.module):
+        return False
+    # The seam's own package; a flat layout (the seam a root-level module) is one package of root-level modules.
+    if '.' not in target.module:
+        return '.' not in here.module
+    return here.module.split('.')[0] == target.module.split('.')[0]
+
+
+class _Index:
+    """The agent's Python files, each read and parsed once, with their names (:class:`_File`) and their scopes' own nodes,
+    over one wall-time budget."""
+
+    def __init__(self, root: Path, config: Path, budget: float) -> None:
+        self.root = root
+        self.deadline = time.monotonic() + budget
+        self.texts: dict[Path, str] = {}
+        for path in _source_files(root, config.resolve()):
+            try:
+                text = path.read_text(encoding='utf-8') if path.suffix == '.py' else ''
+            except (OSError, UnicodeDecodeError):
+                continue
+            if text and len(text) <= 1_000_000:
+                self.texts[path] = text
+        self.by_module = {self.module_of(p): p for p in self.texts}
+        self._files: dict[Path, _File | None] = {}
+        self._scopes: dict[Path, list[tuple[ast.AST, list[ast.AST]]]] = {}
+        self._instantiates: dict[tuple[Path, str, str], bool] = {}
+        self._only: dict[str, bool] = {}
+
+    def tick(self) -> None:
+        if time.monotonic() > self.deadline:
+            raise _OutOfTime
+
+    def module_of(self, path: Path) -> str:
+        """The dotted module a file under the root is (a leading `src/` dropped, `__init__` its package)."""
+        try:
+            parts = list(path.relative_to(self.root).with_suffix('').parts)
+        except ValueError:
+            return ''
+        parts = parts[1:] if len(parts) > 1 and parts[0] == 'src' else parts
+        return '.'.join(parts[:-1] if parts and parts[-1] == '__init__' else parts)
+
+    def file(self, path: Path) -> _File | None:
+        """The parsed file (any path: a library seam's file too), or None when it does not read or parse."""
+        if path not in self._files:
+            self.tick()
+            try:
+                text = self.texts[path] if path in self.texts else path.read_text(encoding='utf-8')
+                self._files[path] = _File(path, ast.parse(text), self.module_of(path))
+            except (OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError):
+                self._files[path] = None
+        return self._files[path]
+
+    def scopes(self, path: Path) -> list[tuple[ast.AST, list[ast.AST]]]:
+        """(scope, its own nodes) for the module and every function in it."""
+        if path not in self._scopes:
+            here = self.file(path)
+            tree = here.tree if here else None
+            scopes = [tree, *(n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)))] if tree else []
+            self._scopes[path] = [(s, _own_nodes(s)) for s in scopes]  # type: ignore[arg-type]
+        return self._scopes[path]
+
+    def const(self, expr: ast.expr | None, here: _File) -> str | None:
+        """The string `expr` is in `here`: a literal; a module-level name bound to one, here or imported by name from a module
+        in the repo; or `Class.ATTR` (`.value` of it too) whose class body binds one, the class here or imported."""
+        if isinstance(expr, ast.Constant):
+            return expr.value if isinstance(expr.value, str) else None
+        if isinstance(expr, ast.Attribute) and expr.attr == 'value' and isinstance(expr.value, ast.Attribute):
+            expr = expr.value  # `Kind.BILLING.value`
+        if isinstance(expr, ast.Name):
+            if expr.id in here.constants:
+                return here.constants[expr.id]
+            there = self._imported_file(here, expr.id)
+            return there.constants.get(here.imported[expr.id][1]) if there else None
+        if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+            cls = expr.value.id
+            if cls in here.classes:
+                return here.class_constant(cls, expr.attr)
+            there = self._imported_file(here, cls)
+            return there.class_constant(here.imported[cls][1], expr.attr) if there else None
+        return None
+
+    def _imported_file(self, here: _File, name: str) -> _File | None:
+        module = here.imported.get(name, ('', ''))[0]
+        path = self.by_module.get(module)
+        return self.file(path) if path else None
+
+    def only_def(self, target: _Target) -> bool:
+        """No file of the agent's tree but `target`'s own defines a function or method named `target.name`: a call of that
+        name through a receiver this file cannot resolve (an injected client, a singleton, a local instance) is the seam's."""
+        if target.name not in self._only:
+            spelled = re.compile(rf'^[ \t]*(?:async[ \t]+)?def[ \t]+{re.escape(target.name)}[ \t]*\(', re.M)
+            self._only[target.name] = not any(spelled.search(t) for p, t in self.texts.items() if p.resolve() != target.path)
+        return self._only[target.name]
+
+    def resolves(self, call: ast.Call, here: _File, target: _Target) -> bool:  # noqa: PLR0911
+        """`call` reaches `target`: a bare `f(...)` where this file defines `f` (`target`'s own file) or imports it by that
+        name; an `x.f(...)` where `x` is a name this file imports as `target`'s module, or, for a method, where this file
+        is the class's own file (`self.f`) or imports or instantiates the class. When no other file defines the name
+        (:meth:`only_def`), also an `x.f(...)` through a receiver that is not a module (an injected client, a singleton
+        imported by name, a local instance) or through a package of the repo that holds `target`'s module (a re-export);
+        never through a module outside the repo (`import vendor as x`)."""
+        func = call.func
+        if isinstance(func, ast.Name):
+            if target.cls:
+                return False
+            return (here.path.resolve() == target.path and func.id in here.defs) or here.imported.get(func.id, ('', ''))[1] == target.name
+        if not isinstance(func, ast.Attribute) or func.attr != target.name:
+            return False
+        receiver = _dotted(func.value)
+        module = here.modules.get(receiver) if receiver is not None else None
+        if module is not None and target.module and module == target.module:
+            return not target.cls
+        if target.cls and self._reaches_class(here, target):
+            return True
+        if not self.only_def(target):
+            return False
+        in_repo = module is not None and (module in self.by_module or any(m.startswith(module + '.') for m in self.by_module))
+        if module is None or (not in_repo and (receiver or '').split('.')[0] in here.imported):
+            # An injected client, a local instance, or an object imported by name (a singleton): only through a receiver
+            # whose name ties it to the seam (:func:`_receiver_ties`), never any `x.f(...)` (`es_client.find`).
+            return _receiver_ties(receiver, here, target)
+        return in_repo and bool(target.module) and target.module.startswith(module + '.')
+
+    def _reaches_class(self, here: _File, target: _Target) -> bool:
+        """This file is the class's own file, or imports or instantiates the class."""
+        if here.path.resolve() == target.path or here.imports_name(target.cls or ''):
+            return True
+        held = (here.path, target.cls or '', target.module)
+        if held not in self._instantiates:  # `mod.Class(...)` with `mod` imported as the class's module
+            self._instantiates[held] = bool(target.module) and any(
+                isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == target.cls
+                and here.modules.get(_dotted(n.func.value) or '') == target.module for n in ast.walk(here.tree))
+        return self._instantiates[held]
+
+    def calls_of(self, target: _Target) -> list[tuple[_File, ast.AST, list[ast.AST], ast.Call]]:
+        """(file, scope, its own nodes, call) of every call that resolves to `target` (:meth:`resolves`); a file is read only
+        when it spells `name(` or `.name(`."""
+        spelled = re.compile(rf'\b{re.escape(target.name)}\s*\(')
+        out = []
+        for path, text in self.texts.items():
+            self.tick()
+            if not spelled.search(text) or (here := self.file(path)) is None:
+                continue
+            for scope, nodes in self.scopes(path):
+                out += [(here, scope, nodes, n) for n in nodes if isinstance(n, ast.Call) and _callee(n) == target.name and self.resolves(n, here, target)]
+        return out
+
+
+class _Reads:
+    """One scope's uses of one call's result: the key paths it reads and the lines it escapes at. A name bound from the
+    result (or from a read of it, or iterating one: `k[]`) carries that path, to a fixed point, like :func:`_taint`
+    but keyed: `_taint` says a name derives from the result, not which key of it."""
+
+    def __init__(self, scope: ast.AST, root: ast.AST, nodes: list[ast.AST] | None = None) -> None:
+        self.nodes = nodes if nodes is not None else _own_nodes(scope)  # type: ignore[arg-type]
+        self.parent = {child: node for node in self.nodes for child in ast.iter_child_nodes(node)}
+        self.root = root
+        self.env: dict[str, tuple[str, ...]] = {}
+        changed = True
+        while changed:
+            changed = False
+            for node in self.nodes:
+                pairs: list[tuple[ast.AST, ast.expr | None, bool]] = []
+                if isinstance(node, ast.Assign):
+                    pairs = [(t, node.value, False) for t in node.targets]
+                elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+                    pairs = [(node.target, node.value, False)]
+                elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+                    pairs = [(node.target, node.iter, True)]
+                for target, value, item in pairs:
+                    path = self.path(value) if value is not None else None
+                    if path is not None and isinstance(target, ast.Name) and target.id not in self.env:
+                        self.env[target.id] = (*path, '[]') if item else path
+                        changed = True
+
+    def path(self, expr: ast.expr) -> tuple[str, ...] | None:  # noqa: PLR0911
+        """The key path `expr` holds of the result, or None when it holds none of it."""
+        if expr is self.root:
+            return ()
+        if isinstance(expr, ast.Await):
+            return self.path(expr.value)
+        if isinstance(expr, ast.Name):
+            return self.env.get(expr.id) if isinstance(expr.ctx, ast.Load) else None
+        if isinstance(expr, ast.BoolOp):  # `x or {}` holds x; `x and x["k"]` holds its last operand
+            values = expr.values if isinstance(expr.op, ast.Or) else expr.values[::-1]
+            return next((p for p in map(self.path, values) if p is not None), None)
+        if isinstance(expr, ast.IfExp):
+            body = self.path(expr.body)
+            return body if body is not None else self.path(expr.orelse)
+        if isinstance(expr, ast.Subscript) and isinstance(expr.ctx, ast.Load):
+            base, key = self.path(expr.value), expr.slice
+            if base is None or isinstance(key, ast.Slice):
+                return base
+            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                return (*base, key.value)
+            return (*base, '[]') if isinstance(key, (ast.Constant, ast.UnaryOp)) else None  # `x[0]`, `x[-1]`: an item
+        if isinstance(expr, ast.Call):
+            func = expr.func
+            if isinstance(func, ast.Attribute) and func.attr == 'get' and expr.args and isinstance(expr.args[0], ast.Constant) and isinstance(expr.args[0].value, str):
+                base = self.path(func.value)
+                return None if base is None else (*base, expr.args[0].value)
+            if isinstance(func, ast.Attribute) and func.attr == 'copy' and not expr.args:
+                return self.path(func.value)
+            if isinstance(func, ast.Name) and func.id in _COPIES and len(expr.args) == 1:
+                return self.path(expr.args[0])
+        return None
+
+    def _dict_base(self, literal: ast.Dict) -> str | None:
+        """The identifier a dict literal is bound to (`y = {k: x}`); None for a state update with no base (the dict, or a
+        dict enclosing it, is returned or yielded, or passed as `update=`), which joins by key off any base; else
+        :data:`_NO_JOIN` (a dict passed to a call, put in a list, ...), which joins nothing."""
+        holder = self.parent.get(literal)
+        if isinstance(holder, ast.Assign) and holder.value is literal and len(holder.targets) == 1:
+            return _ident(holder.targets[0]) or _NO_JOIN
+        if isinstance(holder, ast.AnnAssign) and holder.value is literal:
+            return _ident(holder.target) or _NO_JOIN
+        node: ast.AST = literal
+        while isinstance(holder, ast.Dict) and any(v is node for v in holder.values):
+            node, holder = holder, self.parent.get(holder)
+        if isinstance(holder, ast.Await):
+            node, holder = holder, self.parent.get(holder)
+        if isinstance(holder, (ast.Return, ast.Yield, ast.YieldFrom)) or (isinstance(holder, ast.keyword) and holder.arg == 'update'):
+            return None
+        return _NO_JOIN
+
+    def scan(self) -> tuple[list[tuple[tuple[str, ...], int]], list[int], int | None, list[tuple[ast.expr, str | None, tuple[str, ...], int]]]:
+        """(reads as (path, line), escape lines, the line returning the whole result or None, and the values stored under a
+        key as (key expression, base identifier or None, path, line): `y = {k: x}` or `y[k] = x`, an escape unless the key's
+        readers off the same base are found)."""
+        reads: list[tuple[tuple[str, ...], int]] = []
+        escapes: list[int] = []
+        stored: list[tuple[ast.expr, str | None, tuple[str, ...], int]] = []
+        returned = None
+        for node in self.nodes:
+            if isinstance(node, ast.Compare) and isinstance(node.left, ast.Constant) and isinstance(node.left.value, str) and isinstance(node.ops[0], (ast.In, ast.NotIn)):
+                base = self.path(node.comparators[0])
+                if base is not None:
+                    reads.append(((*base, node.left.value), node.lineno))
+                continue
+            if not isinstance(node, ast.expr) or (path := self.path(node)) is None:
+                continue
+            if path and isinstance(node, (ast.Subscript, ast.Call)):
+                reads.append((path, node.lineno))
+            parent = self.parent.get(node)
+            if isinstance(parent, ast.expr) and self.path(parent) is not None:
+                continue  # the parent holds it on: a read, a copy, an `or`
+            if isinstance(parent, ast.keyword):
+                parent = self.parent.get(parent)
+            keys: list[tuple[ast.expr | None, str | None]] = (
+                [(parent.keys[i], self._dict_base(parent)) for i, v in enumerate(parent.values) if v is node] if isinstance(parent, ast.Dict) else
+                [(t.slice, _ident(t.value)) for t in parent.targets if isinstance(t, ast.Subscript)] if isinstance(parent, ast.Assign) and node is parent.value else [])
+            if isinstance(parent, (ast.Return, ast.Yield, ast.YieldFrom)):
+                if not path:  # the whole result; a returned read (`return r.get("x")`) is that read, kept above
+                    returned = parent.lineno
+            elif keys and all(k is not None for k, _ in keys) and not (isinstance(parent, ast.Assign) and any(isinstance(t, ast.Attribute) for t in parent.targets)):
+                stored += [(k, base, path, node.lineno) for k, base in keys]  # type: ignore[misc]
+            elif isinstance(parent, (ast.Dict, ast.List, ast.Tuple, ast.Set, ast.Starred)) \
+                    or (isinstance(parent, ast.Call) and node is not parent.func and _callee(parent) not in _INSPECTS) \
+                    or (isinstance(parent, ast.Assign) and any(isinstance(t, ast.Attribute) for t in parent.targets)):
+                escapes.append(node.lineno)
+        return reads, escapes, returned, stored
+
+
+def _keyed_read(node: ast.AST) -> tuple[str, str | None] | None:
+    """(the string key `node` reads, the identifier it reads it off): `y.get("k")` or `y["k"]`."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'get' and node.args:
+        key, base = node.args[0], node.func.value
+    elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+        key, base = node.slice, node.value
+    else:
+        return None
+    return (key.value, _ident(base)) if isinstance(key, ast.Constant) and isinstance(key.value, str) else None
+
+
+def result_reads(root: Path, descriptors: dict[str, dict[str, Any]], config: Path, budget: float = _READS_BUDGET_S) -> dict[str, dict[str, Any]]:
+    """Per tool, `{result_reads: {by: <param or None>, <value or '*'>: [{path, site, via?}]}, result_escapes: [site]}`: the keys
+    the agent's own code reads off the tool's result at the call sites that resolve to its `original_function`
+    (:meth:`_Index.resolves`; a generic name, :data:`_GENERIC_SEAMS`, is not traced), through one wrapper that returns the
+    result (resolved the same way; a generic wrapper name is not followed), keyed by the string a parameter receives there
+    (a literal, or a constant it names: :meth:`_Index.const`; one holding whitespace keys nothing), and where a key it is
+    stored under is read back off the same base (`via`, :data:`_STORE_STOP`). Where the result is returned on, stored
+    under a key no one reads, or passed to a call, the line is an escape. Each file is parsed once; past `budget` seconds
+    over all tools, a tool not finished reads `{result_reads: UNTRACED_BUDGET, result_escapes: []}`. Never raises."""
+    found: dict[str, dict[str, Any]] = {}
+    untraced: list[str] = []
+    try:
+        index = _Index(root, config, budget)
+    except Exception:  # noqa: BLE001 - advisory facts: an unreadable tree never stops the run
+        return {}
+    held: dict[tuple[str, str | None], tuple[list[tuple[tuple[str, ...], str]], list[str]]] = {}
+
+    def store_reads(key: str, base: str | None) -> tuple[list[tuple[tuple[str, ...], str]], list[str]]:
+        """(reads as (path, site), escape sites) of the value read back under `key` off `base` (off any base when `base` is
+        None: a returned or passed dict), one hop, never followed further."""
+        if (key, base) not in held:
+            reads: list[tuple[tuple[str, ...], str]] = []
+            escapes: list[str] = []
+            roots = 0
+            for path in [p for p, t in index.texts.items() if f'"{key}"' in t or f"'{key}'" in t]:
+                rel = path.relative_to(root).as_posix()
+                for scope, nodes in index.scopes(path):
+                    for node in nodes:
+                        if roots < _STORE_SITES and (read := _keyed_read(node)) and read[0] == key and (base is None or read[1] == base):
+                            roots += 1
+                            found_reads, found_escapes, returned, stored = _Reads(scope, node, nodes).scan()
+                            reads += [(p, f'{rel}:{line}') for p, line in sorted(found_reads, key=lambda r: r[1])]
+                            escapes += [f'{rel}:{line}' for line in [*found_escapes, *(line for *_, line in stored), *([returned] if returned else [])]]
+            held[(key, base)] = (reads, escapes)
+        return held[(key, base)]
+
+    for tool in sorted(descriptors):
+        if generic_seam(tool, descriptors[tool]):  # its call sites are every client's, not this tool's (:data:`_GENERIC_SEAMS`)
+            continue
+        if untraced:
+            untraced.append(tool)
+            continue
+        try:
+            found[tool] = _tool_reads(root, tool, descriptors[tool], index, store_reads)
+        except _OutOfTime:
+            untraced.append(tool)
+        except Exception:  # noqa: BLE001 - advisory facts: one tool's unreadable code never stops the run
+            continue
+    kept = {tool: facts for tool, facts in found.items() if facts['result_escapes'] or len(facts['result_reads']) > 1}
+    return kept | {tool: {'result_reads': UNTRACED_BUDGET, 'result_escapes': []} for tool in untraced}
+
+
+def _tool_reads(root: Path, tool: str, descriptor: dict[str, Any], index: _Index, store_reads: Any) -> dict[str, Any]:  # noqa: PLR0915
+    located_at, module, function, _note = located(root, tool, descriptor)
+    seam_file = index.file(located_at[0]) if located_at else None
+    held = _tool_def(seam_file.tree, function) if seam_file else None
+    seam_cls = function.rpartition('.')[0].rpartition('.')[2] or None
+    target = _Target(function.rpartition('.')[2], seam_cls, module, located_at[0] if located_at else None)
+    seam_params = _params(held[1], method=bool(seam_cls)) if held else ([], set())
+    args = descriptor.get('args') if isinstance(descriptor.get('args'), dict) else {}
+    enums = {a for a, spec in args.items() if isinstance(spec, dict) and spec.get('enum')}
+    # Each site: (string per seam parameter, reads as (path, site, via key or None), escape sites).
+    sites: list[tuple[dict[str, str], list[tuple[tuple[str, ...], str, str | None]], list[str]]] = []
+
+    def string(expr: ast.expr | None, here: _File, own: set[str], outer: tuple[dict[str, ast.expr], _File] | None) -> str | None:
+        """What `expr` holds as a string: a constant in `here`, or, a parameter (`own`) of the enclosing function, what
+        `outer` binds it to at that function's caller."""
+        if isinstance(expr, ast.Name) and expr.id in own:
+            return index.const(outer[0].get(expr.id), outer[1]) if outer and expr.id in outer[0] else None
+        return index.const(expr, here)
+
+    def finish(here: _File, scanned: Any, own: set[str], outer: Any) -> tuple[list[tuple[tuple[str, ...], str, str | None]], list[str]]:
+        """A scan's reads and escapes as sites; a value stored under a key (its string, :func:`string`) on a base is read on
+        where that key is read off the same base, else its line stays an escape."""
+        rel = here.path.relative_to(root).as_posix()
+        found, escape_lines, _returned, stored = scanned
+        reads: list[tuple[tuple[str, ...], str, str | None]] = [(p, f'{rel}:{line}', None) for p, line in sorted(found, key=lambda r: r[1])]
+        escapes = [f'{rel}:{line}' for line in escape_lines]
+        for key_expr, base, path, line in stored:
+            key = string(key_expr, here, own, outer)
+            joinable = key and base != _NO_JOIN and len(key) >= _STORE_KEY_MIN and key not in _STORE_STOP
+            hop = store_reads(key, base) if joinable else ([], [])
+            reads += [((*path, *p), site, key) for p, site in hop[0]]
+            # A key-only join (no base) is a guess: its store line stays an escape beside what it found.
+            escapes += [*hop[1], *([f'{rel}:{line}'] if base is None else [])] if hop[0] or hop[1] else [f'{rel}:{line}']
+        return reads, escapes
+
+    def strings(bound: dict[str, ast.expr], here: _File, own: set[str], outer: Any) -> dict[str, str]:
+        """The variant-keying strings per seam parameter: none holding whitespace (prose is no selector value)."""
+        return {p: v for p, e in bound.items() if (v := string(e, here, own, outer)) is not None and not _WHITESPACE.search(v)}
+
+    own_def = (target.path, held[1].name, held[1].lineno) if held and target.path else None
+    for here, scope, nodes, call in index.calls_of(target)[:_READ_SITES]:
+        index.tick()
+        if own_def and (here.path.resolve(), getattr(scope, 'name', None), getattr(scope, 'lineno', None)) == own_def:
+            continue
+        bound = _bind(call, seam_params)
+        scanned = _Reads(scope, call, nodes).scan()
+        returned, stored = scanned[2], scanned[3]
+        fn = scope if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+        own = _params(fn)[1] if fn else set()
+        # The enclosing function's callers bind its parameters: a wrapper's (it returns the result, read on at each caller),
+        # or one that forwards a parameter into the seam's arguments or a store key. A generic wrapper name is not followed.
+        forwards = any(isinstance(e, ast.Name) and e.id in own for e in [*bound.values(), *(k for k, *_ in stored)])
+        follow = fn is not None and fn.name not in _GENERIC_SEAMS and (returned is not None or forwards)
+        wrapper = _Target(fn.name, here.owner.get(id(fn)), here.module, here.path) if follow and fn else None
+        callers = index.calls_of(wrapper)[:_WRAPPER_CALLERS] if wrapper else []
+        if not callers:
+            reads, escapes = finish(here, scanned, own, None)
+            sites.append((strings(bound, here, own, None), reads, escapes + ([f'{here.path.relative_to(root).as_posix()}:{returned}'] if returned else [])))
+        for caller, caller_scope, caller_nodes, caller_call in callers:  # one hop
+            index.tick()
+            outer = (_bind(caller_call, _params(fn, method=bool(wrapper and wrapper.cls))), caller)  # type: ignore[arg-type]
+            reads, escapes = finish(here, scanned, own, outer)
+            if returned is not None:
+                more = _Reads(caller_scope, caller_call, caller_nodes).scan()
+                more_reads, more_escapes = finish(caller, more, set(), None)
+                rel = caller.path.relative_to(root).as_posix()
+                reads, escapes = reads + more_reads, escapes + more_escapes + ([f'{rel}:{more[2]}'] if more[2] else [])
+            sites.append((strings(bound, here, own, outer), reads, escapes))
+    counts = {p: sum(p in lits for lits, _, _ in sites) for p in {p for lits, _, _ in sites for p in lits}}
+    # An `enum` arg first, then a selector name (`*_id`, `*_type`, ...), then the parameter receiving a string at most sites;
+    # a tie is no `by`.
+    rank = {p: (p in enums, bool(_SELECTOR.search(p)), counts[p]) for p in counts}
+    top = [p for p in counts if rank[p] == max(rank.values())]
+    by = top[0] if len(top) == 1 else None
+    result: dict[str, Any] = {'by': by}
+    for lits, reads, _ in sites:
+        keyed = result.setdefault(lits.get(by, '*') if by else '*', {})
+        for path, site, via in reads:
+            keyed.setdefault(path, (site, via))
+    for key in [k for k in result if k != 'by']:
+        paths = result[key]
+        kept = [p for p in paths if not any(len(q) > len(p) and q[:len(p)] == p for q in paths)]
+        result[key] = [{'path': _render_path(p), 'site': paths[p][0], **({'via': paths[p][1]} if paths[p][1] else {})} for p in kept][:_READ_CAP]
+        if not result[key]:
+            del result[key]
+    escapes = {e for _, _, more in sites for e in more}
+    return {'result_reads': result, 'result_escapes': sorted(escapes, key=lambda s: (s.rpartition(':')[0], int(s.rpartition(':')[2])))}
+
+
 def _capped(sites: list[str]) -> str:
     shown = ', '.join(sites[:_SITE_CAP])
     return shown + (f' (+{len(sites) - _SITE_CAP} more)' if len(sites) > _SITE_CAP else '')
@@ -2057,6 +2672,19 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0912, PLR0915
     rows = {name: row_sources(root, name, tools[name]['descriptor']) or [] for name in derived if row_source_tool(tools[name])}
     print(f'derive_tool_facts: row sources of tool_body read tools: {sum(map(len, rows.values()))} line(s) on {sum(map(bool, rows.values()))} of {len(rows)} tool(s)'
           + ' (answer each: a business rule on that line naming the values it keeps, or skipped_code {cite, returns: every_row, evidence})', file=out)
+    bare = {n: tools[n]['descriptor'] for n, facts in derived.items() if bare_return(facts)}
+    consumed = result_reads(root, bare, args.config)
+    untimed = sorted(n for n, facts in consumed.items() if facts['result_reads'] == UNTRACED_BUDGET)
+    print(f'derive_tool_facts: result reads of untyped container returns: {len(consumed) - len(untimed)} tool(s) (simulation-setup Step 8)', file=out)
+    for name in sorted(n for n in bare if generic_seam(n, bare[n])):
+        print(f'    {name} result_reads: not traced: its function `{generic_seam(name, bare[name])}` has a generic name, so its call sites are '
+              'not only this tool\'s; read the shape off the agent\'s own call of it', file=out)
+    for name in untimed:
+        print(f'    {name} result_reads: {UNTRACED_BUDGET}: read the shape off the agent\'s own calls of it', file=out)
+    for name in sorted(set(consumed) - set(untimed)):
+        print(f'    {name} result_reads: {_inline(consumed[name]["result_reads"])}', file=out)
+        if consumed[name]['result_escapes']:
+            print(f'    {name} result_escapes: {_inline(consumed[name]["result_escapes"])}', file=out)
     exit_code = 0
     if args.check:
         diffs = []
@@ -2120,6 +2748,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0912, PLR0915
                 'derived': {k: derived[name][k] for k in ('type', 'type_source', 'evidence', 'unknown_reason', 'error_channel', 'error_channel_site')} if name in derived else None,
                 'declaration_sites': [s['site'] for s in sites.get(name, [])],
                 **({'row_sources': rows[name]} if name in rows else {}),
+                **consumed.get(name, {}),
             } for name in derived},
             'by_source': {s: len(v) for s, v in by_source.items()},
             'code_only': code_only,

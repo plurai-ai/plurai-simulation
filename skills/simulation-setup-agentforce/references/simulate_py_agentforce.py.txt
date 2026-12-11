@@ -124,7 +124,7 @@ _UPLOAD_GRANT = 'file_uploads'
 # because the close and the sweep run without loading that module.
 _ORG_API_VERSION = '67.0'
 
-# The one channel the mock session id has. The credential URL carries `/mock/<env id>` and is
+# The one channel the mock session id has. The credential URL carries `/mock/<workspace id>/<env sha>` and is
 # env-scoped, an `@InvocableMethod` receives only declared invocable variables, and the rewrite
 # binds this agent variable into every rewired action.
 _SESSION_VARIABLE = 'plurai_session_id'
@@ -584,7 +584,7 @@ def _sweep_uploads(session: _AgentApiSession) -> None:
 
 
 # What the generated callout class (`rewire_agentforce.callout_class_source`) throws when the mock
-# service, not the agent, failed an in-org action: a non-200 (a dropped `/mock/<env id>` route), a body
+# service, not the agent, failed an in-org action: a non-200 (a dropped `/mock/<workspace id>/<env sha>` route), a body
 # that is not the mock's `{response: ...}` wrapper, or a session that carried no mock session id. The org
 # reports the action as failed and the agent answers around it, so a turn whose reply carries this text
 # was shaped by the instrument. An answer the mock DID give that carries no `content` map (a drifted

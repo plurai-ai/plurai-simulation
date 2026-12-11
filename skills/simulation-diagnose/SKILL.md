@@ -95,7 +95,7 @@ transcript_excerpt: |
   # Last ~5 turns of <scenario>/transcript.json, ~2KB max.
 tool_events_excerpt: |
   # Last ~30 events from <scenario>/tool_events.json, ~2KB max.
-mock_service_url: <from the run command or plurai_sim/.mock_service_url — a resolved <base>/mock/<env_session_id>/ proxy URL>
+mock_service_url: <from the run command or plurai_sim/.mock_service_url — a resolved <base>/mock/<workspace id>/<env sha>/ proxy URL>
 
 # When transcript_excerpt is EMPTY (turn-1 crash, no checkpoint persisted),
 # the remote agent is blind without these. Include them up-front so the
@@ -163,7 +163,7 @@ The response has:
 
 The `requested_action` field is usually one of:
 
-- **Re-run a scenario**: `"re-run scenario_03 against the mock and send the new transcript"`. Run `plurai-run-simulation --scenario-set-id <id> --scenario-id scenario_03 --out /tmp/diag-<n> …` (full command in the verification block below — `--scenario-id` is the per-scenario selector; no local folder needed) and read the result. Send back a new `diagnose_mock` call with the outcome. The harness's normal tool-approval prompt fires for every follow-up call by design — the user sees the new payload before approving.
+- **Re-run a scenario**: `"re-run scenario_03 against the mock and send the new transcript"`. Run `plurai-run-simulation --workspace-id <ws> --scenario-sha <sha> --scenario-id scenario_03 --out /tmp/diag-<n> …` (full command in the verification block below — `--scenario-id` is the per-scenario selector; no local folder needed) and read the result. Send back a new `diagnose_mock` call with the outcome. The harness's normal tool-approval prompt fires for every follow-up call by design — the user sees the new payload before approving.
   ```
   diagnose_mock(
       session_id=<saved>,
@@ -184,22 +184,27 @@ The `requested_action` field is usually one of:
      ```
      `$$` does NOT work here — your Bash tool calls each spawn a fresh shell, so `$$` expands to a different PID per call. Capture `$SCRATCH` once and pass the literal path to each follow-up call.
   2. Copy the harness and the config it reads beside itself into scratch, and apply the proposed change there: `cp plurai_sim/simulate.py plurai_sim/plurai.config.yaml "$SCRATCH/"`, then `Edit` the scratch copy.
-  3. Re-run ONE failing scenario (by id) against the scratch version, **using the SAME `--mock-service-url` the original failing run used** (read `plurai_sim/.mock_service_url` — running against the default `localhost:8199` falls back to an in-process `LocalMockService` and validates against the wrong backend):
+  3. Re-run ONE failing scenario (by id) against the scratch version, **using the SAME `--mock-service-url` the original failing run used** (`artifact_link.py mock-url --write` rebuilds `plurai_sim/.mock_service_url` from the env commit — running against the default `localhost:8199` falls back to an in-process `LocalMockService` and validates against the wrong backend):
      ```bash
      source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"   # ABSOLUTE $PLURAI_DIR — cwd-reset-proof
-     MOCK_URL=$(cat "$PLURAI_DIR/.mock_service_url")
      source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-plurai-urls.sh" || exit 1   # sets SERVER_URL; refuses tokenless remote URLs
-     SCENARIO_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?
+     python3 "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" ensure --workdir "$PLURAI_DIR" || exit $?   # the first backend step
+     MOCK_URL="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" mock-url --workdir "$PLURAI_DIR" --write)" || exit $?   # the mock of the env commit the workspace names
+     WORKSPACE_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run_address.py" workspace --workdir "$PLURAI_DIR")" || exit $?
+     SCENARIO_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?
+     ENV_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" env)" || exit $?
      # Resolve the runner off the client's venv, never bare PATH — a PATH-found runner can
      # belong to a different install than the agent's own (see /simulation-run Step 3).
      PLURAI_BIN="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/resolve_plurai.py" --ask)" || { [ $? -eq 3 ] && exit 1; }   # 3 = the resolver stopped or asked: follow the lines it printed — never fall back
      [ -n "$PLURAI_BIN" ] && [ -x "${PLURAI_BIN%/*}/plurai-run-simulation" ] && RUNNER="${PLURAI_BIN%/*}/plurai-run-simulation" || RUNNER=plurai-run-simulation
      source "${CLAUDE_PLUGIN_ROOT}/scripts/runner-gate-flags.sh"   # the plugin's overrules, so this run is held on nothing the run was not
      python3 "${CLAUDE_PLUGIN_ROOT}/scripts/sdk_call.py" "$RUNNER" \
-       --scenario-set-id "$SCENARIO_SET_ID" \
+       --workspace-id "$WORKSPACE_ID" \
+       --scenario-sha "$SCENARIO_SHA" \
        --scenario-id <scenario_name> \
        --agent-module-path "$SCRATCH/simulate.py" \
        --mock-service-url "$MOCK_URL" \
+       --env-sha "$ENV_SHA" \
        --out "$SCRATCH/out" "${OVERRULE_FLAGS[@]}"
      # the runner resolves the token itself — NEVER pass it as an
      # argument (zsh does not word-split ${VAR:+...}, argparse rejects the glued arg, and
@@ -341,7 +346,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the

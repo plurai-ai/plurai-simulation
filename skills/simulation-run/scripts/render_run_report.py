@@ -3186,7 +3186,7 @@ def render_md(spec: dict) -> str:
         bits.append(f'agent `{str(spec["agent_version"]).removesuffix("-dirty")}`')
     if spec.get("dataset_name"):
         bits.append(f'dataset `{spec["dataset_name"]}`')
-    # The eval set and its revision are run.json's (`eval_set_id`, `gt_revision`): internal ids, never on the customer's head.
+    # The eval set is run.json's (`eval_set_id`): an internal id, never on the customer's head.
     if bits:
         L += ["  ·  ".join(bits), ""]
     # Said at the top as well as under Run integrity: it is the one line the operator acts on before sharing.

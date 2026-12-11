@@ -8,7 +8,7 @@ because three different steps write it and each has a different amount to say:
                        ``{kb_id, label, corpus_ids: [...], tool}`` — a per-tenant tool carries
                        several corpora in one entry. Written by `/build-rag-corpus`; read by
                        `/generate-scenarios` and `/generate-evals`.
-    .corpus_ids        One id per line. Written by `/manage-envs` when a saved env manifest
+    .corpus_ids        One id per line. Written by `/manage-envs` when a saved workspace manifest
                        carries a `corpus_ids` list, and staged by `stage-inputs.sh`.
     .corpus_id         BACK-COMPAT ONLY: written *in addition*, and only when the agent has
                        exactly ONE knowledge base whose `corpus_ids` is a single id.

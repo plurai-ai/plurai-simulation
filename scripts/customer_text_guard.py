@@ -425,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from harness_fingerprint import resolve_workdir  # noqa: PLC0415 - the one cascade; only the CLI needs it
-    import deliverables  # noqa: PLC0415 - the page's own root (a named env resolves to its active env)
+    import deliverables  # noqa: PLC0415 - the page's own root (a named workspace resolves to its active workspace)
 
     try:
         workdir = deliverables.page_root(resolve_workdir(args.workdir))

@@ -31,7 +31,7 @@ there is no second file. A stability retry is a stability probe: it is not avera
   "attempt": {"scenario": "<id>", "item": "<dir name>", "kind": "trial|stability_retry", "trial_index": 1, "trial_count": 3, "thread_id": "sim-…"},
   "graded": true,
   "status": {"value": "scored|agent_error|harness_error|incomplete|goal_undecided", "cause": null, "retry": false},
-  "judged_against": {"eval_set_id": "…", "eval_revision": "…", "scenario_set_id": "…", "gt_fingerprint": "…",
+  "judged_against": {"workspace_id": "…", "eval_sha": "…", "scenario_sha": "…", "eval_revision": "…", "gt_fingerprint": "…",
                      "gt_revision": 0, "kept_from_earlier_revision": []},
   "goal": { /* the backend's scenario verdict, verbatim */ },
   "judging": { /* measurement_integrity, scenario_success_results, evaluated_guards, guard_suppressions, … */ },
@@ -153,7 +153,7 @@ A rescore's input. The two modes return **different cell shapes**: `summary=true
 - **A full re-run writes a new transcript and a new `verdicts.json` together.** There is nothing to delete
   first and no freshness rule: the file beside a transcript is always that attempt's.
 - **Landing carve-out: apply no rescore on a pass that REGENERATES the scenario set.** When the round ends
-  by minting a new `.scenario_set_id`, those verdicts describe scenarios that are no longer the
+  by committing a new scenario set, those verdicts describe scenarios that are no longer the
   deliverable; the final set's own run carries its own.
 - **A rescore or a correction INVALIDATES the rendered run report.** Rebuild `$OUT/run.json` with
   `build_run_json.py` and re-run `render_run_report.py`, or prepend a STALE banner to `analytics.md` naming
@@ -161,7 +161,7 @@ A rescore's input. The two modes return **different cell shapes**: `summary=true
 - **A rescore belongs to the eval lane's PIN, not to the timeline.** It judges ONE saved run in ONE frame,
   and that frame moves silently. The rescore step passes `--pin "$WORKDIR"`, and it REFUSES (exit 5,
   nothing changed) when the staleness voids the behaviour record: `harness-fingerprint-changed`,
-  `scenario-set-moved`, or `run-superseded` (declared before a full re-run). It warns and still applies
-  when only the judgement moved (`gt-revision-moved`, `eval-set-moved`, `eval-revision-moved`,
+  `scenario-set-moved`, `workspace-moved`, `pin-predates-commits` (a pin written before commits) or `run-superseded` (declared before a full re-run). It warns and still applies
+  when only the judgement moved (`eval-set-moved`, `eval-revision-moved`,
   `corpus-moved`, `corpus-unknown`, `set-adopted`, `set-relinked`). The frame and its reasons:
   `${CLAUDE_PLUGIN_ROOT}/docs/lane-split.md`.

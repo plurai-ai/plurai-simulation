@@ -29,7 +29,8 @@ guessing. A finished suite is never rewound by a stopped build's rule.
 - The findings handler runs first (`docs/grounding-findings.md`), because a repair or an overrule can make the
   version that settles.
 - Nothing here is a question: the user is never asked. No finding, id, key or diff reaches a hand-off or a report. The hand-off after an adoption
-  says, in product terms, that the bench was updated from newer evidence about the agent, and nothing else.
+  is the one line `grounding_adopt.py say` prints, which tells the customer which path the env and the evals took (edited in
+  place, regenerated, or needing no change) in product terms, and nothing else. It prints nothing when the pin only moved.
 
 ## What moved
 
@@ -46,6 +47,20 @@ and the same facts. When every section of the diff is empty, `check` reports `AD
 re-pin to the local log by stage and nothing else, and keeps no diff. The boundary then moves the pin with the pin command
 alone: no judgment, no record, no edit session, and nothing reaches the user. A diff with a section this plugin does not
 know, or one it cannot parse, takes the judged path.
+
+Re-grounding after an agent change can replace the evidence ids behind a fact without moving the fact. A changed row whose `from`
+equals its `to` (same `tier` and `value`) moves nothing the env or the evals are built from, so `check` leaves it out of the kept
+diff before it decides anything: the message text, the size counted against `MAX_DIFF_CHARS` and the regenerate triggers read the
+diff without those rows, and the kept diff names how many it left out under `evidence_only_left_out`. A diff left with no change
+is a re-pin as above, with `reason=evidence_only evidence_only=<n>`, and the log line says `<n> evidence-only changes left out`.
+A row whose verdict changed but whose `tier` and `value` did not is left out too: the verdict is the consolidator's reading of the
+traces, and a verdict that overturned the fact would have moved its `value` or `tier`, so that row stays. `from` and `to` are
+compared as canonical JSON, so `0` is not `false`, `1` is not `1.0` and a list in another order is a change; a row with no `from`
+or `to` mapping of its own stays; `display` is a label nothing builds from, so a row that differs only in it is left out. Only
+`entries.changed` is filtered. The `findings`, `undeclared`, `overrules` and `parts` sections are never touched, so a row in any of
+them keeps the diff non-empty and the adoption `pending`. `grounding_staleness.py` counts the same rows apart, as
+`entries_evidence_only`. A real
+diff over the cap still refuses.
 
 ## Edit or rebuild
 
@@ -69,8 +84,28 @@ The agent may escalate to a rebuild and never the other way, and a rebuild runs 
 (`loop_log.md`), never to a report, and a log that cannot be written fails `judge`. `grounding_adopt.py record` reads the
 licence back from that log, tied to the two versions by an eight-hex token and by nothing else an id could be read from,
 and refuses a rebuild without it. An agent
-without an env (mockless, or none built; a named env restored with its manifest and no marker has one) and without a built eval set
+without an env (mockless, or none built; a named workspace restored with its manifest and no marker has one) and without a built eval set
 whose diff fits an edit takes `repin`: the pin moves and nothing else does.
+
+## When the workspace names commits
+
+A workspace that names its env or eval set by commit sha (`commit_world` in `scripts/grounding_adopt.py`) is edited and never
+rebuilt first:
+
+- The change reaches the plugin as the scan's delivery of the changed descriptions, a new ledger version, and the diff
+  `check` keeps. The mock is stale against the new facts until the edit commits.
+- `judge` always says `edit`: a new tool, a removed entity or a changed closed set is carried by the edit, and
+  `--escalate` is refused. `/edit-env` opens from the env sha the workspace names with the diff as its first message, then
+  `/edit-evals` from the eval sha on the same diff. Each ends in a commit whose sha `write_id_file.py committed` writes to the
+  manifest (or the marker of the default workspace); nothing else writes it.
+- `record` keeps the shas each refresh started from, and `record --refreshed` and `--evals-refreshed` close only once the
+  workspace's sha moved. `--unchanged` closes a session that committed nothing.
+- A kind is regenerated only when its edit could not pass its checks: `end_edit_session` stayed `refused` after the repair rounds, or
+  the diff was too large for one message (`message` exits 3 with `diff_too_large`; a diff is never cut). `regenerate --kind` logs the
+  cause and the kind to the local log, and the skill then runs `/generate-mock-env` or `/generate-evals`, which send the workspace's
+  commit as `sha`: the regeneration is a new commit on the same env or eval set, on the re-pinned version.
+- `say` reads the record and prints one line: which kinds were edited in place, which were regenerated after an edit that could not
+  pass, which needed no change. It exits 3 while a refresh is still owed.
 
 ## The record
 
@@ -80,7 +115,7 @@ the boundary `stage`, the `path` taken (`edit`, `rebuild`, `repin`), the time, `
 owes nothing for the evals. An env edit session, and a suite-loop input edit, pins the version its own delivery made; `record --edit-pin` then keeps that
 version beside the adopted one as `edit_to`, so the refresh still owed reads the adopted diff and the boundary after the
 edit finds the pin current. The pin itself is
-`.ledger_version` and, under a named env, `ledger_version` in `plurai.env.yaml`, both written by
+`.ledger_version` and, under a named workspace, `ledger_version` in `plurai.env.yaml`, both written by
 `grounding_mirror.py pin`.
 
 An edit adoption owes a refresh for the env until `/edit-env` commits (`record --refreshed` closes it) and one for the

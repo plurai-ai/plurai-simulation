@@ -38,11 +38,11 @@ generate_scenarios_start(
     random_seed=<int or None>,
     document_generation=<bool>,      # True iff .document_fields exists or the schema declares a generated_document field (see below)
     document_fields=<list[dict] or None>,  # the universal document trigger from plurai_sim/.document_fields (see below)
-    doc_examples_set_id=<str or None>,     # THIS env's doc set (env manifest doc_examples_set_id, else plurai_sim/.doc_examples_set_id); None if absent
+    doc_examples_set_id=<str or None>,     # THIS workspace's doc set (workspace manifest doc_examples_set_id, else plurai_sim/.doc_examples_set_id); None if absent
     workspace_id=<bench workspace id>,  # ALWAYS — the stdout of: source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/workspace_id.py"
     scenario_bundle_id=<str or None>,      # set_id from plurai_sim/.scenario_bundle_id (see below); None if absent
     additional_bundle_id=<str or None>,    # the merged REGRESSIONS + TRACE SCENARIOS bundle, authored BESIDE the walk into the same set (see below); None on every batch that is not the deliverable
-    bundle_only=False,                     # `/record-regression`'s plant passes True, with `adopt_from_scenario_set_id` and `additional_bundle_id`: adopt every donor scenario, author only the folders, walk nothing (see below); no other batch passes it
+    bundle_only=False,                     # `/record-regression`'s plant passes True, with `top_up=True`, the `sha` and `additional_bundle_id`: adopt every scenario of that commit, author only the folders, walk nothing (see below); no other batch passes it
     augmentation_level=<int>,              # from plurai_sim/.scenario_bundle_augmentation (default 0); only meaningful with a bundle (see below)
     artifact_feedback=<str or None>,       # free-text feedback on a PRIOR batch's artifacts/documents (see below); None on a first pass
     intervention_point=False,
@@ -54,9 +54,10 @@ generate_scenarios_start(
     happy_path_min_ratio=<float or OMIT>,  # the FLOOR on fulfilment-polarity targets in the batch, 0.0-1.0. The composer reads it and the job WARNS on a shortfall; omitted, the backend's own default decides and the recipe steers polarity not at all. Pass it when a batch must not come back all-decline: a batch composed mostly of decline-by-design walks puts the graded target behind a decline beat, where losing it costs the whole scenario
     mandated_flows=<list[str] or OMIT>,     # flow ids the batch MUST cover, by id. The way a coverage_shortfall from a previous audit is carried into the NEXT build: an uncovered flow named here is demanded rather than hoped for. Omitted, nothing forces it and the shortfall recurs
     redraws=<0, or OMIT>,            # omit on a batch you intend to DELIVER (a failed slot is redrawn once). Pass 0 on every QUALIFICATION batch — first and loop regenerations alike — which must SHOW failures rather than replace them (see below)
-    previous_scenario_set_id=<id or OMIT>,  # the set this one supersedes; keeps flow ids stable across the graph rebuild so the eval set stays scoped (see below). Pass it on every regeneration for an agent that already has a set
-    eval_set_id=<contents of plurai_sim/.eval_set_id, or OMIT>,  # the set that will GRADE these scenarios — pass it whenever the file exists (see below)
-    env_id=<contents of $WORKDIR/.env_id, or OMIT>,  # the mock env this set is authored for; the backend drops the faults that env does not inject. Pass it whenever the marker exists and the tool list names it (see below)
+    sha=<read_id.py scenarios, or OMIT>,  # the commit these scenarios build on; keeps flow ids stable across the graph rebuild so the eval commit stays scoped (see below). Pass it on every regeneration for an agent that already has scenarios
+    top_up=<True only for a top-up of that commit, else OMIT>,  # adopt the scenarios of `sha` and generate the rest (see below)
+    eval_sha=<read_id.py evals, or OMIT>,  # the eval commit that will GRADE these scenarios — pass it whenever the workspace holds one (see below)
+    env_sha=<read_id.py env, or OMIT>,  # the env commit this set is authored for; the backend drops the faults that env does not inject. Pass it whenever the workspace holds one (see below)
     scan_contract_upload_id=<$CONTRACT_ID echoed by the stash above>,  # ABSENT/STASH_FAILED → omit (see below)
     world_reference_rows=<the list in $WORKDIR/.world_reference_rows.json, or OMIT>,  # the real rows of each declared reference table; ABSENT → omit (see below)
     ledger_version=<the pin, read above>,  # REQUIRED when the tool list names it; omit otherwise
@@ -137,12 +138,12 @@ mention it as worth a look, not as missing. A `FROM INTEREST, not recorded:` lin
 it is not in the ledger and changes nothing. Exit 3 means the job carries no `scenario_asks` rows (job not done, an
 older backend, or no ledger published): say the asks were sent and their delivery is unverified.
 
-### `env_id` — the env the set is authored for
+### `env_sha` — the env commit the set is authored for
 
-Read `$WORKDIR/.env_id` (`source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; cat "$WORKDIR/.env_id" 2>/dev/null || echo ABSENT`)
-and pass the id exactly as printed, on every call that composes this contract, whenever the tool list names
-`env_id`. The backend then drops the failure-recovery premises and observed-fault lines whose tool and fault family
-the env does not inject. `ABSENT` means no env exists for this build yet: omit the parameter, and the batch is not
+Read it with `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" env --absent ABSENT`
+and pass the sha exactly as printed, on every call that composes this contract, whenever the workspace holds one.
+The same reader gives `eval_sha` (`read_id.py evals`) and `sha` (`read_id.py scenarios`). The backend then drops the failure-recovery premises and observed-fault lines whose tool and fault family
+the env does not inject. `ABSENT` means no env commit exists for this build yet: omit the parameter, and the batch is not
 filtered. The refine lane sends it on the materializing call like any other; the rule and the refusal are written in
 `/generate-scenarios`' SKILL.md, next to the call.
 

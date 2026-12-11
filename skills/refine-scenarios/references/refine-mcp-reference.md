@@ -86,4 +86,4 @@ This table is CLASSIFICATION material for you, not text to relay — the user se
 - **`/list-scenarios`** — sibling skill that renders per-scenario metadata for
   a set without running anything.
 - **`/simulation-run`** — downstream skill that consumes the
-  `scenario_set_id` and runs `plurai-run-simulation` against the customer's agent.
+  scenario commit and runs `plurai-run-simulation` against the customer's agent.

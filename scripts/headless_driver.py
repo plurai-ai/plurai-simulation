@@ -135,7 +135,7 @@ class Phase:
 _PHASES: tuple[Phase, ...] = (
     Phase("scan", "/simulation-scan-agent", ("plurai.config.yaml", "simulation_prd.md")),
     Phase("traces", "/analyze-traces", (".trace_brief_id",)),
-    Phase("suite", "/simulation-generate-suite", (".scenario_set_id", ".eval_set_id")),
+    Phase("suite", "/simulation-generate-suite", (".scenario_sha", ".eval_sha")),
     Phase("run", "/simulation-run", ("@run.json",)),
     # `artifacts/fixes.md`, WORKDIR-relative and not `@`: `simulation-fixes/SKILL.md` writes
     # `$ART/fixes.md` and `resolve-workdir.sh` sets `ART="$WORKDIR/artifacts"`, while `$OUT` is

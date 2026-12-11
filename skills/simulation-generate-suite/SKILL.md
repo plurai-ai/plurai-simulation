@@ -24,10 +24,10 @@ your new work is authoring the title and summary of any scenario that has no bac
 
 ```
 ┌── /simulation-generate-suite [context] ───────────────────────────────────┐
-│  0c. STAND UP THE WORLD → deploy_env by id, else generate-mock-env         │
-│       .env_id · .mock_service_url · scenario_state_schema.yaml             │
-│  1. generate-scenarios  → .scenario_set_id   (QUALIFICATION: count 3)      │
-│  2. generate-evals      → policies_config.yaml, .eval_set_id               │
+│  0c. STAND UP THE WORLD → wake the env commit's mock, else generate-env    │
+│       env commit · .mock_service_url · scenario_state_schema.yaml          │
+│  1. generate-scenarios  → scenario commit    (QUALIFICATION: count 3)      │
+│  2. generate-evals      → policies_config.yaml, eval commit                │
 │  3. QUALITY LOOP — own it, until top quality:                              │
 │       qualification run (/simulation-run) → /analyze-simulation drives it: │
 │       ONE fresh independent critic → you fix its BLOCKING findings, once   │
@@ -35,8 +35,8 @@ your new work is authoring the title and summary of any scenario that has no bac
 │       only when the run itself did not measure the agent)                  │
 │     gate exit: record ≤6 confirmed findings as regressions/ folders        │
 │  3b. FINAL generation — same inputs, count=7 (flat) →                      │
-│       record .scenario_set_id (this set is the deliverable)                │
-│       relink evals → audit vs the final suite → close gaps additively      │
+│       record the scenario commit (this set is the deliverable)             │
+│       pair check → audit vs the final suite → close gaps additively        │
 │  4. fetch meta + build suite.json (coverage, complexity, evals, schema)    │
 │  5. render → scenarios.md, evals.md, charts/*.svg, scenarios/*.md          │
 │  6. present the suite (short, link-forward) → /simulation-run              │
@@ -142,7 +142,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the
@@ -505,7 +505,7 @@ Three rules, and they cost nothing to follow:
   step armed; a pin the user wrote by hand (`client_pin.py write`) outlives the loop.
 - **The mock world is NOT a precondition — this command stands it up itself (Step 0c).** Scan
   maps the agent and writes the harness; the world is deployed HERE, immediately before the
-  generation that consumes its state schema. So a missing `.env_id` / `.mock_service_url` is the
+  generation that consumes its state schema. So a missing env commit / `.mock_service_url` is the
   NORMAL state of a freshly-scanned agent and is **never** a reason to send the user back to
   scan — scan can no longer produce them, and bouncing on them is a loop the user cannot break.
 - **The RUN MODE is the script's, because Step 0c branches on it.** Run
@@ -518,7 +518,7 @@ Three rules, and they cost nothing to follow:
   is missing, do NOT send them back to scan — a workdir an older scan set up has none;
   run the **extract-scenario-variables skill**
   yourself (local, no backend job) and continue — before the grounding gate, whose corpus build reads it.
-- Resolve `$WORKDIR` (named-env aware) and `$ART="$WORKDIR/artifacts"` exactly as
+- Resolve `$WORKDIR` (named-workspace aware) and `$ART="$WORKDIR/artifacts"` exactly as
   `/simulation-scan-agent` Step 0 does — `cd "<agent dir>"` AND
   `export PLURAI_AGENT_PATH="<agent dir>"` in the SAME Bash call as the
   `source … resolve-workdir.sh`, repeated in every later call that re-sources it (the shell
@@ -639,13 +639,13 @@ Three rules, and they cost nothing to follow:
     <!-- BEGIN shared:stale-handle-test owner -->
     **STALE-HANDLE TEST — a recorded corpus id must RESOLVE on this backend before anything reads
     it.** List the recorded ids
-    (`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/corpus_coordinate.py"`, plus the env manifest's when
-    this repo uses named envs) and call `job_status(id=<id>)` on each: an id
+    (`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/corpus_coordinate.py"`, plus the workspace manifest's when
+    this repo uses named workspaces) and call `job_status(id=<id>)` on each: an id
     resolves iff `kind == "corpus"` and `status == "done"`. Branch on those two typed fields only —
     a deleted id and a failed build are both `status: failed`, so never on `status` alone, the
     `error` text or an empty `detail`. An id that does not resolve is a stale handle, not a
     recording: keep it as a `.corpus_scope` gloss line and clear it from the live markers and, under
-    named envs, from the env manifest's copy through its own writer — that copy wins the resolution
+    named workspaces, from the workspace manifest's copy through its own writer — that copy wins the resolution
     order. Never mark it `knowledge_planning: "off"`: the `ground_from` branch passes `off` bases.
 
     ```bash
@@ -685,7 +685,7 @@ Three rules, and they cost nothing to follow:
     with open(workdir / '.corpus_scope', 'a', encoding='utf-8') as scope:
         for corpus_id in sorted(stale):
             scope.write(f'stale: {corpus_id} ({day}) — does not resolve on {host}\n')
-    if (workdir / 'plurai.env.yaml').is_file():  # named envs: filter the manifest's OWN ids, keep its live ones
+    if (workdir / 'plurai.env.yaml').is_file():  # named workspaces: filter the manifest's OWN ids, keep its live ones
         sys.path.insert(0, f'{plugin}/skills/manage-envs/scripts')
         import env_manifest
         m = env_manifest.read_manifest(workdir)
@@ -858,12 +858,12 @@ Three rules, and they cost nothing to follow:
       consumes `corpus_ids`, `label` and `tool` and discards the rest, so they are inert on
       the wire and load-bearing on disk. Say the drop and its reason in the round's notes too,
       but the manifest is what the next run actually reads. Re-record the same entries into the
-      env manifest when this repo uses named envs (the `write_id_file.py to-manifest`
+      workspace manifest when this repo uses named workspaces (the `write_id_file.py to-manifest`
       call in Step 1's corpus wait), or the env copy keeps the stale
       claim and wins the resolution order.
 
     Then, with the answerability verdict in hand:
-    - **No corpus recorded** (no `corpus_id` / `knowledge_bases` on the env manifest, no
+    - **No corpus recorded** (no `corpus_id` / `knowledge_bases` on the workspace manifest, no
       `plurai_sim/.corpus_id`) → **ASK, then BUILD IT HERE** (sanctioned ask — first run
       `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" sanction grounding-gate`). Put the
       consequence in the question itself, with no text before the call (under `/simulate` the flow
@@ -1211,7 +1211,7 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 ```
 
    The command takes no version: it pins the mirror's own, and only when that version is `settled`. It
-   writes `$WORKDIR/.ledger_version` and, under a named env, the manifest's `ledger_version`.
+   writes `$WORKDIR/.ledger_version` and, under a named workspace, the manifest's `ledger_version`.
 
    | exit | meaning | do |
    |---|---|---|
@@ -1264,55 +1264,37 @@ bugs and cost a full regeneration to diagnose. Standing the world up HERE also m
 against the inputs as they stand NOW — `/build-rag-corpus` rewrites `simulation_prd.md` (its Step 6.5
 reconciliation), and any published trace brief is auto-consumed by env-gen.
 
-**Branch on what the workdir already holds. Reuse beats regeneration**, and regeneration without a
-teardown LEAKS a deployed mock and its port:
+**Branch on what the workspace already holds. Reuse beats regeneration.** The workspace names its env by commit
+(`read_id.py env`); a mock runs one commit of it at `/mock/<workspace id>/<env sha>/`, and a regeneration adds a commit to
+the same env, so nothing is torn down and no mock leaks:
 
 1. **`$WORKDIR/.run_mode` says `mockless`** (Step 0's `run-mode` wrote it) → **skip this entire step.** A tool-less / all-real agent has no
    mock to build; a harness-owned world is still seeded per scenario by `seed_state`. One plain line, then Step 1.
-2. **An env id is already on disk** → **DEPLOY it; do NOT regenerate.** Look in all three places, in
-   order — `$WORKDIR/.env_id`, then `$WORKDIR/.mock_session_id` (older setups carry the SAME value
-   there; `.env_id` is new, so a workdir set up before it existed has only this one), then the
-   active env manifest's `env_id`:
+2. **The workspace names an env commit** → WAKE its mock; do NOT regenerate. The first call links a workspace built before commits
+   to the commits the backend imports from its ids; the second builds the address, writes it and makes the health call that starts the mock:
 
    ```bash
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
-   # env_manifest.py needs pyyaml (it RAISES without it, it does not degrade), and a bare
-   # python3 is typically the system one that lacks it — prefer the agent's interpreter.
-   # `${WORKDIR%%/plurai_sim*}` is the agent root under BOTH layouts (plurai_sim/ and
-   # plurai_sim/envs/<name>/).
    PLURAI_PY_HINT="${WORKDIR%%/plurai_sim*}/.venv/bin"
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
-   cat "$WORKDIR/.env_id" 2>/dev/null || cat "$WORKDIR/.mock_session_id" 2>/dev/null \
-     || "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/skills/manage-envs/scripts/env_manifest.py" read "$WORKDIR"
+   source "${CLAUDE_PLUGIN_ROOT}/scripts/assert-backend-identity.sh" '<backend_identity() object>' || exit 1
+   "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" ensure --workdir "$WORKDIR" || exit $?
+   ENV_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" env --absent '')" || exit $?
+   [ -n "$ENV_SHA" ] && "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" mock-url --workdir "$WORKDIR" --write --wake
    ```
 
-   **Deploy only an env this project generated:** the id must come from those three places. Never
-   take one from `list_artifacts(kind="env")` by schema match — that workspace is shared, and a
-   matching env belongs to another project or run. With no id on disk, generate (branch 3).
-
-   Call `deploy_env(env_id=<id>)`: idempotent — it returns the live
-   URL if the mock is already up, else re-spins the stored `simulation_env/` under the SAME stable
-   `/mock/<env_id>/` path. No generation job, seconds not minutes. This is the normal path on every
-   re-run, and it is the whole reason the id is persisted.
-   - **Resolve and save the URL** by the `/generate-mock-env` Step 5.5 rule, restated here
-     because this branch never opens that skill. `deploy_env` returns the same server-RELATIVE
-     `/mock/<id>/` path env-gen does. Join it to `SERVER_URL`:
-     `source "${CLAUDE_PLUGIN_ROOT}/scripts/assert-backend-identity.sh" '<backend_identity() object>' || exit 1`
-     (it sources the resolver for you), then `${SERVER_URL%/}` + that path — the whole base, its
-     path prefix included, never a rebuild from scheme+host. Write the ABSOLUTE result to
-     `.mock_service_url`. **Call `backend_identity()` and paste its object**: this URL is read
-     back as fact by `/simulation-run` and `/simulation-diagnose`, so an ambient host becomes a
-     persisted one here, and the same call arms `$PLURAI_DIR/.backend_identity` for the session.
+   **Wake only an env this workspace holds:** the commit must come from `read_id.py env`. Never take one from
+   `list_artifacts(kind="env")` by schema match: that catalog is shared, and a matching env belongs to another project or run.
+   An empty `ENV_SHA` (nothing recorded yet) → branch 3. **Call `backend_identity()` and paste its object**: the URL written is read
+   back as fact by `/simulation-run` and `/simulation-diagnose`, so an ambient host becomes a persisted one here, and the same call
+   arms `$PLURAI_DIR/.backend_identity` for the session. `mock-url --write` joins the whole base, its path prefix included, to
+   the commit's path and writes the ABSOLUTE result to `.mock_service_url`.
    - **The schema already on disk still needs the document annotation — this branch writes no
      schema, so nothing else on it will.** When `$WORKDIR/.document_fields` names a field that
      `$WORKDIR/scenario_state_schema.yaml` does not annotate, apply the document-field annotation
      rule — the section "Applying the
      document-field annotation rule" at the end of this step — before entering Step 1. It is local, free and needs no job.
      Already annotated, or no marker naming a field of this schema: byte-identical, say nothing.
-   - Found the id anywhere other than `.env_id`? Record it there too with the id-file writer (self-resolving; the envelope
-     of the env job is `job_status(id=<id>)`:
-     `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" job_status '{"id": "<id>"}' | "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" created --kind env -`),
-     so the next run takes the cheap branch directly.
    - **Check the world is not STALE before trusting it.** The env was generated from
      `plurai.config.yaml` + `simulation_prd.md`, and both move: `/build-rag-corpus` Step 6.5 rewrites
      the PRD, and the quality loop treats inputs as fix surfaces. Run
@@ -1320,9 +1302,7 @@ teardown LEAKS a deployed mock and its port:
      `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/skills/manage-envs/scripts/env_manifest.py" check "$WORKDIR"`
      (resolve `$PLURAI_PY` in the SAME Bash call — the harness resets the shell between calls)
      (same detector `/manage-envs` USE runs before the same call); if it reports `mock` stale,
-     `undeploy_env(env_id=<id>)` FIRST and fall through to (3); if its answer has
-     `generation_in_flight: true`, also `delete_artifact(id=<id>)`, because an undeploy does not
-     stop a running generation and it would deploy the stale world when it finishes. Re-deploying a world built from a
+     fall through to (3): the world is regenerated as a new commit of the same env. Re-using a world built from a
      superseded PRD is how scenarios end up exercising behaviour the mock never implemented — every
      one fails, and the critic reads it as an agent defect.
    - **Check what moved in the grounding.** Right after that check, with the same block USE runs:
@@ -1338,29 +1318,17 @@ teardown LEAKS a deployed mock and its port:
      Only `STALENESS=moved` matters. Log it as counts, no ids (`append_loop_log.py --kind note --finding
      "grounding moved: <entries_added> added <entries_changed> changed <findings_added> findings"`; `detail=unavailable`
      logs "grounding moved, diff unavailable"), and carry on: this suite stays on its pin, and a newer version is adopted
-     at a stage boundary through the edit path, never inside a build. It never undeploys the world and never reaches the report.
-   - **`deploy_env` errored?** Two different causes, two different answers. *The definition is gone*
-     (deleted, or minted against a different backend) — clear the stale handle
-     (`source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; rm -f "$WORKDIR/.env_id" "$WORKDIR/.mock_session_id"`,
-     and clear the manifest's `env_id` if that is where it came from) and fall through to (3).
-     *The definition exists but the service did not come up* — `deploy_env` starts a fresh mock
-     process from the stored definition, so a startup race or port clash need not recur: retry it
-     ONCE; still
-     failing, `undeploy_env(env_id=<id>)` BEFORE clearing anything, then fall through. Deleting the
-     handle to a live definition without undeploying first leaks the very mock this branch protects.
-     Fix both silently — a stale handle is yours, not the user's.
-3. **No env id anywhere** → **generate one.** Run the **generate-mock-env skill**:
-   it uploads `plurai.config.yaml` + `simulation_prd.md`
-   (+ `test_mock_contract.py` when present), polls the env-gen job on a MINUTES cadence, and writes
-   the markers below. That skill deploys and proves the world alive; it does not qualify anything —
-   this command's Step 3 is the one quality gate. Its `generate_env_start` goes through Step 0's job
-   lines, `--phase world`.
-   - **Never start a second env-gen while a definition exists.** If the stored env is genuinely
-     wrong for the current inputs, call `undeploy_env(env_id=<old>)` FIRST, then generate. When its
-     answer has `generation_in_flight: true`, the old generation is still running and will deploy
-     when it finishes: cancel it with `delete_artifact(id=<old>)` before generating. Nothing
-     dedupes generation client-side: a second `generate_env_start` leaves the first mock deployed,
-     holding its port, forever.
+     at a stage boundary through the edit path, never inside a build. It never touches the world and never reaches the report.
+   - **The mock did not answer?** (`mock-url --wake` exit 1.) *The commit is unknown* (the refusal names it: the env was deleted, or the
+     manifest names a commit of another box) — drop it with `write_id_file.py cleared --kind env`, which leaves a workspace with no env commit,
+     and fall through to (3). *The commit exists but the service did not come up* — a startup race or a port clash need not recur: make the
+     call ONCE more; still failing, fall through to (3), which adds a commit beside it. Fix both silently — a stale handle is yours, not the user's.
+3. **No env commit, or a stale one** → **generate one.** Run the **generate-mock-env skill**: it uploads `plurai.config.yaml` + `simulation_prd.md`
+   (+ `test_mock_contract.py` when present), sends the env `sha` when the workspace has one (the new commit is its child), polls the env-gen
+   job on a MINUTES cadence, and records the commit it landed. That skill wakes the mock and proves the world alive; it does not qualify anything —
+   this command's Step 3 is the one quality gate. Its `generate_env_start` goes through Step 0's job lines, `--phase world`.
+   - **Never start a second env-gen while one is running.** Nothing dedupes generation client-side: a second `generate_env_start` for the same
+     workspace races the first, and both land as commits. A running generation is cancelled with `cancel_job(id=<that job>)` first.
    - **Tell it to SKIP its Step-5.7 dimension-graph prewarm.** That call exists to overlap the
      graph build with a customer's reading pause, and this flow takes none — Step 1 follows
      immediately, so the prewarm is normally still building when the generation that would have
@@ -1370,11 +1338,11 @@ teardown LEAKS a deployed mock and its port:
 **A world the env-contract gate withheld feeds the world's ONE `/edit-env` round; the mock gate below
 shares it and never opens a second. The world's gates have one round, whichever skill opens it** (on branch 3,
 `/generate-mock-env` opens it at its terminal poll). The world reads `smoke_contract_verdict ==
-'blocking'`: the env job's `detail` with `deployed == false` (branch 3), or the `deploy_env` result,
+'blocking'`: the env job's `detail` with `deployed == false` (branch 3), or the `mock-url --wake` answer,
 which brought it up as-is (branch 2). When its failed checks name a mock defect, open that round with
 those check lines: `detail.last_deploy_error` while the world is down, else the `checks[]` entries with `status: "failed"` in
 `simulation_env/env_smoke_contract.json` (fetched with `fetch_env_file.py`, like the witness files
-below). Its commit redeploys; with no commit, `deploy_env(env_id=<id>)` brings the world up as-is.
+below). Its commit redeploys; with no commit, `artifact_link.py mock-url --write --wake` brings the world up as-is.
 Either way the checks still failing are a named risk on the release verdict (internal), never a stop;
 never loop, never ask the user. The customer line names the tools those checks name (the customer's
 own tool names) as not yet served, never as answering; check ids and `last_deploy_error` stay internal.
@@ -1382,22 +1350,20 @@ own tool names) as not yet served, never as answering; check ids and `last_deplo
 **When this step ends, these must be on disk. A missing one is a defect, not a warning** — unless
 branch 1 skipped the step, in which case a `mockless` bench legitimately has none of them:
 
-- **`$WORKDIR/.env_id`** — the env id, one line, no trailing newline.
+- **The env commit** — `read_id.py env` prints it: the workspace's manifest key `env_sha`, or `$WORKDIR/.env_sha` in the default workspace. Only the id-file writer writes it.
 - **`$WORKDIR/.mock_service_url`** — the RESOLVED ABSOLUTE URL, per `/generate-mock-env` Step 5.5's
-  rule (`detail.mock_service_url` is a server-RELATIVE `/mock/<id>/` path joined as
-  `${SERVER_URL%/}` + that path, `SERVER_URL` coming from
-  `${CLAUDE_PLUGIN_ROOT}/scripts/resolve-plurai-urls.sh`, path prefix included).
+  rule (`/mock/<workspace id>/<env sha>/` joined to the backend base by `artifact_link.py mock-url --write`, path prefix included).
 - **`$WORKDIR/scenario_state_schema.yaml`** — whenever the env has one. On the REUSE branch it is
   normally already there from the generation that minted the id; on a fresh clone or a cleaned
   workdir it is NOT, and its absence is silent in the worst way (the empty-world failure above).
-  Re-read it from the env job — `job_status(id=<env_id>)` → `detail.scenario_state_schema_yaml` —
-  and write it verbatim, **then apply the document-field annotation rule to what you just wrote**
+  Re-read it from the env commit — `fetch_env_file.py --workspace-id <run_address.py workspace> --env-sha <read_id.py env> --path scenario_state_schema.yaml --out-dir "$WORKDIR"` —
+  and keep it verbatim, **then apply the document-field annotation rule to what you just wrote**
   (the section "Applying the document-field annotation rule" at the end
   of this step; the stored envelope keeps the UNANNOTATED bytes forever, so
   every re-materialisation re-applies it — idempotent, byte-identical when there is nothing to add).
   A null value means a stateless agent whose tools self-create their
   entities: correct, skip the save. **Never enter Step 1 with a stateful agent and no schema.**
-- **The env manifest**, when this repo uses named envs (`plurai_sim/envs/` exists), so the world
+- **The workspace manifest**, when this repo uses named workspaces (`plurai_sim/envs/` exists), so the world
   stays re-activatable and committable.
 
 **Then record the phase**, whichever branch stood the world up (branch 1's `mockless` skip is the
@@ -1408,11 +1374,12 @@ id:
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+ENV_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" env)" || exit $?
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" phase record \
-  --phase world --status landed --set env="$(cat "$WORKDIR/.env_id")"
+  --phase world --status landed --set env="$ENV_SHA"
 ```
 
-When the world's `verification` (the `deploy_env` result, or `job_status` `detail`) is not `passed`, add `--note "<verification_detail>"` to that record.
+When the world's `verification` (the env job's `detail`, or the wake's answer) is not `passed`, add `--note "<verification_detail>"` to that record.
 
 **Then run the seed check (accepted + read back), on either branch** — `/generate-mock-env` Step 6.6. A refusal
 (exit 1, `seed_world_refused`) on that schema-built world is recorded (below) and never repaired, sent to `/edit-env`
@@ -1422,7 +1389,8 @@ read-back gap is advisory: Step 6.6 routes it to the harness lane for one round.
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
-"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" phase record --phase world --status landed --set env="$(cat "$WORKDIR/.env_id")" --note "seed check: <the verdict line>"
+ENV_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" env)" || exit $?
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" phase record --phase world --status landed --set env="$ENV_SHA" --note "seed check: <the verdict line>"
 ```
 
 **Then the mock gate, on either branch — ONCE; it warns and never blocks.**
@@ -1433,10 +1401,12 @@ stop), then:
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
-"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/fetch_env_file.py" --env "$(cat "$WORKDIR/.env_id")" --out-dir "$WORKDIR/mock_witness" \
+WORKSPACE_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run_address.py" workspace --workdir "$WORKDIR")" || exit $?
+ENV_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" env)" || exit $?
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/fetch_env_file.py" --workspace-id "$WORKSPACE_ID" --env-sha "$ENV_SHA" --out-dir "$WORKDIR/mock_witness" \
   --path simulation_env/tests/test_mock_witness.py --path simulation_env/tests/_mock_witness.py \
   --path simulation_env/tests/mock_witness.json
-"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/fetch_env_file.py" --env "$(cat "$WORKDIR/.env_id")" --out-dir "$WORKDIR/mock_witness/backend_run" \
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/fetch_env_file.py" --workspace-id "$WORKSPACE_ID" --env-sha "$ENV_SHA" --out-dir "$WORKDIR/mock_witness/backend_run" \
   --path contract_report.json --path contract_answers.json --path simulation_env/tests/test_mock_contract.py
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/tool_python.py" mock_contract "${CLAUDE_PLUGIN_ROOT}/scripts/mock_contract_check.py" \
   preflight "$WORKDIR/mock_witness/test_mock_witness.py"
@@ -1451,12 +1421,13 @@ re-running them when that run measured exactly the deployed mock, and otherwise 
 
 A `mock_shape_mismatch` WARN says the mock's answer does not fit the agent's own response type, naming the tool and the
 field. It is a mock defect unless the tool's pass-through in `simulate.py` reshapes the answer or the named test's row
-lacks a required field: read both first.
+lacks a required field: read both first. A `mock_empty_answer` WARN says the mock answered a tool empty on every
+witnessed call while its declared `returns` names the keys the agent reads: a mock defect, on the same terms.
 
 `MOCK_GATE=READY` — continue. `MOCK_GATE=WARN` — when a `WARN` line (or a preflight line) names a mock defect, open ONE
 `/edit-env` round with those lines and re-run the block once on its finalize, unless the env-contract round above
 already spent the world's one round (then those lines are named risks); a `mock_target_unresolved` line is no mock
-defect — the mock stopped answering: re-run the block once (`deploy_env` first on a 410); then go to Step 1 whatever it reads. A
+defect — the mock stopped answering: re-run the block once (`artifact_link.py mock-url --write --wake` first on a 410); then go to Step 1 whatever it reads. A
 tool still unwitnessed is a named risk on the release verdict (internal; a real reader the probe did not witness seeing
 a mocked write is also said to the customer, as a read-back gap), never a stop; never replace a granted real
 reader with a mock to clear it. `MOCK_GATE=NOT_RECORDED` — go to Step 1. Never loop on the gate; never ask the user.
@@ -1480,9 +1451,9 @@ Then dispatch on what came back, because this command OWNS the world and most of
 yours to fix, not the user's:
 
 - **`503 restarting`** — the liveness watcher is already bringing it back. Wait and re-probe.
-- **`410 needs_redeploy`** — call `deploy_env(env_id=<id>)` once more; it is idempotent.
+- **`410 needs_redeploy`** — run `artifact_link.py mock-url --workdir "$WORKDIR" --write --wake` once more; the wake is idempotent.
 - **`401`** — your probe, not the world. Re-probe with the token.
-- **Any other persistent non-2xx, after one `deploy_env` retry** — this is a backend fault you
+- **Any other persistent non-2xx, after one wake retry** — this is a backend fault you
   cannot fix from here: the retry above is this skill's repair step, so if the
   probe still fails: run the contact hand-off (`stop_message.py contact --done`) and STOP. Do **not** offer the static-only suite as the escape from a
   world that could not be stood up — that ships seven scenarios seeded against no world, which the
@@ -1505,11 +1476,11 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 echo remote > "$WORKDIR/.qual_transport"
 ```
 
-On FAIL, retry `deploy_env` once (it starts a fresh mock process, so a slow or racing start need
+On FAIL, wake the mock once more (`mock-url --wake` starts a fresh mock process, so a slow or racing start need
 not recur); if it still fails, fall back to serving the world locally
 rather than scoring against a stalling path:
 
-1. `fetch_artifact(<env_id>)` and unpack `simulation_env/` (mocks, `run.py`).
+1. `fetch_artifact(workspace_id=<run_address.py workspace>, kind="env", sha=<read_id.py env>)` and unpack `simulation_env/` (mocks, `run.py`).
    A body that is a placeholder (`<name omitted — reason>`, or `{"schema": "omitted", …}` for JSON) is not that file. A `withheld_files` entry with `sha256` is fetched with `fetch_env_file.py --path <path>`, not written from the body; for any other placeholder, stop and name the file and its reason instead of writing it.
 2. Serve it locally and point `.mock_service_url` at `http://127.0.0.1:<port>/`. If the process will not start
    or its port never answers, the world cannot be served at all: stop and say so — that is infeasibility, not a gate.
@@ -1722,8 +1693,8 @@ Each build prints one `CORPUS <kb_id> <state>` line and the last line sums them.
 | 4 | a build is still `waiting`: it is running | wait for the job to end (above) and run this block again |
 | 3 | the status or a marker cannot be read | run the contact hand-off (`stop_message.py contact --done`); record nothing |
 
-After a recorded build, put the bases where the other consumers read them. Under named envs
-(`plurai_sim/envs/`) the active env manifest holds a copy that wins the resolution order:
+After a recorded build, put the bases where the other consumers read them. Under named workspaces
+(`plurai_sim/envs/`) the active workspace manifest holds a copy that wins the resolution order:
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"   # ABSOLUTE $PLURAI_DIR — cwd-reset-proof
@@ -1741,20 +1712,21 @@ read back for a decision.
 
 Run the **generate-scenarios skill**,
 forwarding `[context]`. A bench that declares a route smoke runs it (Step 0c, "The route smoke") as soon as that
-skill's `generate_scenarios_start` has returned its job id, before the wait. The skill leaves the set id in `$WORKDIR/.scenario_set_id`; **record that id into the phase
-record too** — a marker file is untyped IPC: an id that only ever reaches disk is an id
+skill's `generate_scenarios_start` has returned its job id, before the wait. The skill writes the new commit through the id-file writer (`read_id.py scenarios` prints it); **record that commit into the phase
+record too** — a marker or manifest key is untyped IPC: a commit that only ever reaches disk is one
 `phase resume` reads as MARKER-ONLY, produced by nothing it can name.
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-plurai-urls.sh"
-SCENARIO_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?
+SCENARIO_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?
+WORKSPACE_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run_address.py" workspace --workdir "$WORKDIR")" || exit $?
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" phase record \
-  --phase scenarios --status landed --set scenario_set="$SCENARIO_SET_ID" \
+  --phase scenarios --status landed --set scenario_set="$SCENARIO_SHA" \
   --landed "<successful_scenarios>" --requested "<total_scenarios>" \
   --lost-kind "<the lost slots' gate ids, when any slot was lost>"
-"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/report_pieces.py" bundle "$WORKDIR" --set-id "$SCENARIO_SET_ID"
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/report_pieces.py" bundle "$WORKDIR" --set-id "$WORKSPACE_ID@$SCENARIO_SHA"
 ```
 
 The last line pulls the landed set onto the page (a cache hit when a wake already pulled it); its exit
@@ -1789,7 +1761,7 @@ argument.
 
 **Compose EVERY generation call from the workdir, never from what you remember sending.** This
 one and every regeneration after it — Step 3's re-draws and Step 3b's final batch alike.
-`previous_scenario_set_id` keeps FLOW IDS stable and inherits **no authoring inputs**, so an input
+The parent `sha` keeps FLOW IDS stable and inherits **no authoring inputs**, so an input
 document you do not re-send is one that batch is generated WITHOUT: the state schema, the PRD, the
 variables, the data profile, the scan contract, the knowledge bases, the document fields.
 
@@ -1803,7 +1775,7 @@ which `/extract-scenario-variables` wrote. Re-deriving them from a fresh Pydanti
 produce a schema that differs from the one the earlier call actually sent.) A batch generated
 without the schema seeds an EMPTY world for every scenario and the run only shows it days later.
 
-The backend refuses a regeneration that drops a document an earlier set of its `previous_scenario_set_id`
+The backend refuses a regeneration that drops a document an earlier commit of its parent's
 chain was built from (`scenario.input_doc_dropped`), naming each one and where to get it again; the plugin's own
 check (`regen_gate`) is the fallback against a backend without it. Treat both as the backstop, not the rule.
 
@@ -1813,11 +1785,12 @@ or constraint with `--guidance`; every call and every finished batch follow the 
 `${CLAUDE_PLUGIN_ROOT}/skills/simulation-generate-suite/references/generate-scenarios-call.md`, and the user hears
 which asks each batch did not deliver.
 
-**Every scenario call names the world: `env_id` is the content of `$WORKDIR/.env_id`.** Step 0c stood the env
-up and left its id in that marker, so the qualification batch, each re-draw and Step 3b's final batch send that
-one id and the backend drops the faults the env does not inject (`/generate-scenarios` carries the rule and the
-refusal). A `mockless` build skips Step 0c, has no `.env_id` and sends none. `env_id` is a control argument: the
-regen gate does not demand it, so only the composed call carries it.
+**Every scenario call names the world and the grader: `env_sha` is `read_id.py env` and `eval_sha` is
+`read_id.py evals`, each when the workspace holds one.** Step 0c stood the env up, so the qualification batch, each
+re-draw and Step 3b's final batch send that commit and the backend drops the faults the env does not inject; a batch sent
+`eval_sha` answers the pair check's findings as `detail.pair` (`/generate-scenarios` carries the rule and the refusal). A
+`mockless` build skips Step 0c, has no env commit and sends none; Step 1 of a first build has no eval commit yet and sends none.
+They are control arguments: the regen gate does not demand them, so only the composed call carries them.
 
 **Keep the batch small + diverse — `count=3`. This is the QUALIFICATION sample, not the
 deliverable.** The quality gate (Step 3) iterates on this sample to validate the simulation
@@ -1938,22 +1911,22 @@ Run the **generate-evals skill**, forwarding
 `[context]` — its eval-relevant content is folded into the synthesized intent
 (the only route the doc reaches eval authoring; do NOT append it to the PRD,
 which would fork the PRD between scenario- and eval-generation). The skill
-reads `.scenario_set_id` from Step 1 itself — scenarios-then-evals is what
+reads the scenarios commit from Step 1 itself — scenarios-then-evals is what
 routes corpus ground truth into eval authoring — and detects `shape` itself.
 It also passes `$WORKDIR/regressions` as `regression_bundle_id` when folders exist, so the set owns
 every recorded regression. Its `generate_evals_start` goes through Step 0's job lines, `--phase evals`.
 **The moment `generate_evals_start` returns its job id, before that job's first poll and in the same turn, launch
 Step 2a's sanity pass with its launch block below (it returns once the run plays); then poll the eval job.** The record and publish
 lines here run when the job lands.
-It leaves `$WORKDIR/policies_config.yaml` and the eval set id in `$WORKDIR/.eval_set_id` — **record it**:
+It leaves `$WORKDIR/policies_config.yaml` and writes the eval commit (`read_id.py evals` prints it) — **record it**:
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
-EVAL_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?
+EVAL_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" phase record \
-  --phase evals --status landed --set eval_set="$EVAL_SET_ID" \
-  --eval-revision "<get_artifact_meta(id=<eval_set_id>).detail.eval_revision, when reported>"
+  --phase evals --status landed --set eval_set="$EVAL_SHA" \
+  --eval-revision "<get_artifact_meta(workspace_id=<workspace id>, kind='evals', sha=<EVAL_SHA>).detail.eval_revision, when reported>"
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/report_pieces.py" draft "$WORKDIR"
 ```
 
@@ -2009,8 +1982,8 @@ final run starts (its three trials side by side), so a resource one agent proces
 here first.
 
 Write each qualification scenario's `get_scenario` JSON to `$ART/sanity/worlds/<scenario_name>.json` in one Bash call,
-never through the turn: the names are the Step 1 set's (`scenario_names` in `$ART/.pieces/meta_<set id>.json`), and per name
-`SCENARIO_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" get_scenario "{\"scenario_set_id\": \"$SCENARIO_SET_ID\", \"scenario_name\": \"<name>\"}" > "$ART/sanity/worlds/<name>.json.tmp" && mv "$ART/sanity/worlds/<name>.json.tmp" "$ART/sanity/worlds/<name>.json" || rm -f "$ART/sanity/worlds/<name>.json.tmp"`
+never through the turn: the names are the Step 1 commit's (`scenario_names` in `$ART/.pieces/meta_<workspace id>@<scenario sha>.json`), and per name
+`SCENARIO_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?; WORKSPACE_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run_address.py" workspace --workdir "$WORKDIR")" || exit $?; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" get_scenario "{\"workspace_id\": \"$WORKSPACE_ID\", \"sha\": \"$SCENARIO_SHA\", \"scenario_name\": \"<name>\"}" > "$ART/sanity/worlds/<name>.json.tmp" && mv "$ART/sanity/worlds/<name>.json.tmp" "$ART/sanity/worlds/<name>.json" || rm -f "$ART/sanity/worlds/<name>.json.tmp"`
 (after `mkdir -p "$ART/sanity/worlds"`). Then launch it with the block below, a foreground call that returns once the
 run plays (`run_start.py`, as `/simulation-run` launches a run), unscored (no eval set) and one sample. The
 per-turn budget is the agent's own (`$WORKDIR/.turn_timeout`, else the qualification default): the launch passes no turn
@@ -2020,14 +1993,16 @@ flag. Its wall clock is bounded by the stop below, 2 minutes after the eval job 
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-plurai-urls.sh" || exit 1
 AGENT_MODULE_PATH="$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$WORKDIR/simulate.py")"
-MOCK_FLAG=(); grep -qwE 'mockless|local' "$WORKDIR/.run_mode" 2>/dev/null || { MOCK_URL="$(cat "$WORKDIR/.mock_service_url")"; [ -n "$MOCK_URL" ] || exit 1; MOCK_FLAG=(--mock-service-url "$MOCK_URL"); }
+MOCK_FLAG=(); grep -qwE 'mockless|local' "$WORKDIR/.run_mode" 2>/dev/null || { MOCK_URL="$(cat "$WORKDIR/.mock_service_url")"; [ -n "$MOCK_URL" ] || exit 1; ENV_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" env)" || exit $?; MOCK_FLAG=(--mock-service-url "$MOCK_URL" --env-sha "$ENV_SHA"); }
 PLURAI_BIN="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/resolve_plurai.py" --ask)" || { [ $? -eq 3 ] && exit 1; }
 [ -n "$PLURAI_BIN" ] && [ -x "${PLURAI_BIN%/*}/plurai-run-simulation" ] && RUNNER="${PLURAI_BIN%/*}/plurai-run-simulation" || RUNNER=plurai-run-simulation
 source "${CLAUDE_PLUGIN_ROOT}/scripts/runner-gate-flags.sh"   # $OVERRULE_FLAGS — the plugin's ledger, when it exists
-SCENARIO_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?
+SCENARIO_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?
+WORKSPACE_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run_address.py" workspace --workdir "$WORKDIR")" || exit $?
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run_start.py" -- \
 "$RUNNER" \
-  --scenario-set-id "$SCENARIO_SET_ID" \
+  --workspace-id "$WORKSPACE_ID" \
+  --scenario-sha "$SCENARIO_SHA" \
   --agent-module-path "$AGENT_MODULE_PATH" \
   --out "$ART/sanity/1" \
   "${MOCK_FLAG[@]}" \
@@ -2060,7 +2035,7 @@ the prompt in `references/sanity_pass.md`, as a background wait like the critic.
   qualification run that follows;
 - mock → the Step 3 lane's one `/edit-env` round, spent here, with the `env` findings verbatim and logged as its
   `env-fix` entry, the one Step 3 counts; a patch to
-  `scenario_state_schema.yaml` → the existing regeneration rule (+ `relink_eval_scenario_set` once the eval set has landed);
+  `scenario_state_schema.yaml` → the existing regeneration rule (+ the pair check once the eval commit has landed);
 - a scenario start state or input → the routes `/analyze-simulation` gives an input or harness finding.
 
 Every line warns, none blocks; a `tool_error` alone never starts a repair (the agent's own bad input fails a call
@@ -2119,7 +2094,7 @@ about them, and only a scored run on the backend you are on — with the beat sh
 delivered in its ledger — can say whether the type executes.
 
 **That is the special case of one rule: the evidence for "does this policy bind, and can this
-type execute?" is measured by the backend** — `relink_eval_scenario_set`, `eval_coverage_audit`,
+type execute?" is measured by the backend** — the pair check, `eval_coverage_audit`,
 and `score_run` are the three answers, and a scored run is the only one of them that can say a
 type EXECUTED. A local `grep`, a reading of the installed SDK, a hand-evaluated expression, an
 inference from a policy's name or from a `not_applicable` cell: none of these is evidence about
@@ -2156,25 +2131,23 @@ denies the tool while the flow marker exists). The rule at every branch:
 | After the red-cell audit | LANDING (see below): repair the false reds it named, land what is proven, record what is not, proceed to Step 3b (deliverable file) |
 | Eval-only fix round | rescore via score_run, skip the re-run; it buys no critic — the red-cell audit reads its result |
 | Regenerate vs skip | a scenario-surface defect → regenerate within the current pass; never "skip ahead" |
-| Order around a REGENERATION | the redraw is bought only AFTER the defect has been classified (deal / authoring / GT / schedule) and the classifier has answered. No redraw runs while that answer is outstanding, and none runs before the round's relink + ledger state is on the deferral queue — a measured regeneration unscoped two judges and made the ledger stale for the rest of the suite, which cost two more ledger turns and three re-reports. Classify, queue, then draw |
+| Order around a REGENERATION | the redraw is bought only AFTER the defect has been classified (deal / authoring / GT / schedule) and the classifier has answered. No redraw runs while that answer is outstanding, and none runs before the round's pair-check + ledger state is on the deferral queue. Classify, queue, then draw |
 | Backend-flagged, client-unfixable | a per-scenario backend finding that RECURS after ONE regeneration (same text, different scenario) is NOT a scenario-surface defect: stop regenerating, record it under "Flag — needs a backend fix" with the verbatim finding line + scenario ids, and proceed with the set you have |
 | A scenario landed `incomplete` | it ran out of the per-scenario TIME budget and was graded to the turn it reached — **it is not a failure and it never blocks convergence**. Triage it per analyze-simulation's three causes and LOG the verdict before the next round: `append_loop_log.py --kind incomplete-triage --cause {agent\|simulation\|latency}` (the script refuses a triage with no cause). `agent` → an `agent_findings.md` entry, like any agent finding; `simulation` → a suite-internal fix this round; `latency` → nothing but the record — never a defect, never an ask. The ONE case that acts: a flow the first `latency` projection puts over the 40-minute final budget (`exceeds-final-budget`) → remove it, per "Removing a flow" in Step 3b — an ACTION due HERE, in Step 3, under a rule that lives in a file this step has not loaded: open `references/deliverable.md` AT that section and follow it there. Do not act from memory, and do not defer the removal to Step 3b — and tell the user with the licensed run-integrity line |
 | Qualification count | 3 by default, and `coverage.recommendation` is still ignored — but the SLOT PLAN's typed refusal is not. `generate_scenarios_start` returns `refused: unsatisfiable at count 3; satisfiable at N` when the eval set's steering demands cannot all be seated in 3 slots. That is arithmetic, not advice: re-issue at `count=N` when N is within one or two of 3, otherwise DROP the demand it cannot seat (and say which, in the loop log, `--kind note`). Never re-issue the same count and hope — the draw is refused, so a retry buys a round and the same refusal |
-| A relink / audit finding | goes on the DEFERRAL QUEUE (below) and is consumed by the next step that can act on it. Listed once, fixed once, never re-reported by a later critic |
+| A pair-check / audit finding | goes on the DEFERRAL QUEUE (below) and is consumed by the next step that can act on it. Listed once, fixed once, never re-reported by a later critic |
 | Final count | **7, always**, at Step 3b (deliverable file) once the gate converges; an explicit user budget wins. `coverage.recommendation` never raises it |
 | Spend / cost | internal telemetry: never shown, never a decision input, never a reason to stop |
 | Blocker (exception 1) | per analyze-simulation's definition only — sanction the ask (`bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" sanction blocker`), escalate with the exact question, then continue or land per the answer |
 | Missing run prerequisite (exception 2) | a key / live mock / credential the run needs and only the USER can supply — never a decision, never fixable from here: sanction `blocker`, ask in product language, offer supply-now vs static-only, then resume (error posture item 2) |
 
 **THE DEFERRAL QUEUE — `$ART/deferrals.md`, and the reason a round stops paying for the same
-finding twice.** A relink audit and a coverage audit each return findings that
-are MECHANICAL — a guard to add, a dead flow scope, an unverified fixture — and nothing owned
-them: one measured relink listed two unscoped judges, the orchestrator fixed one, and critic pass
-2 re-found the other twenty minutes later; the same finding was re-reported by every
-critic pass until it finally ran. Both are the same defect: a finding
+finding twice.** A pair check and a coverage audit each return findings that
+are MECHANICAL — a guard to add, a dead flow scope, an unverified fixture — and nothing else owns
+them, so a finding no queue holds is re-found and re-reported by every later critic pass. Both are the same defect: a finding
 with no queue is a finding whose only memory is the next reader.
 
-So, whenever a relink, a coverage audit or a `suite_diagnostics` report returns a
+So, whenever a pair check, a coverage audit or a `suite_diagnostics` report returns a
 mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately — one line each,
 `- [ ] <source> · <finding> · <the step that will consume it>` — before fixing any. Then:
 
@@ -2205,15 +2178,13 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
    **BOTH OF THESE HAPPEN BEFORE THE RUN, never after it** — seconds each, and a run launched
    without either has to be bought twice:
 
-   **(a) Check the eval link.** A run whose eval set points at a DIFFERENT scenario set
-   scores nothing and has to be repeated: read `detail.scenario_set_id` from
-   `job_status(id=<eval_set_id>)` and compare it with `$WORKDIR/.scenario_set_id`. On a
-   mismatch call `relink_eval_scenario_set` before running, record its `minted_id` (Step 3b's relink rules say how: the
-   relink copies the eval set under a new id, and only `.eval_set_id` moves), and act on everything it returns
-   by Step 3b's relink rules (deliverable file) — `guard_coverage`, `dead_flow_scope` and a premise warning
-   carrying a concrete guard are all mechanical there, and they are no less mechanical here.
-   It is one read plus one disk-and-AST call — seconds against the minutes a mis-linked run
-   wastes.
+   **(a) Check the pair.** The scenarios commit and the eval commit the workspace names are the pair the run is scored on;
+   nothing links them and nothing is committed to move the link. Read the pair's stored check with
+   `get_pair_check(workspace_id=<run_address.py workspace>, scenario_sha=<read_id.py scenarios>, eval_sha=<read_id.py evals>)`;
+   a pair nobody checked answers `checked: false`, and the same call with `run=true` checks it (both commits are read, no model runs). An
+   unchecked pair is never a reason to stop. Act on everything it returns by Step 3b's pair-check rules (deliverable file) —
+   `guard_coverage`, `dead_flow_scope` and a premise warning carrying a concrete guard are all mechanical there, and they are no less
+   mechanical here. It is one read plus one disk-and-AST call — seconds against the minutes a mis-linked run wastes.
    **(b) Set `RUN_PHASE=qualification`** at the top of the launch block of the run you are about to
    launch; the script turns it into the flag (never write `--run-phase` by hand). It
    drops the per-turn budget to 21 minutes and stops a stalled turn being re-driven, so a
@@ -2253,9 +2224,25 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
    "Solvability".
 
    ```
-   solvability_check_start(run_upload_id=<the qual-1 upload>, eval_set_id=<read_id.py evals>,
-                           scenario_set_id=<read_id.py scenarios>, author_missing_paths=True)
+   solvability_check_start(run_upload_id=<the qual-1 upload>, workspace_id=<bench workspace id>,
+                           scenario_sha=<of-run>, eval_sha=<of-run>,
+                           author_missing_paths=True)
    ```
+
+   `<of-run>` is the commits the run measured. Read them from the run folder the upload was made from, in the same call
+   (the shell resets between calls, so `$OUT` is not set here):
+
+   ```bash
+   source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run_address.py" of-run "$(cat "$WORKDIR/.last_run")"
+   ```
+
+   It prints the run's `workspace_id`, `eval_sha` and `scenario_sha`. When it exits 1 it says which set cannot be named: run the
+   `artifact_link.py ensure` command it prints once and call it again; re-run the suite only when it says the run records no id
+   for a set. The check refuses an upload that records another eval commit or workspace, so the
+   workspace's current commit is not the one to send once an edit has moved it. Nothing is written into either
+   commit: each verdict is a mark stored beside the scenarios for that pair. The finished `detail.pair` holds the coverage
+   findings of the pair (`detail.pair_error` says why it holds none); read them with the other findings of the round.
 
    Nothing the critic reads depends on it, so it runs under the critic wait. **Poll it before you
    TRIAGE the critic's report** (item 2 below) — the first step that reads it — with the exit
@@ -2347,9 +2334,10 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
    name an INPUT defect, so fix that artifact (the input-artifacts surface in
    analyze-simulation step 3) and regenerate once — passing `redraws=0` like every other
    qualification batch, so the repair is measured rather than papered over by a substitute
-   scenario, **and `previous_scenario_set_id=<read_id.py scenarios>`** so the rebuilt
-   dimension graph keeps its flow ids and the eval set stays scoped (this is the step where the
-   graph actually rebuilds — an input edit is what invalidates it). A Step 3 regeneration measures even
+   scenario, **and the parent `sha=<read_id.py scenarios>`** so the rebuilt
+   dimension graph keeps its flow ids and the eval commit stays scoped (this is the step where the
+   graph actually rebuilds — an input edit is what invalidates it). Every re-draw is a child commit of the one scenario set: the
+   id-file writer moves the workspace to it and the earlier commits stay readable. A Step 3 regeneration measures even
    when it returns ZERO — the zero-batch carve-out belongs to Step 1, which has nothing else to
    judge; here the previous batch is still there. **After TWO consecutive short regenerations, stop regenerating**, proceed with the
    scenarios you have, and record the shortfall as the report's ONE run-integrity line
@@ -2376,9 +2364,9 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
 
      ```
      generate_scenarios_start(
-       count=<the ORIGINAL total>,                  # the TOTAL, never the shortfall — see below
-       adopt_from_scenario_set_id=<the short set>,  # the landed scenarios come across as they are
-       ...                                          # every OTHER field BYTE-IDENTICAL — world or not
+       sha=<read_id.py scenarios>, top_up=true,   # the landed scenarios of that commit come across as they are
+       count=<the ORIGINAL total>,                      # the TOTAL, never the shortfall — see below
+       ...                                              # workspace_id, env_sha, eval_sha and every OTHER input as the call that built the commit
      )
      ```
 
@@ -2391,11 +2379,10 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
      only `bundle_only` (passed by `/record-regression`, never by this skill) lifts it. This step's top-up is
      a qualification batch and carries no bundle.
 
-     **Do NOT take the refusal's own advice literally.** When the byte-identity diff refuses, the
-     message ends "Generate without the parameter (all {count} scenarios fresh)". Dropping
-     `adopt_from_scenario_set_id` does clear the refusal — and throws away every scenario that
-     already landed and was already judged, which is the exact loss the top-up path exists to
-     prevent. Fix the differing field the refusal names instead.
+     **Do NOT take the refusal's own advice literally.** When the backend refuses the top-up it names what differs
+     ("Send the sha without top_up to regenerate all {count} scenarios fresh"). Dropping `top_up` does clear the refusal —
+     and throws away every scenario that already landed and was already judged, which is the exact loss the top-up path
+     exists to prevent. Fix the differing input the refusal names instead.
 
      **`steering_demands` is TYPED, not prose.** It is on the exemption list, so a re-steer is a
      legal top-up repair — but only in its own shape: it takes three typed kinds and *an unknown
@@ -2403,8 +2390,8 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
      belongs in `interest`, which is exempt too. A prose `steering_demands` is refused on SHAPE,
      with the legality reasoning above entirely correct and entirely beside the point.
 
-     **`env_id` is not on that list.** A top-up sends the same `env_id` as the short set it adopts from; a
-     different env is a different world and the backend refuses the adoption naming `env_id`.
+     **`env_sha` is not on that list.** A top-up sends the env commit its parent was built for; a
+     different env is a different world and the backend refuses the top-up naming it.
 
      **Record what the top-up CARRIED.** Its phase record takes the same `--landed` / `--requested`
      as any batch plus `--adopted <n>` — the count in the job's own `top-up: adopted N
@@ -2414,30 +2401,16 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
      line, must be able to tell a slot that was measured this round from one carried across.
 
      It is a qualification batch like any other here, so the redraw rule above governs it unchanged
-     — nothing extra to pass. **The backend diffs the WHOLE re-drive contract and refuses on ANY
-     field that differs and is not on its exemption list.** It never asks whether the field
-     describes the world, so "I only changed a label / a ratio / one doc id" is refused exactly
-     like a PRD rewrite — and with the same message ("its scenarios describe a different world"),
-     which reads as a world defect and is not one. The exemption list is the backend's re-drive contract and it includes
-     these fields (among others the plugin never sends) — plus `prd_markdown`, which is not exempt but is compared
-     differently, described just below:
-
-     `count` · `dataset_name` · `dataset_description` · `redraws` · `random_seed` ·
-     `effective_seed` · `interest` · `adapt_request` · `steering_demands` · `overrules` ·
-     `artifact_feedback` · `happy_path_min_ratio` · `mandated_flows` · `eval_set_id` ·
-     `adopt_from_scenario_set_id` · `previous_scenario_set_id` · `trace_failures_markdown` · `scenario_asks` ·
-     `adapt_graph_delta`
-
-     `prd_markdown` is the one field compared on something other than its bytes: the diff runs
-     over its FACTS PROJECTION (the document minus its `## Scenario design constraints` span), so
-     a steering-only PRD edit passes and any new world fact does not. Nothing in this repo checks
-     the list above against the backend's, so when a refusal disagrees with it the REFUSAL wins —
-     it names every field it diffed on; read those names rather than re-reading this paragraph.
+     — nothing extra to pass. **The backend accepts a top-up when the parent commit was built from the same ledger version
+     and the same authored input documents, and when every other argument that shapes the world matches what the parent's
+     job recorded** (shape, knowledge bases, memory challenge, the env's fault list). The PRD is compared on its FACTS
+     PROJECTION (the document minus its `## Scenario design constraints` span), so a steering-only PRD edit passes and any new
+     world fact does not. A refusal names every difference, so read those names rather than guessing; a parent commit that no
+     scenario generation of this workspace made (an import, or an edit) cannot be topped up and is regenerated first.
 
      A top-up is therefore legal after an infra flag AND after a content flag whose repair is a
-     re-steer, an eval-set link, or a PRD constraints-span edit; it is illegal the moment the
-     repair touches ANY field off that list — a WORLD input (PRD facts, variables, schema, corpus,
-     bundle) most obviously, but a non-world field the very same way.
+     re-steer, a different eval commit, or a PRD constraints-span edit; it is illegal the moment the
+     repair touches a WORLD input (PRD facts, variables, schema, corpus, bundle).
      Re-drawing the whole count instead pays again for the slots that already landed, and — worse
      than the money — re-rolls scenarios the loop has already judged, so the round's findings no
      longer describe the set in front of you. One top-up; if it also lands short, land short and
@@ -2486,10 +2459,17 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
    clean** — start it yourself before routing anything:
 
    ```
-   suite_diagnostics_start(run_upload_id=<the round's upload, below>, eval_set_id=<read_id.py evals>,
-                           scenario_set_id=<read_id.py scenarios>, run_stage='qualification',
+   suite_diagnostics_start(run_upload_id=<the round's upload, below>, workspace_id=<run_address.py workspace>,
+                           eval_sha=<of-run>, scenario_sha=<of-run>, run_stage='qualification',
                            current_harness_fingerprint=<HARNESS_FP>)
    ```
+
+   (`<of-run>`: the commits the round's run measured, which `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run_address.py" of-run "<the
+   run folder the upload was made from>"` prints (`source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"` and
+   `"$(cat "$WORKDIR/.last_run")"` name the latest run's folder; `$OUT` is not set across calls). On exit 1 it names the set it
+   cannot name: run the `artifact_link.py ensure` command it prints once and call again. Never `read_id.py`, which names the
+   workspace's current commits: the backend refuses a run whose recorded eval or scenario commit differs from the call's, and an
+   eval repair moves the current eval commit.)
 
    (`<HARNESS_FP>`: `/analyze-simulation` defines it; once the round's red-cell audit is uploaded, the report it made stale
    is re-derived with `release_verdict_recompute` before anything routes on it — `/analyze-simulation` step 6.)
@@ -2512,7 +2492,7 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
    | `policy@eval_set` | `/edit-evals` — batched, one session per round (the inner loop below) |
    | `gt@scenario`, `facts@scenario` | `edit_scenario_gt` (gated, one call per field) |
    | `harness@client` | client-side template / `simulate.py` edit — the CUSTOMER's file, repaired without asking through the harness procedure below, and only after the file-owner test: a defect in the SDK, this plugin or the backend is `sdk` / `plugin` / `backend` and never reaches this row |
-   | `generator@backend` | a structured defect report in the loop log under "Flag — needs a backend fix", which the user can report to support@plurai.ai or on Discord: https://discord.gg/bg34gh76uJ (quote the scenario set id). There is no MCP channel; recording the flag IS the channel. A red-cell `target_clause` FALSE RED is ALSO carried to the final draw as a `target_rulings` row (LANDING) |
+   | `generator@backend` | a structured defect report in the loop log under "Flag — needs a backend fix", which the user can report to support@plurai.ai or on Discord: https://discord.gg/bg34gh76uJ (quote the workspace id and the scenario commit). There is no MCP channel; recording the flag IS the channel. A red-cell `target_clause` FALSE RED is ALSO carried to the final draw as a `target_rulings` row (LANDING) |
    | `product_truth@prd` | a PRD edit — the ONLY layer that may touch the PRD |
 
    A finding whose `audience` is `needs_external_truth` STOPS and escalates — that value exists
@@ -2670,11 +2650,7 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
       OUT="$(cat "$WORKDIR/.last_run")"                                 # likewise; the resolver does not export it
       source "${CLAUDE_PLUGIN_ROOT}/scripts/assert-backend-identity.sh" '<backend_identity() object>' || exit 1
       PLURAI_BIN="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/resolve_plurai.py" --ask --require ingest-run)" || { [ $? -eq 3 ] && exit 1; }   # 3 = the resolver stopped or asked: follow the lines it printed
-      EVAL_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?
-      SCENARIO_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?
       python3 "${CLAUDE_PLUGIN_ROOT}/scripts/sdk_call.py" "$PLURAI_BIN" ingest-run --run-dir "$OUT" --workspace-root "$PLURAI_DIR" \
-        --eval-set-id "$EVAL_SET_ID" \
-        --scenario-set-id "$SCENARIO_SET_ID" \
         --harness-fingerprint "$HARNESS_FP"
       ```
 
@@ -2703,7 +2679,7 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
 
       ```
       upload_run_artifacts_start(manifest=<the manifest WITHOUT provenance>,
-                                 eval_set_id=…, scenario_set_id=…, harness_fingerprint=…,
+                                 workspace_id=…, eval_sha=…, scenario_sha=…, harness_fingerprint=…,
                                  agent_version=…, sdk_version=…, sdk_identity=…)
       ```
 
@@ -2712,11 +2688,11 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
       artifacts upload as-is whatever the anonymization posture). Those six say WHAT this upload is a
       recording of, and they are the coordinates every later replay is checked against. Absent
       values are OMITTED, never nulled. Send no
-      `gt_revision` and no `backend_build_id` — the backend resolves both itself, and a
-      client-supplied value would be a claim rather than a record. **`scenario_set_id` must be the
-      set the run was actually made against**: one that disagrees with the transcripts' own
-      recorded set id REFUSES the import and rolls it back, keeping nothing — so read the marker,
-      never assume the current set is the one that ran. **On a backend that rejects
+      `backend_build_id` — the backend resolves it itself, and a
+      client-supplied value would be a claim rather than a record. **The commits must be
+      the ones the run was actually made against**: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run_address.py" of-run "$OUT"` prints the
+      `workspace_id`, `eval_sha` and `scenario_sha` the runner stamped, and a commit that disagrees with the run's own
+      record REFUSES the import and rolls it back, keeping nothing — so read the run, never assume the current commit is the one that ran. **On a backend that rejects
       one of the six** (or a CLI that rejects the new flags), drop it and re-call — same fallback
       as `summary` below; the upload is correct, it just carries less provenance.
 
@@ -2731,11 +2707,11 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
       # coordinate compares unequal to everything and would report the frame moved on every later
       # check, stopping the eval lane for the rest of the build.
       OUT="$(cat "$WORKDIR/.last_run")"
-      SCENARIO_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?
-      EVAL_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?
+      SCENARIO_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?
+      EVAL_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?
       python3 "${CLAUDE_PLUGIN_ROOT}/scripts/lane_pin.py" write \
-        --scenario-set-id "$SCENARIO_SET_ID" \
-        --eval-set-id "$EVAL_SET_ID" \
+        --scenario-sha "$SCENARIO_SHA" \
+        --eval-sha "$EVAL_SHA" \
         --run-upload-id "<the returned run_upload_id>" --out-dir "$OUT" \
         --backend-build "<backend_identity().build_id — the FIELD, not the object; '' if you have none>" \
         --backend-source "<backend_identity().source_id — the FIELD; '' if you have none>" \
@@ -2743,12 +2719,11 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
         --eval-revision "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("eval_revision") or "")' "$OUT/run_summary.json")"
       ```
 
-      (`--gt-revision <n>` too, once a `score_run` in this frame has reported one.) `--eval-revision`
+      `--eval-revision`
       is the run's `eval_revision` from `run_summary.json` — the content digest of the eval set that
       GRADED it, which the runner copies off finalize (empty on an older backend: the pin then
-      carries none and the axis is not checked). `.eval_set_id` survives every in-place edit, so
-      without this axis a run scored under a rubric an edit session since replaced reads as
-      current; `check --eval-revision <get_artifact_meta(id=<eval_set_id>).detail.eval_revision>` names
+      carries none and the axis is not checked). The eval commit moves on every edit, so a run scored under a rubric a later commit replaced is `eval-set-moved`; the revision digest
+      still tells an in-place change of the same commit apart: `check --eval-revision <get_artifact_meta(workspace_id=<workspace id>, kind='evals', sha=<EVAL_SHA>).detail.eval_revision>` names
       it `eval-revision-moved`. `--set-corpus-ids` is the corpus coordinate: a
       rebuilt corpus leaves `.corpus_id` outside the ids the set's own detail records, and a set
       standing on the old corpus would keep driving the critic — `corpus-moved`. `--backend-build`
@@ -2766,9 +2741,9 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
       answers nothing in either direction. The pin is
       advisory for now — nothing refuses on it — but it is the only record of which world a
       rescore describes, and the frame moves silently: a regenerated set, a `simulate.py`
-      edit and a GT revision all leave the replay returning verdicts that read as current. Full
+      edit and an in-place rubric edit all leave the replay returning verdicts that read as current. Full
       contract: `${CLAUDE_PLUGIN_ROOT}/docs/lane-split.md`. Then **exactly ONE**
-      `score_run(eval_set_id, scenario_set_id, scenario_name, run_upload_id=<id>, summary=<mode>,
+      `score_run(workspace_id, eval_sha, scenario_sha, scenario_name, run_upload_id=<id>, summary=<mode>,
       current_harness_fingerprint=<HARNESS_FP>)`
       per scenario per round, all issued in ONE batch by `rescore_run.py` (`/edit-evals` Step 5.6; `--summary`
       for `summary=true`, `--harness-fingerprint`, and `--pin "$WORKDIR"` when it applies step 3's results), each
@@ -2831,16 +2806,14 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
       `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/skills/simulation-run/scripts/build_run_json.py" "$OUT" …`
       (after `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"` — it reads the config through PyYAML)
       and re-run `render_run_report.py` (preferred — full command in `/simulation-run` Step 4b;
-      run it AFTER the results are applied, passing the post-edit `eval_set_id`/`gt_revision`),
+      run it AFTER the results are applied, passing the post-edit `eval_sha`),
       or prepend a one-line STALE banner to `analytics.md` naming the rescored scenarios and delete
       `$OUT/eval_signal.md`; then re-run `/simulation-run` Step 4c's attach block so the upload
-      carries the current report. Current backends
-      return `gt_revision` on the `score_run` result — compare it, and the `eval_set_id` you scored
-      with, against the `eval_set_id` / `gt_revision` the render itself carries (`run.json`, and the
-      header line of `analytics.md`); either differing means the render predates this rescore. (The
-      result's `run_upload_id` identifies the uploaded run, not the eval set — it is not part of
-      that comparison.) On an older backend that omits them the rule is the same, you just know it
-      directly (you rescored, so the render is stale). Full rule:
+      carries the current report. Compare the
+      `eval_sha` and `scenario_sha` you scored with against the ones the render itself carries
+      (`run.json`, and the header line of `analytics.md`); either differing means the render
+      predates this rescore. (The result's `run_upload_id` identifies the uploaded run, not the
+      eval set — it is not part of that comparison.) Full rule:
       `${CLAUDE_PLUGIN_ROOT}/docs/verdicts.md`.
    4. **Mark the pin stale before any full re-run.** A re-run writes each conversation's transcript and verdicts
       afresh; the pin is the one record that the artifacts it froze are superseded (an env fix moves no marker):
@@ -2873,10 +2846,14 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
       silenced an audited TRUE RED and keeps every other verdict the `guard` reports moved — the
       intended narrowing when the audit ruled it FALSE RED / OUT OF SCOPE, else an internal named
       risk (`/edit-evals` Step 5.3). A guard report is never re-edited, and never reverts the round.
-   2. **`suite_diagnostics`, re-run on the repaired set** — `suite_diagnostics_start` on the round's
-      upload, deterministic, seconds; when the pass measured `request_probes`, the re-run passes the
-      same `env_id` and `request_probes`. A `double_charge` the diagnostics now report is a defect the
-      round introduced: fix it in the landing round.
+   2. **`suite_diagnostics`, the gate refreshed** — this report does not verify the repairs: it replays the eval, scenario
+      and env commits it was started with over the same run, so it cannot show what an eval, env or ground-truth repair
+      changed, and the round's upload is neither read against the repaired commits nor re-uploaded under them (the backend
+      refuses both). `release_verdict_recompute(suite_diagnostics_id=<the round's report>,
+      current_harness_fingerprint=<HARNESS_FP>)` re-derives the existing report, deterministic, seconds, with the audit and
+      overrules as they stand; it keeps the pass's `env_sha` and `request_probes`. Only a fresh run on the repaired commits
+      shows a defect the round introduced (a `double_charge`, say), and the final run is that run: a defect its report
+      shows is fixed in that run's amend round.
    3. **The RED-CELL AUDIT** — `/analyze-simulation` spawns it CONCURRENTLY with the critic, over the
       qualification run's red cells, so its FALSE REDs feed the round's one edit session; here, after the
       repair, a smaller DELTA audit covers only the cells the round changed (flipped or newly red, any re-run's
@@ -2943,11 +2920,11 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
    re-run is what settles it — never report a probe as having validated that. An env fix that
    survives TWO consecutive probe rounds is not converging:
    stop probing and carry it to the landing triage, exactly as the eval loop does. And an env fix
-   does not trigger scenario regeneration — `.scenario_set_id` is unchanged by a mock repair — with
+   does not trigger scenario regeneration — the scenarios commit is unchanged by a mock repair — with
    ONE exception: if `/edit-env` reports `scenario_state_schema.yaml` among its `files_patched`, the
    world CONTRACT changed and the existing set is seeded against the old one, so the set must be
    regenerated (`/edit-env`'s schema note). Regenerating the env itself is the last resort — it costs Step 0c's
-   minutes again and must `undeploy_env` first.
+   minutes again and adds a commit to the same env, which the mock of the old commit does not follow.
 
    **A HARNESS fix has its own procedure, and every step of it is load-bearing** — it is the one
    repair that writes to a file the CUSTOMER owns, and `score_run` cannot observe it. It is applied
@@ -3012,9 +2989,9 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
 
       ```bash
       source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
-      python3 "${CLAUDE_PLUGIN_ROOT}/scripts/lane_pin.py" check --refusing-only --gt-revision <the last one reported> \
-        --eval-revision "<get_artifact_meta(id=<eval_set_id>).detail.eval_revision, when reported>" \
-              --set-corpus-ids "<get_artifact_meta(id=<scenario_set_id>).detail.corpus_ids, comma-joined, when reported>" \
+      python3 "${CLAUDE_PLUGIN_ROOT}/scripts/lane_pin.py" check --refusing-only \
+        --eval-revision "<get_artifact_meta(workspace_id=<workspace id>, kind='evals', sha=<eval sha>).detail.eval_revision, when reported>" \
+              --set-corpus-ids "<get_artifact_meta(workspace_id=<workspace id>, kind='scenarios', sha=<scenario sha>).detail.corpus_ids, comma-joined, when reported>" \
               --backend-build "<backend_identity().build_id; '' if you have none — that reads backend-unknown, never drift>" \
               --backend-source "<backend_identity().source_id; '' if you have none — same rule>"
       ```
@@ -3062,15 +3039,16 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
      done and nothing regenerating. This is the interval the split exists for, and without a
      trigger of its own it had none: every finding routes to `score_run`, no re-run ever lands, so
      no barrier is reached and LANDING becomes unreachable. On this trigger
-     steps 2-5 have no referent — the scenario set did not move, so there is nothing to relink,
+     steps 2-5 have no referent — the scenario commit did not move, so there is nothing to re-pair,
      re-upload or re-validate — so run step 1, then step 6 against the EXISTING behaviour
      artifacts and their current verdicts.
 
    Then, in order:
    1. **Quiesce the eval lane.** Finish the round in flight against the OLD pin, then CLOSE the
-      edit session — the backend refuses the relink while a session is held.
-   2. **`relink_eval_scenario_set`** — this IS the merge. Record its `minted_id` in `.eval_set_id` (Step 3b's relink
-      rules), then work its audit output (guard coverage,
+      edit session, so the eval commit it made is the one the pair is checked on.
+   2. **The pair check** — the merge is the pair of commits the workspace names, and nothing is committed to move it. Read
+      `get_pair_check(workspace_id, scenario_sha=<the new scenario commit>, eval_sha=<read_id.py evals>, run=true)`
+      (or the `detail.pair` of the regeneration that made the commit), then work its audit output (guard coverage,
       dead flow scope, a premise warning carrying a concrete guard) in ONE `/edit-evals` round,
       charged to the NEXT interval, by the mechanical rules Step 3b (deliverable file) gives.
    3. **Re-upload the new run artifacts** → a new `run_upload_id`.
@@ -3083,7 +3061,7 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
       reported `RUN INVALID`; otherwise the audit is the barrier.
 
    **In-flight eval work is never abandoned at the barrier.** Committed-and-verified edits carry
-   themselves — they live in the backend eval set and survive the relink. Committed-but-unverified
+   themselves — they live in the eval commits and survive the re-pairing. Committed-but-unverified
    are verified at step 5. Uncommitted get the bounded finish at step 1.
 
    **One interval, one rejoin, one audit — there is no per-lane critic and no pass counter.** The
@@ -3121,10 +3099,14 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
      ```bash
      source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
      source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+     EVAL_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?
+     WORKSPACE_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run_address.py" workspace --workdir "$WORKDIR")" || exit $?
+     python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" get_artifact_meta "{\"workspace_id\": \"$WORKSPACE_ID\", \"kind\": \"evals\", \"sha\": \"$EVAL_SHA\"}" \
+       > "$ART/eval_set_job.json" || rm -f "$ART/eval_set_job.json"
      "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" gap-receipt "$ART/agent_findings.md" \
        --run "<qualification run dir>" --ledger "$ART/eval_set_job.json" --policies "$WORKDIR/policies_config.yaml" > "$ART/gap_receipt.json"
      ```
-     (`$ART/eval_set_job.json` is `job_status(id=<eval_set_id>)` fetched now and written as returned.) Each stderr
+     (`$ART/eval_set_job.json` is the eval commit's meta as returned; a missing one costs only the regression folders.) Each stderr
      `WARNING: … coverage gap with no owning check` line is an audited `policy: null` TRUE RED (no check fired on that
      reply; the store row it joins, `potential` included, follows the audit, and a typed `doubt` lists it `contested`;
      one no row joins is said with its item and quote), or a confirmed finding no check but a target grader is TRUE RED on
@@ -3160,7 +3142,7 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
        prints one `LABEL:` line per minted check and reverts none: `verified` (the recorded reply red, ruled TRUE RED,
        half its held-out conversations red too, no red the delta audit leaves unruled), `fit_only` (none held out),
        `unverified: <why>`, or `disputed: <why>` (the delta audit rules a red FALSE); a `regression` mint's recorded reply is its
-       folder's (`sample-payload <folder> --recorded --owner <it>` → `score_sampled_replies` → `--scored <finding>=<result>`).
+       folder's (`sample-payload <folder> --recorded --owner <it> --workspace-id <workspace id> --eval-sha <eval sha>` → `score_sampled_replies` → `--scored <finding>=<result>`).
        Every label of a `finding` mint re-records its finding's row `--coverage policy:<it>` (a `regression`
        mint's commit already credits its folder's ledger row); a `disputed` on the recorded reply also records
        `--doubt eval:<the delta audit's reason>`. A red of an extended scored judge the delta audit rules FALSE reverts that
@@ -3213,7 +3195,7 @@ mechanical finding, write EVERY one of them to `$ART/deferrals.md` immediately �
      "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/record_target_rulings.py" \
        --variables "$PLURAI_DIR/scenario_variables.yaml" --audit "<run dir>/red_cell_audit.json" \
        --scan-contract "$ART/scan_contract.json" \
-       --prd "$PLURAI_DIR/simulation_prd.md" --source "red-cell audit, set <scenario_set_id>"
+       --prd "$PLURAI_DIR/simulation_prd.md" --source "red-cell audit, commit <scenario sha>"
      ```
      Log it `--kind input-edit --scope scenario`, and re-stash the variables so Step 3b passes the new
      `variables_upload_id`. Deliver and re-pin by Step 0b item 6. A ruling travels only this way — never as `artifact_feedback` prose.
@@ -3430,7 +3412,7 @@ the record and write the line with `auto-plan … --static-only`, then `auto-rep
 **Progress fill** `suite-final` ("Progress fills", above) first — not for a static-only suite.
 
 The gate has converged. Everything from here — the FINAL generation at `count = 7`, the eval
-relink + audit, `$ART/suite.json`, the render and the report skeleton — is in
+pair check + audit, `$ART/suite.json`, the render and the report skeleton — is in
 one file, and it is INSTRUCTION, not reference material:
 
 ```
@@ -3456,7 +3438,7 @@ regeneration is a fair test of "was that draw unlucky?". If the same finding tex
 different scenario, it is structural: nothing the client can edit reaches it, so it recurs at the
 same rate however many times you redraw. Record it here with the verbatim text and the scenario
 ids, say in the report only that those scenarios ship with a named flag, and move on. The user can
-report it to support@plurai.ai or on Discord (https://discord.gg/bg34gh76uJ), quoting the scenario set id.
+report it to support@plurai.ai or on Discord (https://discord.gg/bg34gh76uJ), quoting the workspace id and the scenario commit.
 
 Guard: do not edit the INPUTS to chase one either — a schema change made on guesswork regresses
 the whole batch, and the finding still recurs. Examples of this class:
@@ -3499,8 +3481,8 @@ a fact is changed in the agent's descriptions.
 
 ## Notes
 
-- **Backend objects stay on the backend** — persist only `.scenario_set_id` /
-  `.eval_set_id` / `policies_config.yaml` + the rendered artifacts; never dump fetched
+- **Backend objects stay on the backend** — persist only the three commits (the manifest's `scenario_sha` /
+  `eval_sha` / `env_sha`) / `policies_config.yaml` + the rendered artifacts; never dump fetched
   scenario YAML into the repo.
 - **Named-env aware**; everything under `$ART` (gitignored).
 - Plain language to the user — no `plurai_sim` / yaml file names in questions.

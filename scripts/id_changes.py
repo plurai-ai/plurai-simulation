@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""The id files that differ from `HEAD`, read from git, never from what a session remembers.
+"""The id and commit files that differ from `HEAD`, read from git, never from what a session remembers.
 
     id_changes.py list     [--workdir DIR] [--before SNAPSHOT.json]
     id_changes.py snapshot [--workdir DIR] OUT.json
 
-An edit skill moves a suite id (a scenario set, an eval set) on disk. CI runs the ids that are committed, so a change that is not
-committed with its id files runs the old suite and shows no sign of the edit. `list` prints each id file whose id differs from
-`HEAD`, with both ids, and says to commit it with the change. The files are the markers (`.scenario_set_id`, `.eval_set_id`,
-`.env_id`) in `plurai_sim/` and in each env folder, and the id keys of each env folder's `plurai.env.yaml`, the copies
-`read_id.py` reads. A file that git ignores is not an id file here.
+An edit skill moves what a suite names (a scenario set, an eval set, an env) on disk: the commit of each kind. CI runs what is committed, so a change that is not committed with those files runs the old
+suite and shows no sign of the edit. `list` prints each file whose value differs from `HEAD`, with both values, and says to commit
+it with the change. The files are the markers (`.scenario_sha`, `.eval_sha`, `.env_sha`) in `plurai_sim/` and in each workspace
+folder, and the same keys of each workspace folder's `plurai.env.yaml`, the copies `read_id.py` reads. The id markers and keys that name a kind by
+id (`.scenario_set_id`, `.eval_set_id`, `.env_id`) are listed too, so the link that removes them is committed with its commits.
+A file that git ignores is not one of them here.
 
-`snapshot` records the ids on disk now; `list --before` then names only the id files a step changed since, with the id each held
+`snapshot` records the commits on disk now; `list --before` then names only the files a step changed since, with the value each held
 before and after, so a step that moves a file (a run that re-plants the scenario set) says so even when the file already
 differed from `HEAD`. A step that changed none prints nothing.
 
-`--workdir` is `plurai_sim/` or an env folder (default: `$WORKDIR`, else the resolver cascade, as `read_id.py` does).
+`--workdir` is `plurai_sim/` or a workspace folder (default: `$WORKDIR`, else the resolver cascade, as `read_id.py` does).
 
 Output of `list`, one line per file: `ID-FILE <path>: <old> -> <new>` (`none` when a side has no id), then one line of advice. Outside
 a git work tree there is no `HEAD`: `list` says so and exits 0. Exit 0 always, unless a usage error: 2.
@@ -31,10 +32,12 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import artifact_address
 import read_id
 
-MARKER_NAMES = tuple(read_id.MARKER_KINDS)
-MANIFEST_KEYS = tuple(key for _marker, key in read_id.KINDS.values())
+#: The commit markers and manifest keys of each kind, then the id ones that name a kind by id until the link removes them.
+MARKER_NAMES = (*(marker for marker, _key in artifact_address.SHA_KINDS.values()), *(marker for marker, _key in read_id.ID_KINDS.values()))
+MANIFEST_KEYS = (*(key for _marker, key in artifact_address.SHA_KINDS.values()), *(key for _marker, key in read_id.ID_KINDS.values()))
 NONE = 'none'
 CONFLICT = '(merge conflict)'
 UNREADABLE = '(unreadable)'
@@ -75,15 +78,11 @@ def _ids(path_name: str, text: str, rel: str) -> dict[str, str]:
     if path_name != read_id.MANIFEST:
         value = next((line.strip() for line in text.splitlines() if line.strip()), None)
         return {rel: value} if value else {}
-    found: dict[str, str] = {}
-    for key in MANIFEST_KEYS:
-        try:
-            value = read_id._scalar(text, key)  # noqa: SLF001 - the one reader of a manifest key
-        except read_id._Unparsed:  # noqa: SLF001
-            return {f'{rel}#{key}': UNREADABLE for key in MANIFEST_KEYS}
-        if value:
-            found[f'{rel}#{key}'] = value
-    return found
+    try:
+        values = read_id.scalars(text, MANIFEST_KEYS)
+    except read_id.Unparsed:
+        return {f'{rel}#{key}': UNREADABLE for key in MANIFEST_KEYS}
+    return {f'{rel}#{key}': value for key, value in values.items() if value}
 
 
 def _top(sim: Path) -> Path | None:
@@ -137,7 +136,7 @@ def snapshot(workdir: Path) -> dict[str, str]:
 
 
 def changed(workdir: Path, *, before: dict[str, str] | None = None) -> list[Change] | None:
-    """The ids that differ on disk from `before` (a `snapshot`), or from `HEAD` without it; `None` when `HEAD` is the baseline and there is no git work tree."""
+    """The commit files that differ on disk from `before` (a `snapshot`), or from `HEAD` without it; `None` when `HEAD` is the baseline and there is no git work tree."""
     sim = sim_dir(workdir)
     top = _top(sim)
     if before is None:
@@ -154,13 +153,13 @@ def render(found: list[Change] | None, *, since_snapshot: bool) -> list[str]:
     if found is None:
         return ['ID-FILES unknown: this is not a git work tree, so there is no HEAD to compare with.']
     if not found:
-        return [] if since_snapshot else ['ID-FILES clean: no id file differs from HEAD.']
+        return [] if since_snapshot else ['ID-FILES clean: no commit file differs from HEAD.']
     tag = 'ID-FILE-CHANGED' if since_snapshot else 'ID-FILE'
     lines = [f'{tag} {change.where}: {change.old or NONE} -> {change.new or NONE}' for change in found]
     lines.append(
-        'CI: committing the id file(s) above changes what CI runs. Review the change before you push it.'
+        'CI: committing the file(s) above changes what CI runs. Review the change before you push it.'
         if since_snapshot
-        else 'COMMIT: commit the id file(s) above together with your change. CI runs the committed ids, so a push without them runs the old suite and shows no sign of the edit.'
+        else 'COMMIT: commit the file(s) above together with your change. CI runs the commits the committed files name, so a push without them runs the old suite and shows no sign of the edit.'
     )
     return lines
 
@@ -170,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest='command', required=True)
     for name in ('list', 'snapshot'):
         p = sub.add_parser(name)
-        p.add_argument('--workdir', help='the plurai_sim directory or an env folder (default: $WORKDIR, else the resolver cascade)')
+        p.add_argument('--workdir', help='the plurai_sim directory or a workspace folder (default: $WORKDIR, else the resolver cascade)')
     sub.choices['list'].add_argument('--before', type=Path, help='a snapshot: list only what changed since it')
     sub.choices['snapshot'].add_argument('out', type=Path)
     args = parser.parse_args(argv)

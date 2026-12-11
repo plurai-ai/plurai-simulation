@@ -59,10 +59,13 @@ is the text of the hook that denied it, or says why this shell cannot be tied to
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 # This file is loaded by path (importlib) as well as run as a script, and only the second puts
 # its own directory on sys.path — so the sibling import is made to work under both.
@@ -70,6 +73,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'hooklib'))
 
 import _client_handshake  # noqa: E402
+from _stdio import utf8_child_text  # UTF-8 children on Windows
 import _job_start  # noqa: E402 - the job-start hooks' decisions, for a start no hook sees
 import _no_redirect  # noqa: E402 - after the sys.path lines it depends on
 import _command_run  # noqa: E402
@@ -293,6 +297,23 @@ def _rejects_marker(frame: dict | None) -> bool:
     # wrote rather than against `\uXXXX` escapes of it.
     blob = json.dumps(body, ensure_ascii=False).lower()
     return _MARKER in blob and any(token in blob for token in _REJECTS_SIGNATURE)
+
+
+def call(tool: str, arguments: dict, *, timeout: float | None = None) -> tuple[int, str, str]:
+    """`(exit code, stdout, stderr)` of one `mcp_call.py` subprocess; the tool's own JSON payload is the stdout.
+
+    The arguments travel as a file, so a long call cannot pass ARG_MAX. Raises `OSError` when the child cannot start and
+    `subprocess.TimeoutExpired` past `timeout`; the exit code is the child's, so a caller reads it as this script's exits.
+    """
+    child: dict[str, Any] = utf8_child_text()
+    with tempfile.TemporaryDirectory() as tmp:
+        args_file = Path(tmp) / 'arguments.json'
+        args_file.write_text(json.dumps(arguments), encoding='utf-8')
+        proc = subprocess.run(
+            [sys.executable, '-B', str(Path(__file__).resolve()), tool, f'@{args_file}'],
+            capture_output=True, text=True, **child, timeout=timeout, check=False,
+        )
+    return proc.returncode, proc.stdout, proc.stderr
 
 
 def main(argv: list[str]) -> int:

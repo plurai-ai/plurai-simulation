@@ -36,7 +36,7 @@ re-scores goes to landing triage" rule, stated as a budget); the scenario lane g
 regeneration batch + 1 batched env-fix round with its single settling re-run + ≤1 harness-fix
 batch folded into that same re-run.
 
-**Existing markers keep their exact semantics.** `.scenario_set_id` and `.eval_set_id` have
+**Existing markers keep their exact semantics.** `.scenario_sha` and `.eval_sha` have
 readers across many skills; renaming one is the highest-blast-radius change available here.
 (`.qual_transport` is narrower than it looks — its writer and every reader live in
 `simulation-generate-suite` alone — but it is left alone for the same reason.) Exactly one file
@@ -46,8 +46,8 @@ is added.
 
 ```json
 {
-  "scenario_set_id": "…", "eval_set_id": "…", "run_upload_id": "…",
-  "gt_revision": 4, "harness_fingerprint": "…", "backend_build": "…", "out_dir": "…",
+  "scenario_sha": "…", "eval_sha": "…", "run_upload_id": "…",
+  "harness_fingerprint": "…", "backend_build": "…", "out_dir": "…",
   "pinned_at": "2026-08-26T09:14:00Z"
 }
 ```
@@ -62,22 +62,23 @@ adoption gate and the eval lane pass it:
 
 | reason | what moved |
 |---|---|
-| `scenario-set-moved` | `.scenario_set_id` is no longer the set these artifacts came from |
+| `pin-predates-commits` | the pin holds the ids of its sets and no commit (written before sets were named by commit): refuses, and names `artifact_link.py ensure`; the next upload writes a new pin |
+| `workspace-moved` | the pin was written under another workspace id than the one the workdir belongs to |
+| `scenario-set-moved` | `.scenario_sha` is no longer the scenarios commit these artifacts came from |
 | `corpus-moved` | the corpus was rebuilt: `.corpus_id` differs from the one pinned at the upload, or is not among the set's own `detail.corpus_ids` (passed as `--set-corpus-ids`) |
 | `harness-fingerprint-changed` | the harness that produced the transcripts is gone |
-| `gt-revision-moved` | the grading ground truth was revised since the upload |
-| `eval-set-moved` | the eval set was REPLACED (regenerated / extended), not edited in place |
-| `eval-revision-moved` | the eval set was edited IN PLACE since the upload (same `.eval_set_id`, different rubrics) |
+| `eval-set-moved` | `.eval_sha` is no longer the eval commit these artifacts were scored with |
+| `eval-revision-moved` | the eval revision the run was scored with differs from the revision the backend reports for the eval commit |
 | `backend-build-moved` | the BACKEND was redeployed between the pin and this check (`backend_identity().build_id`, passed as `--backend-build`) |
 | `corpus-unknown` | a corpus comparison was ASKED for and one side could not be read — warns, never refuses (see below) |
 | `backend-unknown` | a backend-build comparison was ASKED for (the checker passed `--backend-build`) and one side is not a build — warns, never refuses. A `check` that passes no build asks nothing and reports nothing on this axis |
 | `run-superseded` | declared by `lane_pin.py stale` — see below |
-| `set-adopted` | declared by `lane_pin.py adopt` — the final set ADOPTED the recorded scenarios and the eval set was relinked to it |
-| `set-relinked` | declared by `lane_pin.py relink` — the final set was generated FRESH (adoption refused) and the eval set was relinked to it |
+| `set-adopted` | declared by `lane_pin.py adopt` — the final set ADOPTED the recorded scenarios and the frame moved onto its commits |
+| `set-relinked` | declared by `lane_pin.py relink` — the final set was generated FRESH (adoption refused) and the frame moved onto its commits |
 
 An **unknown** current value is never reported as drift. The pin cannot tell "it did not move"
 from "I could not look", and guessing either way is worse than silence: it would refuse every
-replay on a backend that reports no `gt_revision`, or bless one whose set was deleted underneath
+replay on a backend that reports no `eval_revision`, or bless one whose set was deleted underneath
 it.
 
 With two exceptions, which is why `corpus-unknown` and `backend-unknown` exist. Most axes' reference
@@ -98,7 +99,7 @@ file, so every coordinate still matches while the artifacts underneath are super
 of the eval set to the final scenario set is the other declared kind, and it carries TWO reasons
 because it records two different facts: `set-adopted` (the final set adopted the recorded
 scenarios, so the recorded scenarios are still in it) and `set-relinked` (the final set was
-generated fresh, so the recording shares nothing with the set the ids now name). `lane_pin.py
+generated fresh, so the recording shares nothing with the set the commits now name). `lane_pin.py
 adopt` / `lane_pin.py relink` write them; the vocabulary is closed (`lane_pin.DECLARED_REASONS`),
 so `stale --reason` refuses anything outside it.
 
@@ -113,7 +114,7 @@ staleness voids:
   publishes evidence about a world that no longer exists.
 * **REFUSED** too for `run-superseded`: it is declared BEFORE a full re-run, so the conversations a
   re-score would apply to are the new run's, not the ones the result describes.
-* **WARNED** (still applied) for `gt-revision-moved`, `eval-set-moved`, `eval-revision-moved`,
+* **WARNED** (still applied) for `eval-set-moved`, `eval-revision-moved`,
   `set-adopted` and `set-relinked`. There the behaviour still stands and only the judgement of it
   moved: a fact for the round to weigh, not a reason to withhold the round's evidence.
 
@@ -163,10 +164,10 @@ itself is inside the hash, so a language read differently never collides with th
 Content hashes only — no mtimes, no sizes, no absolute paths — so two machines agree.
 
 It exists because a harness edit is otherwise unobservable: it leaves no mark on the run artifacts,
-the eval set, or any backend id, while it changes exactly what a replay assumes is fixed.
+the eval set, or any backend commit, while it changes exactly what a replay assumes is fixed.
 
-The value travels two ways. `plurai ingest-run --harness-fingerprint` stamps it (with the eval set,
-the scenario set, the agent version and the SDK's own version) into a nested `provenance` key in
+The value travels two ways. `plurai ingest-run --harness-fingerprint` stamps it (with the workspace id, the eval commit,
+the scenarios commit, the agent version and the SDK's own version) into a nested `provenance` key in
 the lease manifest; the plugin LIFTS that block out and passes it to `upload_run_artifacts_start`
 as separate arguments, because the backend's manifest model ignores undeclared keys and would
 accept a verbatim manifest while silently dropping the provenance. And `score_run` takes
@@ -180,8 +181,9 @@ The trigger is the scenario lane LANDING: its settling qualification re-run comp
 the regeneration job finishes — a set nobody has run is not a snapshot.
 
 1. **Quiesce the eval lane** — finish the current round against the OLD pin, then CLOSE the edit
-   session. The backend refuses an extend/relink path while a session is held.
-2. **`relink_eval_scenario_set`** — this IS the merge operation. Its audit output (guard coverage,
+   session. The backend refuses an extend or a pairing while a session is held.
+2. **The pair check** — pairing the eval commit with the new scenarios commit IS the merge operation: `get_pair_check`
+   (and `eval_coverage_audit`) read the pair. Its output (guard coverage,
    dead flow scope, premise warnings) is worked in ONE `/edit-evals` round, charged to the NEXT
    interval.
 3. **Re-upload the new run artifacts** → a new `run_upload_id`.
@@ -191,7 +193,7 @@ the regeneration job finishes — a set nobody has run is not a snapshot.
    only behind `RUN INVALID`.
 
 In-flight eval work at the barrier: committed-and-verified edits carry (they live in the backend
-eval set and survive the relink); committed-but-unverified are verified in step 5;
+eval set and carry to the new pair); committed-but-unverified are verified in step 5;
 uncommitted get the bounded finish in step 1 and are never abandoned.
 
 ## The harness-fix procedure

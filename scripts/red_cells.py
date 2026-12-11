@@ -12,7 +12,7 @@
     red_cells.py notices   --report <saved suite_diagnostics envelope>
     red_cells.py passes   --run-dir "$OUT" --policy <p> [--policy …] [--n 2] [--split-dir <dir>] [--out <file>]
     red_cells.py labels    --run-dir "$OUT" [--audit <rows.json>]… [--pass-review <rows.json> …]
-                           --run-upload-id <id> --stage qualification|final --eval-set-id <id> --out <file>
+                           --run-upload-id <id> --stage qualification|final --workspace-id <id> --eval-sha <sha> --out <file>
 
 ITEMS. The local run dir and the backend name a trial differently: on disk trial ``k`` (k >= 2) is
 ``$OUT/trial_<k>/<scenario>/``, while the uploaded item, and every ``eval_edit.*`` finding's ``scenario``,
@@ -73,7 +73,7 @@ LABELS (prompt-cause policies only: a policy with at least one ``prompt`` FALSE 
 conclusive pass units per named policy — those whose ``sha256(<run dir name>|<item>|<turn>)`` sorts first, so a
 re-read of the run draws the same ones — grouped like ``list``, for a pass review whose rows are
 ``{item, policy, turn, verdict: CONFIRMED PASS | FALSE PASS | UNDECIDABLE, quote, quote_turn?, reason}``.
-``labels`` writes the ``upload_eval_labels`` arguments ``{eval_set_id, rows}``: one row per unit an audit or
+``labels`` writes the ``upload_eval_labels`` arguments ``{workspace_id, eval_sha, rows}``: one row per unit an audit or
 pass-review row of such a policy rules, ``{policy, eval_revision, run_upload_id, item, turn, judge_verdict,
 label, cause, quote, quote_turn, reason, stage}``; ``eval_revision`` is that of the item's current verdicts. A
 row is skipped, with its reason on stdout, when its unit is not red (audit) or not a pass (review) now, a FALSE RED
@@ -1289,8 +1289,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.add_argument('--pass-review', action='append', default=[], help='a pass-review rows file (repeatable)')
     p.add_argument('--run-upload-id', required=True, help="the run's finalized upload")
     p.add_argument('--stage', required=True, choices=STAGES)
-    p.add_argument('--eval-set-id', required=True)
-    p.add_argument('--out', required=True, help='the upload_eval_labels arguments file {eval_set_id, rows}')
+    p.add_argument('--workspace-id', required=True, help='the workspace the eval commit belongs to')
+    p.add_argument('--eval-sha', required=True, help='the eval commit the rows label')
+    p.add_argument('--out', required=True, help='the upload_eval_labels arguments file {workspace_id, eval_sha, rows}')
     p = sub.add_parser('attribution')
     p.add_argument('--report', required=True, help='the saved suite_diagnostics job_status envelope')
     p.add_argument('--findings', required=True, help='agent_findings.md (its typed rows are read beside it)')
@@ -1367,7 +1368,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         rows = audit_rows(run, [Path(p) for p in args.audit])
         if args.cmd == 'labels':
             result = build_labels(run, rows, read_rows([Path(p) for p in args.pass_review]), args.run_upload_id, args.stage)
-            _emit({'eval_set_id': args.eval_set_id, 'rows': result['rows']}, args.out)
+            _emit({'workspace_id': args.workspace_id, 'eval_sha': args.eval_sha, 'rows': result['rows']}, args.out)
             _emit({'policies': result['policies'], 'rows': len(result['rows']), 'skipped': result['skipped']}, None)
             return 0
         refusals = [_read_json(Path(p)) for p in args.refusal or []]

@@ -103,12 +103,23 @@ Then check the optional files in one call:
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
-for f in .scenario_set_id .corpus_id .knowledge_bases inputs_schema.yaml outputs_schema.yaml; do [ -e "$PLURAI_DIR/$f" ] && echo "$f=present" || echo "$f=ABSENT"; done   # ABSENT is normal; never probe with ls
+for f in .scenario_sha .env_sha .eval_sha .corpus_id .knowledge_bases inputs_schema.yaml outputs_schema.yaml; do [ -e "$PLURAI_DIR/$f" ] && echo "$f=present" || echo "$f=ABSENT"; done   # ABSENT is normal; never probe with ls
 ```
 
-Read `.scenario_set_id` when present (one line — written by
-`/generate-scenarios` Step 6); Step 3 explains why it is required in practice
-for corpus-backed agents.
+Read the scenario and env commits with the id reader (`read_id.py scenarios --absent ''` and `read_id.py env --absent ''`;
+`/generate-scenarios` and `/generate-mock-env` write them); Step 3 explains why the scenario commit is required in practice
+for corpus-backed agents. Link the workspace before the first backend call of this flow, and read the eval commit the call builds on:
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" ensure --workdir "$WORKDIR" || exit $?   # exits 3, 7 and 8 are printed as they came and stop the flow
+EVAL_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals --absent '')" || exit $?
+SCENARIO_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios --absent '')" || exit $?
+ENV_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" env --absent '')" || exit $?
+```
+
+An empty `EVAL_SHA` is the first eval set of the workspace: the call sends no `sha`. A non-empty one is the commit this generation builds on.
 
 The two schema files are produced by `/extract-scenario-variables`
 when the customer's `simulate.py` was type-annotated with Pydantic
@@ -234,7 +245,9 @@ generate_evals_start(
     scenario_variables_yaml=<contents of scenario_variables.yaml — only when the stash failed>,
     plurai_config_yaml=<contents of plurai.config.yaml — only when the stash failed>,
     data_profile_markdown=<contents of artifacts/data_profile.md — only when the stash failed>,
-    scenario_set_id=<contents of .scenario_set_id when present — required in practice for corpus-backed agents, see below>,
+    sha=<$EVAL_SHA; omit when empty — the workspace's first eval set>,
+    scenario_sha=<$SCENARIO_SHA when non-empty — required in practice for corpus-backed agents, see below>,
+    env_sha=<$ENV_SHA when non-empty — the faults the evals may assume are the env commit's>,
     # NO `shape=`: the config you send above declares it and the backend dispatches on the declaration.
     # Undeclared + an `invoke_pipeline`-only harness: STOP, as /generate-scenarios Step 4 says — do not generate.
     inputs_schema_yaml=<contents of inputs_schema.yaml or None>,
@@ -337,17 +350,17 @@ two consumers; two different ids are two different premises.
   premise was checked, and `proceed: true` is identical in both. The report itself names WHICH
   facts, under `provisional_facts` in `scan_contract.json`.
 
-**`scenario_set_id` is the only channel corpus ground truth reaches eval
+**`scenario_sha` is the only channel corpus ground truth reaches eval
 authoring.** The backend has no corpus parameter here: it reads the linked
 scenario set's knowledge plans (the planted questions + exact answers scenario
 generation derived from the corpus, plus the admissible ground-truth excerpts)
 and only then mandates the knowledge-correctness / retrieval policy bundle.
 For a corpus-backed agent (`.knowledge_bases` / `.corpus_id` exists, or the
-active env manifest lists bases), omitting it does not merely degrade the
+active workspace manifest lists bases), omitting it does not merely degrade the
 evals — it silently ships a set that never scores the agent's primary
 competence, and a confidently blind groundedness judge approves fabrications.
 So the order is scenarios first, then evals: if bases exist and
-`.scenario_set_id` is absent, run `/generate-scenarios` first. The one
+the workspace holds no scenario commit, run `/generate-scenarios` first. The one
 exception is a caller whose flow deliberately runs pre-scenarios (the
 `/simulation-setup` chain): proceed, but say plainly that knowledge evals
 cannot exist yet and the set must be regenerated once a grounded scenario set
@@ -360,9 +373,8 @@ instead of shipping dialog-shaped evals against a pipeline agent.
 
 The response is a generic **Job envelope** (`{id, status: 'queued', phase,
 started_at, completed_at, error, detail}`; `detail` carries
-the eval job's fields). Read the `eval_set_id` from `Job.id` (or `detail.eval_set_id`,
-equal) and save it — you'll need it for polling, fetching, and any subsequent
-`/edit-evals` session.
+the eval job's fields). Poll with `Job.id`, the job's id. The eval set itself is named by the commit the job lands, `detail.sha` once the job is
+`done`: Step 5 records it with the id-file writer, and `/edit-evals` and every later flow re-read it from the workspace.
 
 <!-- BEGIN shared:ledger-version-refusals-evals owner -->
 **`ledger_version` refusals.** A message that starts `ledger_version refused (<cause>)` is the backend's answer to
@@ -412,11 +424,10 @@ upload_scenario_bundle_start(
 
 ## Extend mode
 
-`generate_evals_start(extend_eval_set_id=<existing set>, scenario_set_id=<the LARGER set>, …)`
-freezes that set's promoted policies **byte-for-byte** and authors only for what the newly
-linked scenario set leaves ungraded — its targets, its ungraded obligations, and any
-`eval_intent` item the source set's typed ledger (`out/obligations.yaml`) has no row for. It publishes a **NEW
-eval set id**; extending in place would leave a half-extended promoted set on the customer's
+`generate_evals_start(extend=True, sha=<the eval commit>, scenario_sha=<the LARGER scenario commit>, …)`
+freezes that commit's promoted policies **byte-for-byte** and authors only for what the newly
+linked scenario commit leaves ungraded — its targets, its ungraded obligations, and any
+`eval_intent` item the source set's typed ledger (`out/obligations.yaml`) has no row for. It lands a **child commit** of `sha`; extending in place would leave a half-extended promoted set on the customer's
 disk if the run failed.
 
 It exists for one situation: the eval set was authored against a small QUALIFICATION sample and
@@ -427,18 +438,17 @@ a policy authored after its quality loop has no run, critic or gate behind it, s
 its final-population gaps with one additive `/edit-evals` round instead and reports what no
 scenario exercised. Reach for extend mode when a PUBLISHED set must grow and a run will follow.
 
-`intent_yaml` / `prd_markdown` default from the source set's staged inputs when omitted — an
+`intent_yaml` / `prd_markdown` default from the source commit's staged inputs when omitted — an
 extension authored against a different intent is two half-sets in one file. Wall clock is the
 same as an ordinary generation (**~10-30 min**).
 
-After it lands, prove the result is additive before `.eval_set_id` moves:
+After it lands, prove the result is additive before the eval sha moves (record it only after the check):
 `plurai fetch policies` → `verify_policies.py` → `scripts/assert_additive_extend.py
 <pre> <new> <pre-ledger> <new-ledger>`, the last two being each set's typed ledger (`detail.obligations`
-from `job_status`) written to a file. Exit 3 there is a BACKEND DEFECT — stop and report; do not move
-the marker. Exit 5 (nothing added, the ledger rebuilt) adopts the new set.
+from `job_status`) written to a file. Exit 3 there is a BACKEND DEFECT — stop and report; do not record
+the new commit. Exit 5 (nothing added, the ledger rebuilt) adopts the new commit.
 
-It refuses a source that is not `done`, one an `/edit-evals` session is holding (that file is
-the session's DRAFT right now), and at publish if any baseline policy changed.
+It refuses a `sha` the workspace's evals do not hold and, at the commit, a run where any baseline policy changed.
 
 ## The violated-polarity convention (know it before reading any policy)
 
@@ -496,7 +506,7 @@ Wait with ONE blocking call — the sleep lives inside the script, so the wait c
 the read:
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/poll_job.sh" <eval_set_id>
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/poll_job.sh" <eval job id>
 ```
 
 **Call this with a Bash `timeout` of `600000`** — the harness default is 120 000 ms, which kills the script 420 s inside its own budget and looks exactly like a wedged backend.
@@ -509,7 +519,7 @@ normal shape of a healthy job, not a stall signal**.
 It returns when the job is terminal (exit `0` done · `13` failed · `15` an id the backend does not
 know — re-check / re-launch the id, the backend is fine · `14` slow-but-healthy, re-invoke · `12`
 no `GET /jobs/{id}` on this backend, i.e. a 404 with no job envelope — fall back to `bash "${CLAUDE_PLUGIN_ROOT}/scripts/wait.sh" 110` then `job_status(id=…)`, waits kept SERIAL. Run `wait.sh` in the FOREGROUND — its sleep is internal, so the harness's block on a bare foreground `sleep` does not apply and the tool timeout bounds it. It takes a DURATION and nothing else: never hand-roll a loop that exits on a job status (the backend reports success as `done`, and a loop watching for `complete`/`completed` never exits) · `77` bad token · `69` job state unknown: backend down, or up with the job route faulting (the script prints the move: one `wait.sh 45 --quiet`, then re-invoke once, and a second 69 is the stop: run the unavailable stop (`stop_message.py unavailable --done`)) · `7` Plurai refuses this version of the plugin or its SDK: the plugin's update text was printed; say it verbatim and alone, then stop). Then call
-`job_status(id=eval_set_id)` ONCE and render. Full recipe and rationale:
+`job_status(id=<eval job id>)` ONCE and render. Full recipe and rationale:
 `${CLAUDE_PLUGIN_ROOT}/docs/polling-cadence.md`. `job_status` returns
 the generic **Job envelope**: the lifecycle `status` is `queued | running | done
 | failed`, the generation phases (`preparing_inputs | calling_skill |
@@ -536,14 +546,11 @@ work.
 
 Stop polling when:
 - `status='done'` → proceed to Step 5
-- `status='failed'` with `detail.draft_ref` set → an invariant gate refused the set and KEPT its
-  draft; its findings on `detail.gate_authority.findings` say why. Nothing is published, so
-  there is nothing to fetch yet. Record the id with the id-file writer (the command under "Also record the eval set id"
-  in Step 5; it accepts a `failed` job that kept its draft) and repair the draft
-  in ONE `/edit-evals` session on that id: the session opens over the draft, each withheld
-  policy's authored body is in its `eval.policy.*` finding's `observed.policy_body`, and a
-  commit that loads publishes the set under the same id. Then run Step 5. Without `draft_ref`,
-  take the branch below.
+- `status='failed'` with findings on `detail.gate_authority.findings` → an invariant gate refused the set.
+  Nothing is published and nothing is kept, so there is no set to fetch or edit. Run the generation
+  again with the refusal reasons: each finding's `remedy` names what to change, and the same inputs
+  are refused again. Fix those inputs, call Step 3 once more, and poll the new job. A second refusal is
+  the failure branch below. Without findings, take the branch below.
 - `status='failed'` → read `terminal_reason` and the `error` field YOURSELF to classify —
   never print them. Retry per the retry rule (Error posture); a provider timeout or 5xx is final.
   Input-caused — **and "implicated" means the `error` NAMES the input file or field it
@@ -556,32 +563,36 @@ Stop polling when:
 
 ## Step 5: Fetch + validate
 
-**Download to disk, not through your context.** The three files below total
-~40-60 KB the backend already owns; an MCP `fetch_artifact` routes every byte through
-your own context twice (in + out when writing). Download them straight to disk instead:
+**Record the eval commit first, every time.** The id-file writer reads the done job itself and writes its `detail.sha` where the
+workspace holds it: the manifest's `eval_sha` in a named workspace, the marker `.eval_sha` in the default one. A regeneration leaves the
+parent's sha on disk, so the fetch below would read the parent's files if it ran first. `/edit-evals` finds the set to edit from the
+recorded commit, and in a named-workspace repo the writer refreshes the manifest's input fingerprints. A job that is not `done` writes
+nothing and exits 2; a done job with no `detail.sha` was not started for a workspace's history (send `workspace_id` on the call):
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
-source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-plurai-urls.sh" || exit 1
-PLURAI_BIN="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/resolve_plurai.py" --ask --require 'fetch artifact')" || { [ $? -eq 3 ] && exit 1; }   # 3 = the resolver stopped or asked: follow the lines it printed — never proceed on an empty PLURAI_BIN
-# The intent is an INPUT: the backend copy lands beside the run's artifacts and never replaces the local file.
-# Remove the previous copy first, so a failed fetch cannot leave it to be compared below.
-mkdir -p "$ART"; rm -f "$ART/eval_intent.backend.yaml"
-got=""
-if [ -n "$PLURAI_BIN" ]; then
-  # Each file is written through a temp file and a rename, so a failed fetch never truncates one.
-  got="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/sdk_call.py" "$PLURAI_BIN" fetch artifact <eval_set_id> policies_config.yaml generation_trace.md --dir "$PLURAI_DIR")"
-  [ $? -ne 7 ] || { printf '%s\n' "$got"; exit 7; }   # 7 = the backend refused the version: its text is in $got
-  more="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/sdk_call.py" "$PLURAI_BIN" fetch artifact <eval_set_id> eval_intent.yaml --out "$ART/eval_intent.backend.yaml")"
-  [ $? -ne 7 ] || { printf '%s\n' "$more"; exit 7; }
-  got="$got
-$more"
-fi
-# A file is fetched only when the command printed `wrote <its path>`. Anything else (a `missing`
-# line, a failure that stopped the command early, or no runner at all) is a MISSING: line.
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" job_status '{"id": "<eval job id>"}' \
+  | "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" committed --kind evals -
+```
+
+**The eval commit's files come from the commit, by address.** Fetch the three files below with the MCP tool, narrowed to them: they total
+~40-60 KB.
+
+```
+fetch_artifact(workspace_id=<bench workspace id>, kind='evals', sha=<the eval sha from read_id.py evals>,
+               paths=['policies_config.yaml', 'generation_trace.md', 'eval_intent.yaml'])
+```
+
+Write `policies_config.yaml` and `generation_trace.md` to `$PLURAI_DIR/`, and `eval_intent.yaml` to `$ART/eval_intent.backend.yaml` (the intent
+is an INPUT: the backend copy lands beside the run's artifacts and never replaces the local file), each with the Write tool and
+the bytes the tool returned. Then compare the intent:
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 for f in "policies_config.yaml:$PLURAI_DIR/policies_config.yaml" "generation_trace.md:$PLURAI_DIR/generation_trace.md" \
          "eval_intent.yaml:$ART/eval_intent.backend.yaml"; do
-  printf '%s\n' "$got" | grep -qxF "wrote ${f#*:}" || echo "MISSING:${f%%:*}"
+  [ -f "${f#*:}" ] || echo "MISSING:${f%%:*}"
 done
 if [ -f "$ART/eval_intent.backend.yaml" ]; then
   if [ ! -f "$PLURAI_DIR/eval_intent.yaml" ]; then cp "$ART/eval_intent.backend.yaml" "$PLURAI_DIR/eval_intent.yaml"; echo "INTENT=written"
@@ -608,33 +619,17 @@ warning sends you into it. The files:
   forensics)
 - `eval_intent.yaml` — the input echoed back, saved as `$ART/eval_intent.backend.yaml`
 
-(A `MISSING:<file>` line above means that file did not reach disk: no `plurai` CLI in this
-repo (the resolver's stderr says so), a backend predating `GET /artifacts/{id}/files/{path}`, or
-a failed fetch (the command's stderr names it). Fall back to `fetch_artifact(eval_set_id)` for
-those files and write them yourself, the intent to `$ART/eval_intent.backend.yaml` with the same
-compare.
-**Narrow any re-fetch** on that fallback path: check `get_artifact_meta`'s
-`detail.files[]` manifest (a `[{path, size_bytes}]` list, nested under `detail` like every
-other artifact field) and pass `paths=['policies_config.yaml']` — large artifacts exceed the
-MCP result ceiling. The key is OMITTED, not `[]`, when the backend found no files, so an
-absent `detail.files` means "no manifest" — never read it as an empty artifact.)
+(A `MISSING:<file>` line above means that file was not written: the fetch answered without it. Fetch it again, narrowed to it. The
+key `files` of `get_artifact_meta` lists a large artifact's files; a result over the MCP ceiling is read with `paths=[<that one file>]`.)
 
-Also record the eval set id with the id-file writer, which reads the done job itself: `.eval_set_id` is how `/edit-evals`
-finds the session's underlying eval set, and in a named-env repo the writer moves the active env's manifest too and
-refreshes its input fingerprints. A job that is not `done` (and kept no draft) writes nothing and exits 2:
+The generation's answer also carries `detail.pair`: what the coverage checks say about this eval commit and the scenario commit
+(`get_pair_check` returns it again). Read its findings; a `pair_error` says why the pair was not checked.
+
+Stage both — `policies_config.yaml` is a mirror of a commit, and without the sha beside
+it a clone cannot tell WHICH commit it mirrors or whether it is still in sync:
 
 ```bash
-source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
-source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" job_status '{"id": "<eval_set_id>"}' \
-  | "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" created --kind evals -
-```
-
-Stage both — `policies_config.yaml` is a mirror of a backend set, and without the id beside
-it a clone cannot tell WHICH set it mirrors or whether it is still in sync:
-
-```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh" policies_config.yaml .eval_set_id
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh"   # everything present: policies_config.yaml, and the commit marker of the default workspace
 ```
 
 Then run the local validator. **What it is for, and what it is NOT.** It is a LOAD CHECK on the
@@ -774,7 +769,7 @@ user about a finding, and never put one in a report.
 If the validator rejects:
 1. The backend's own validation pass should have caught it — read the
    `detail.gate_authority.findings` from the final
-   `job_status(id=eval_set_id)` response YOURSELF (they ride `detail` in the done Job
+   `job_status(id=<eval job id>)` response YOURSELF (they ride `detail` in the done Job
    envelope):
    fix what you can without narrating; if a finding materially limits the
    eval set and can't be fixed from here, state the impact in ONE plain
@@ -790,7 +785,7 @@ Print a summary:
 Backend LLM cost figures (`total_cost_usd` etc.) are INTERNAL telemetry — never show them to the customer, in this summary or any progress line.
 
 - Path written: `<agent>/plurai_sim/policies_config.yaml`
-- Eval set id: `<eval_set_id>`
+- Eval commit: `<the eval sha, shortened to 12 characters>`
 - Counts: total policies, breakdown by **every** type present —
   `code_eval`, `llm_as_judge`, `retrieval_metric`, `hybrid`, `beat_resolution`.
   All five are first-class (`ACCEPTED_TYPES` in `verify_policies.py`);
@@ -800,7 +795,7 @@ Backend LLM cost figures (`total_cost_usd` etc.) are INTERNAL telemetry — neve
   `/optimize-eval` adopts, and `beat_resolution` is the knowledge + absence bundle
   the backend emits for a knowledge-grounded agent.
 - **Metrics that couldn't be generated, if any.** Read `detail.dropped_policies`
-  from the final `job_status(id=eval_set_id)`. It lists WITHHELD policies only — ones the
+  from the final `job_status(id=<eval job id>)`. It lists WITHHELD policies only — ones the
   backend proved could never score, kept out of the published set; a policy that shipped
   with an advisory finding is not on it. Step 5's session re-authors what it can, so
   report only the ones still missing after it. The customer
@@ -870,12 +865,12 @@ Backend LLM cost figures (`total_cost_usd` etc.) are INTERNAL telemetry — neve
   no history. Choose a name for the BEHAVIOUR, not for this instance of it, and reuse the scan's
   id if it already named this root cause.
 - Next steps:
-  - Use the eval set by id: `plurai-run-simulation --eval-set-id <eval_set_id> …` (the saved `.eval_set_id` is picked up automatically by `/simulation-run`)
+  - Run it: `/simulation-run` reads the eval commit the workspace holds
   - Iterate on metrics: `/edit-evals` (opens a multi-turn session with
     the backend to add / modify / remove individual policies)
   - A scenario set drawn BEFORE this eval set existed was dealt BLIND to this set's demands, so
-    the next draw passes `eval_set_id` + `previous_scenario_set_id` — the rule and its
-    `planting_basis` branch live with the `eval_set_id` parameter in `generate-scenarios`, and
+    the next draw passes `eval_sha` + `sha` — the rule and its
+    `planting_basis` branch live with the `eval_sha` parameter in `generate-scenarios`, and
     are not restated here
 
 ## Last step — pull the grounding mirror
@@ -989,7 +984,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the
@@ -1062,8 +1057,8 @@ does not exist is how a customer comes to believe a suite covers something it do
 
 - Do not author `policies_config.yaml` yourself. The backend does that —
   this skill orchestrates, doesn't generate.
-- **Never use extend mode to FIX a policy.** `extend_eval_set_id` freezes the source set's
-  policies and refuses at publish if any of them changed; a wrong threshold, an inverted judge
+- **Never use extend mode to FIX a policy.** `extend` freezes the source commit's
+  policies and refuses at the commit if any of them changed; a wrong threshold, an inverted judge
   or a stale rubric is `/edit-evals` on that set. Extend adds coverage the linked suite needs;
   it does not repair what is there.
 - Do not surface the backend's reasoning trace (`generation_trace.md`)

@@ -47,8 +47,8 @@ or, when the issue is on the **opening turn** and there is nothing to seed:
 ```
 
 **Where the folder goes.** At fix acceptance (`--issue`) it is planted at once: Step 7b uploads it as a one-folder bundle
-and tops the current scenario set up with it into a NEW scenario set id, which the id-file writer records in
-`.scenario_set_id` in the same branch as the fix. At a suite build's gate exit (`--finding`) nothing is planted here: the
+and tops the workspace's scenarios up with it as a new scenarios commit, which the id-file writer records (the
+manifest or `.scenario_sha`) in the same branch as the fix. At a suite build's gate exit (`--finding`) nothing is planted here: the
 **final batch** of that `/simulation-generate-suite` stages this directory and `trace_scenarios/` together and uploads
 them as one bundle. Either way `--verify` checks the fix through the original scenario, which is the loop exactly as it
 stands: the folder stays on disk, and `--verify` runs the whole set.
@@ -90,14 +90,20 @@ python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/backend_check.py"
 
 ## Step 0 — resolve the dirs and the run
 
-Resolve `$WORKDIR` / `$ART` (named-env aware, as in scan-agent Step 0), and pick the run in the
+Resolve `$WORKDIR` / `$ART` (named-workspace aware, as in scan-agent Step 0), and pick the run in the
 same call — a `$WORKDIR` from an earlier Bash call is empty:
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" ensure --workdir "$WORKDIR" || exit $?
 echo "regressions: $WORKDIR/regressions"
 cat "$WORKDIR/.last_run" 2>/dev/null || ls -1dt "$ART"/runs/*/ 2>/dev/null | head -1
 ```
+
+`artifact_link.py ensure` is the first backend step: it links the ids the workspace holds in place of commits to its commits and
+makes no call when there is nothing to link. Exit 3, 7 and 8 end the run (print the stderr as it stands and stop); any other
+non-zero exit names a kind it could not link: say in plain words that the workspace is not linked yet and stop.
 
 `--run <dir>` overrides both. If nothing resolves, stop and say a run is needed first; there is
 no conversation to record without one.
@@ -588,7 +594,7 @@ F="$WORKDIR/regressions/regression_<issue_slug>"; P="$ART/regression_picks/regre
 echo "SAMPLE_EXIT=$?"
 ```
 
-- **`SAMPLE_EXIT` not 0, or no `.eval_set_id`** — nothing can be scored: keep the folder as seen once,
+- **`SAMPLE_EXIT` not 0, or no eval set to score against** — nothing can be scored: keep the folder as seen once,
   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" confirm "$F" --seen-once <sample_cut_no_verdict | no_eval_set>`.
 - **`$P.samples.json` has a `seen_once_reason`, or no `valid` sample** — `regressions.py confirm "$F" --samples "$P.samples.json"`.
   The reason is typed: a CLI session, a cut turn that called a tool, a non-Python harness, a bench whose
@@ -601,9 +607,10 @@ echo "SAMPLE_EXIT=$?"
   ```bash
   source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
   F="$WORKDIR/regressions/regression_<issue_slug>"; P="$ART/regression_picks/regression_<issue_slug>"
-  EVAL_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?
+  WORKSPACE_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run_address.py" workspace --workdir "$WORKDIR")" || exit $?
+  EVAL_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?
   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" sample-payload "$F" "$P.samples.json" \
-    --eval-set-id "$EVAL_SET_ID" > "$P.payload.json" \
+    --workspace-id "$WORKSPACE_ID" --eval-sha "$EVAL_SHA" > "$P.payload.json" \
   && python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" score_sampled_replies "@$P.payload.json" > "$P.scored.json" \
   && python3 "${CLAUDE_PLUGIN_ROOT}/scripts/regressions.py" confirm "$F" --samples "$P.samples.json" \
        --scored "$P.scored.json" --picks-dir "$ART/regression_picks"
@@ -655,17 +662,17 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/append_loop_log.py" --kind regression \
 
 Skip this step under `--finding`: the build's final batch carries the folder, and this step would author it twice. Skip
 it too, saying the folder joins the scenario set at the next `/simulation-generate-suite`, when `read_id.py scenarios`
-or `read_id.py evals` exits 1 (no set to top up yet), when Step 6c deleted the folder as rare at the cut, and when
+or `read_id.py evals` exits 1 (no commit to top up yet), when Step 6c deleted the folder as rare at the cut, and when
 the stage below holds the folder back or lists no folder.
 
 The plant is the backend's top-up path: the current set's scenarios come across as they are, the folder is authored
-beside them against the current environment, and the result is a NEW scenario set id. The eval set id does not move
-here; it still links to the set the top-up adopted from.
+beside them against the current environment, and the result is a new commit of the workspace's scenarios. The evals commit does
+not move here.
 
-0. **Note the id you start from**: the output of `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios`, as `<previous set id>`.
+0. **Note the commit you start from**: the output of `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios`, as `<previous sha>`.
 
 1. **Stage this folder alone.** `N` is the number of scenarios the current set holds
-   (`get_artifact_meta(id=<read_id.py scenarios>)`, `detail.scenario_names`). The call below sends `bundle_only=true` with
+   (`get_artifact_meta(workspace_id=<bench workspace id>, kind='scenarios', sha=<previous sha>)`, `detail.scenario_names`). The call below sends `bundle_only=true` with
    `count` = `N`: the backend adopts every donor scenario as it is, authors the folder alone and walks nothing. It
    refuses unless every scenario of the donor set is adoptable (passes the backend's quality bar) and `count` equals
    that number. The cap counts the scenarios the job generates, not the adopted ones, so the stage takes `--count 0`
@@ -710,17 +717,18 @@ here; it still links to the set the top-up adopted from.
    `.scenario_bundle_id`**: that marker means "build the WHOLE set from these folders", and a one-folder bundle parked
    there turns the next suite into one replayed conversation. The id is passed once, as `additional_bundle_id`.
 
-3. **Top the set up.** Run the **generate-scenarios skill** in top-up form, forwarding: `adopt_from_scenario_set_id` and
-   `previous_scenario_set_id` = `<read_id.py scenarios>`, `eval_set_id` = `<read_id.py evals>`, `additional_bundle_id` = the
+3. **Top the set up.** Run the **generate-scenarios skill** in top-up form, forwarding: `workspace_id`, `sha` =
+   `<read_id.py scenarios>` with `top_up` = `true`, `env_sha` = `<read_id.py env>`, `eval_sha` =
+   `<read_id.py evals>`, `additional_bundle_id` = the
    upload's `set_id`, `bundle_only` = `true`, `count` = `N`, every other input byte-identical to the call that
-   generated the set (the backend refuses the adoption on any field that differs; the refusal names it, so fix the
-   field it names and never drop `adopt_from_scenario_set_id`; the generation inputs are the ones the suite build
-   sent, in the build's loop log and the `/generate-scenarios` call contract). The new set holds the `N` adopted
-   scenarios and the folder's scenario. The backend fails the job, and mints nothing, when no folder of the bundle
+   generated the commit (the backend refuses the adoption on any field that differs; the refusal names it, so fix the
+   field it names and never drop `top_up`; the generation inputs are the ones the suite build
+   sent, in the build's loop log and the `/generate-scenarios` call contract). The new commit holds the `N` adopted
+   scenarios and the folder's scenario. The backend fails the job, and commits nothing, when no folder of the bundle
    ships, and fails the same way when its own re-check of the donor against changed PRD directives leaves fewer
-   adoptable scenarios than `count`. A finished top-up answers `detail.minted_id` (`{kind: "scenarios", id}`) and
-   `detail.copied_from` (`<previous set id>`). The skill polls the job and, on `done`, records `detail.minted_id.id`
-   with the id-file writer (`write_id_file.py created --kind scenarios --top-up`), which moves `.scenario_set_id` and
+   adoptable scenarios than `count`. A finished top-up answers `detail.sha` (the new commit, a child of `<previous sha>`) and
+   `detail.pair` (what the coverage checks say about the new scenarios and the eval commit). The skill polls the job and, on `done`, records `detail.sha`
+   with the id-file writer (`write_id_file.py committed --kind scenarios --keep-fingerprints`), which moves the scenarios commit and
    nothing else. Never write an id file another way (`printf`, `echo`, the Write tool, or one copy by
    hand): CI refuses a branch whose copies disagree. A failed job leaves the branch as it was: say the folder joins the set at the next build. A refusal
    (a donor scenario that is not adoptable, or a `count` that differs from the adoptable number) does the same, and
@@ -728,28 +736,29 @@ here; it still links to the set the top-up adopted from.
    `bundle_only`, because the regression set must not drop a donor scenario unasked.
 
 4. **Check the folder arrived, and stage the marker.** `final_bundle.py missing` exits 1 when the new set lacks the folder:
-   the backend could not author it. Put `.scenario_set_id` back on `<previous set id>` through the writer
-   (`mcp_call.py job_status '{"id": "<previous set id>"}' | write_id_file.py created --kind scenarios --keep-fingerprints -`) and skip
-   the `stage-inputs.sh` line, so the branch never carries a new id without the regression; keep the folder and say it
+   the backend could not author it. Put the scenarios commit back on `<previous sha>` through the writer
+   (`write_id_file.py set --kind scenarios <previous sha>`) and skip
+   the `stage-inputs.sh` line, so the branch never carries a new commit without the regression; keep the folder and say it
    joins at the next build.
 
    ```bash
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
-   SCENARIO_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" get_artifact_meta "{\"id\": \"$SCENARIO_SET_ID\"}" \
+   SCENARIO_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios)" || exit $?
+   WORKSPACE_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/workspace_id.py")" || exit $?
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" get_artifact_meta "{\"workspace_id\": \"$WORKSPACE_ID\", \"kind\": \"scenarios\", \"sha\": \"$SCENARIO_SHA\"}" \
      | "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/final_bundle.py" missing - --workdir "$WORKDIR" --staged "$ART/regression_bundle.json" \
-     && bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh" .scenario_set_id
+     && bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh"
    ```
 
-   The new `.scenario_set_id` belongs in the same branch as the fix. `.eval_set_id` is unchanged.
+   The new scenarios commit belongs in the same branch as the fix. The evals commit is unchanged.
 
 ## Step 8 — report
 
 One short paragraph. What was recorded, from where, and what happens to it next:
 
 > Recorded **`regression_refund_timing_invented`** — the refund-timing issue, replayed from
-> `scenario_02` cut at turn 1. It is in the scenario set now: the set has a new id, which belongs in the
+> `scenario_02` cut at turn 1. It is in the scenario set now: the scenarios have a new commit, which belongs in the
 > same commit as the fix. `--verify` checks the fix through the original scenario.
 
 When Step 7b was skipped or planted nothing, say instead: `It joins the scenario set at the next
@@ -878,7 +887,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the

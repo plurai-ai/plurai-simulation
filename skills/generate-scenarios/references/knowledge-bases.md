@@ -36,7 +36,7 @@ gets the scope note (the prose-only question subset degrades toward attribute fa
 decline probes — never to zero), said BEFORE generating rather than surfacing in job
 warnings 20-30 minutes later.
 
-Resolve `knowledge_bases` from the canonical manifest: the active env manifest
+Resolve `knowledge_bases` from the canonical manifest: the active workspace manifest
 (`plurai_sim/envs/<active>/plurai.env.yaml`) `knowledge_bases` list, else
 `plurai_sim/.knowledge_bases` (JSON list, one entry per RAG/SQL tool, written by
 /build-rag-corpus).

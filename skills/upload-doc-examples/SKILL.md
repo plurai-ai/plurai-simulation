@@ -97,7 +97,7 @@ python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/backend_check.py"
    this is NOT limited to document-extraction agents). For a stateful agent whose
    document field name is only CONFIRMED when the world is stood up, that confirmation
    now happens at `/simulation-generate-suite` time — upload the examples whenever you
-   have them; the set id is read per-env at generation.
+   have them; the set id is read per-workspace at generation.
 3. **`plurai` SDK is installed locally** — install it as
    `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/resolve_plurai.py" --install-line` prints.
    The extractor is `plurai.doc_examples_extract.extract_doc_examples`.
@@ -198,7 +198,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/sdk_call.py" "$PLURAI_BIN" ingest-doc-exa
 # --workspace-root is REQUIRED on every ingest call: omitted, it silently unarms the
 # ingest target pin and pins a phantom plurai_sim/ under whatever directory the shell is in.
 # Both paths go through $PLURAI_DIR for the same reason — a relative literal resolves against
-# the session cwd, and under a named env $PLURAI_DIR is plurai_sim/envs/<name>.
+# the session cwd, and under a named workspace $PLURAI_DIR is plurai_sim/envs/<name>.
 #   stdout → the single-archive manifest JSON (capture it verbatim)
 #   stderr → first the resolved TARGET line (`plurai ingest-doc-examples: uploading to <backend> (target
 #            from the configured backend; <pin verdict>)`),
@@ -289,12 +289,12 @@ either surfaces an error, read it yourself — there is no async build to retry:
 fix what's fixable from here silently and re-run; translate input problems into
 a plain-terms ask; for a backend problem you can't fix from here, run the contact hand-off (`stop_message.py contact --done`).
 
-### Step 4: Write the marker (PER ENV)
+### Step 4: Write the marker (PER WORKSPACE)
 
-Record `set_id` so it's scoped to THIS env (each env has its own doc set — same discipline as
+Record `set_id` so it's scoped to THIS workspace (each workspace has its own doc set — same discipline as
 `corpus_id`). Write the `upload_doc_examples_start` result (`UploadFinalizeResult`) to `$ART/doc_examples_upload.json`
 with the Write tool. The id-file writer takes the `set_id` from it, only when `status` is `done`, and writes the
-one-line marker (the bare-mode fallback) and, when `plurai_sim/envs/` exists, the **active env's manifest**:
+one-line marker (the bare-mode fallback) and, when `plurai_sim/envs/` exists, the **active workspace's manifest**:
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
@@ -311,7 +311,7 @@ re-run `/simulation-scan-agent` Step 5):
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh" .doc_examples_set_id
 ```
 
-`/generate-scenarios` reads the active env's `doc_examples_set_id` first, this dotfile
+`/generate-scenarios` reads the active workspace's `doc_examples_set_id` first, this dotfile
 only in bare mode.
 
 ### Step 5: Surface the summary
@@ -441,7 +441,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the

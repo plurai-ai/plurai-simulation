@@ -201,6 +201,10 @@ for key in ("kind", "error"):
 # A typed block names the stop whatever `terminal_reason` says: the wire is additive, so an unavailable job reports
 # `internal_error` beside its `unavailable` block.
 print("unavailable" if isinstance(d.get("unavailable"), dict) or d.get("terminal_reason") == "unavailable" else "")
+# The commit a generation job landed, as 40 hex digits: the loop log names it beside the job id.
+detail = d.get("detail") if isinstance(d.get("detail"), dict) else {}
+sha = detail.get("sha")
+print(sha if isinstance(sha, str) and len(sha) == 40 and all(c in "0123456789abcdef" for c in sha) else "")
 ' 2>/dev/null
 }
 
@@ -212,9 +216,9 @@ print("unavailable" if isinstance(d.get("unavailable"), dict) or d.get("terminal
 # creating an artifacts tree in an arbitrary repo, so a job polled from outside an agent checkout
 # writes nothing.
 _log_outcome() {
-  # $1 outcome, $2 kind, $3 note (may be empty)
+  # $1 outcome, $2 kind, $3 note (may be empty), $4 the commit the job landed (may be empty)
   _plurai_stdlib "$_here/append_loop_log.py" --kind job --outcome "$1" \
-    --finding "${2:-job} ${JOB_ID}" ${3:+--note "$3"} >/dev/null 2>&1 || true
+    --finding "${2:-job} ${JOB_ID}${4:+ commit $4}" ${3:+--note "$3"} >/dev/null 2>&1 || true
 }
 
 # PLURAI_READER=model: a model reads this transcript, so the SDK adds the lines addressed to it (classify the error
@@ -243,9 +247,10 @@ case "$rc" in
     J_KIND="$(printf '%s\n' "$fields" | sed -n 1p)"
     J_ERROR="$(printf '%s\n' "$fields" | sed -n 2p)"
     J_TYPED="$(printf '%s\n' "$fields" | sed -n 3p)"
+    J_COMMIT="$(printf '%s\n' "$fields" | sed -n 4p)"
     if [ "$rc" = "$PLURAI_RC_OK" ]; then
       # The wait saw `done`; a failed follow-up read costs only the kind in the entry.
-      _log_outcome "done" "$J_KIND"
+      _log_outcome "done" "$J_KIND" "" "$J_COMMIT"
     elif [ "$read_rc" != "$PLURAI_RC_JOB_FAILED" ]; then
       # The wait saw `failed`. A follow-up read that did not answer costs the kind and the error
       # in the entry, never the entry itself. `job status` exits 13 only on a read the gateway

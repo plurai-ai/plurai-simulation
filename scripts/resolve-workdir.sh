@@ -29,7 +29,7 @@
 # hooklib/_workdir.py mirrors the step-1.5 and step-2 SCOPE TESTS but deliberately does NOT mirror
 # the refusal — it resolves flow markers for hooks, which must fail open, so where this script
 # refuses it simply declines to adopt the foreign match and falls through to the git toplevel.
-# Then apply the named-env layout exactly as /simulation-scan-agent Step 0 documents.
+# Then apply the named-workspace layout exactly as /simulation-scan-agent Step 0 documents.
 # $WORKDIR and $PLURAI_DIR are the same path — two names because older skills grew up with
 # either; $ART is the gitignored artifacts dir.
 #
@@ -180,7 +180,7 @@ else
     # envs/ without .active-env used to fail loudly at the callers' `$(cat ...)`; a silent
     # fallback here would write a bogus root-level manifest instead. Warn — the operator
     # must pick an env (see /manage-envs).
-    echo "WARNING(resolve-workdir): ${_ENVS_DIR} exists but .active-env is missing — falling back to the bare plurai_sim/ layout. Activate an env (ask me to switch environments) if this repo uses named envs." >&2
+    echo "WARNING(resolve-workdir): ${_ENVS_DIR} exists but .active-env is missing — falling back to the bare plurai_sim/ layout. Activate an env (ask me to switch environments) if this repo uses named workspaces." >&2
   fi
   WORKDIR="${_PLURAI_ROOT}/plurai_sim"
 fi
@@ -217,7 +217,7 @@ fi
 # .report_guard_strikes / .flow_pending), keyed by SESSION rather than by agent.
 #
 # Everything else this script exports is per-plurai_sim, because everything else IS the agent's
-# simulation state (.scenario_set_id, .eval_set_id, artifacts/). The flow markers are not:
+# simulation state (.scenario_sha, .eval_sha, artifacts/). The flow markers are not:
 # they answer "is a command flow running in THIS conversation", which is used to deny
 # AskUserQuestion and to validate the final Stop message — both acts of the session, of which
 # there is exactly one per turn no matter how many plurai_sim directories exist.

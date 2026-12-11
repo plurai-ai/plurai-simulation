@@ -104,13 +104,13 @@ import requests
 
 # `or`, not a get-default: `PLURAI_MOCK_URL=""` (what `$(cat missing-file)` produces) is
 # SET, so a default argument would not apply and every request would go to "/health".
-# `.rstrip("/")`: the deployed URL is `<base>/mock/<env_id>/` WITH a trailing slash, and
-# `f"{URL}{path}"` would then build `.../mock/<id>//health`. Nothing in requests, urllib3 or
+# `.rstrip("/")`: the deployed URL is `<base>/mock/<workspace id>/<env sha>/` WITH a trailing slash, and
+# `f"{URL}{path}"` would then build `.../mock/<workspace id>/<env sha>//health`. Nothing in requests, urllib3 or
 # Starlette collapses a double slash, so the proxy forwards `//health` and the mock 404s —
 # which the preflight below would report as an unhealthy mock, against a healthy one.
 MOCK_SERVICE_URL = (os.environ.get("PLURAI_MOCK_URL") or "http://localhost:8199").rstrip("/")
 
-# The DEPLOYED mock is reached through the Plurai backend's `/mock/<env_id>/`
+# The DEPLOYED mock is reached through the Plurai backend's `/mock/<workspace id>/<env sha>/`
 # reverse proxy, which sits behind the bearer middleware. Unauthenticated calls
 # are answered 401 by the proxy — the tool is never dispatched, so every
 # assertion below would be grading an auth error. Empty for the in-process

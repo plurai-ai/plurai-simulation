@@ -28,8 +28,8 @@ then materialize.
 │     + adapt_graph_delta (the approved graph change)                 │
 │  6. Ask count. MCP: generate_scenarios_start(…, adapt_request=…,    │
 │     adapt_graph_delta=…)                                            │
-│  7. Poll job_status(id=set_id) until done.                             │
-│  8. write_id_file.py created: .scenario_set_id from the done job.   │
+│  7. Poll job_status(id=job id) until done.                          │
+│  8. write_id_file.py committed: the scenario sha from the done job. │
 │  9. Tell the user to /simulation-run.                  │
 └─────────────────────────────────────────────────────────────────────┘
                                   ▲
@@ -106,6 +106,17 @@ done
 If none match, ask the user where their `plurai_sim/` lives (inside a driving command's
 flow window, sanction it first:
 `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" sanction workdir-location`).
+
+Then link the workspace's artifacts to commits, before any other backend call. A workspace built before commits hands over the ids it holds and
+receives shas; one with nothing to hand over makes no call:
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" ensure --workdir "$WORKDIR"
+```
+
+Its exit 3, 7 or 8 is a login, version or credit refusal: say what it printed, unchanged, and stop. Exit 4, 5 or 6 names the kind that did not link; report it and stop.
 
 ### Step 2: Load the input files
 
@@ -532,7 +543,7 @@ skill goes on without that base (a degenerate one is a smaller
 `--chunk-size` and a new `/build-rag-corpus`); a failed build: run the contact hand-off (`stop_message.py contact --done`). Exit 4: a build is still running; wait again and rerun. Exit 3: stop and run the contact hand-off (`stop_message.py contact --done`). Never pass a corpus id from a build that has not finished: only the ids `record` wrote are passed,
 and when the grounding job is not settled this skill's own wait-and-pin rule decides whether it runs at all.
 
-Resolve knowledge bases from the canonical manifest: the active env manifest
+Resolve knowledge bases from the canonical manifest: the active workspace manifest
 (`plurai_sim/envs/<active>/plurai.env.yaml`) `knowledge_bases` list, else
 `plurai_sim/.knowledge_bases` (JSON list). Pass `knowledge_bases=[{corpus_ids, label, tool}, …]`
 — one entry per base, each entry's `corpus_ids` holding 1 (fixed) or N
@@ -558,7 +569,9 @@ nothing to react to yet.
 
 Call: **compose it from the ONE contract.** Read
 `${CLAUDE_PLUGIN_ROOT}/skills/refine-scenarios/references/generate-scenarios-call.md`
-before composing — the full parameter list is there and nowhere else.
+before composing — the full parameter list is there and nowhere else. The materializing call is a generation like any other: it sends
+`workspace_id`, the `sha` the workspace names for its scenarios (`read_id.py scenarios`, omitted on a first draw), `eval_sha` and
+`env_sha`, and never an id of a set or an env.
 
 The things about this lane, which that file also states: pass
 `adapt_request=<adapt_request from end_scenarios_session>` and
@@ -572,19 +585,18 @@ echoed.
 The response is a generic **Job envelope**:
 
 ```yaml
-id: <uuid>                 # this IS the scenario_set_id
+id: <uuid>                 # the job id: poll it with job_status
 status: queued
 phase: queued
 started_at: <float>
 completed_at: null
 error: null
 detail:
-  scenario_set_id: <uuid>
   dataset_name: <str>
   scenarios_total: <int>
 ```
 
-**Save `id` (the scenario_set_id).** Every poll + the eventual end call need it.
+**Keep `id` (the job id) for the polls.** The commit the scenarios land as arrives in `detail.sha` when the job is done (Step 9).
 
 If the call raises `ValueError("scenario_storage_root is not configured...")`,
 the backend doesn't have scenario-gen enabled — not fixable from the customer side: run the contact hand-off (`stop_message.py contact --done`). Don't retry.
@@ -592,7 +604,7 @@ the backend doesn't have scenario-gen enabled — not fixable from the customer 
 If the call raises a `ValueError("count N exceeds scenario_job_max_count=...")`,
 lower count and retry silently.
 
-The id is recorded when the job is done (Step 9), marker and named-env manifest together.
+The id is recorded when the job is done (Step 9), marker and named-workspace manifest together.
 
 ### Step 8: Poll for progress
 
@@ -631,7 +643,7 @@ started_at: <float>
 completed_at: <float | null>
 error: <str | null>
 detail:
-  scenario_set_id: <uuid>
+  sha: <commit sha, when done>
   scenarios_completed: <int>
   scenarios_total: <int>
   latest_iteration_message: <str | null>
@@ -756,9 +768,9 @@ it to the user. Modes and what YOU do:
   which clears between runs: retry once, silently. If that fails too, nothing here fixes it: run the
   contact hand-off (`stop_message.py contact --done`).
 
-### Step 9: Save the scenario_set_id and surface the summary
+### Step 9: Save the scenario sha and surface the summary
 
-On `status='done'`, the terminal `job_status(id=scenario_set_id)` result carries the
+On `status='done'`, the terminal `job_status(id=<job id>)` result carries the
 final summary:
 
 ```yaml
@@ -769,7 +781,8 @@ started_at: <float>
 completed_at: <float>
 error: null
 detail:
-  scenario_set_id: <uuid>
+  sha: <40-hex commit the scenarios landed as>
+  pair: {...}              # the pair check against `eval_sha`, when one was sent
   scenario_names: [scenario_01, ...]
   dataset_metadata: {coverage_report: {...}, ...}
   dimension_graph: {flows: [...], edges: [...]}
@@ -777,23 +790,23 @@ detail:
   coverage: {count, total_flows, covered, uncovered}
 ```
 
-Record the id with the id-file writer, which reads the done job itself and also moves the active env's manifest in a
-named-env repo. A status other than `done` writes nothing and exits 2:
+Record the commit with the id-file writer, which reads the done job itself: `detail.sha` goes into the active workspace's manifest in a
+named-workspace repo, into `plurai_sim/.scenario_sha` in the default one. A status other than `done`, or a job that committed nothing, writes nothing and exits 2:
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" job_status '{"id": "<scenario_set_id>"}' \
-  | "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" created --kind scenarios -
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" job_status '{"id": "<job id>"}' \
+  | "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" committed --kind scenarios -
 ```
 
-**Stage it** — it names the backend set the committed inputs correspond to. Nothing to
-edit in any `.gitignore` (the repo-root managed block already tracks this marker; if the
+**Stage it** — it names the backend commit the committed inputs correspond to. Nothing to
+edit in any `.gitignore` (the repo-root managed block already tracks the marker and the manifest; if the
 repo's block is missing or its BEGIN line carries an older rev, re-run
-`/simulation-scan-agent` Step 5):
+`/simulation-scan-agent` Step 5). With no argument the script stages every authored input that exists:
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh" .scenario_set_id
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh"
 ```
 
 **Whenever the call sent `scenario_asks`, run `record-result`** (the `scenario_asks` section of
@@ -802,15 +815,16 @@ the set did not deliver, and why.
 
 **Do NOT write scenarios locally.** The backend is the GT store.
 Tell the customer to ask me to list the scenarios to inspect them; read
-individual scenarios with `get_scenario(scenario_set_id, scenario_name)`.
+individual scenarios with `get_scenario(workspace_id, sha, scenario_name)`.
 
-Bring the page's copy up to date: it pulls the new set over the old one (which moves to
-`artifacts/history/`), drafts `suite.json`, and marks the runs of the old set stale.
+Bring the page's records up to date: it drafts `suite.json` from the files under `artifacts/scenarios/` and marks the
+runs of the old set stale. It pulls nothing, because a scenario set is a commit: a pull it needs is printed on stderr and
+the command exits 1. Say in the summary that the page still shows the files of the earlier commit.
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
-"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_deps.py" apply "$WORKDIR" --refresh
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_deps.py" apply "$WORKDIR"
 ```
 
 Print the summary:
@@ -819,7 +833,7 @@ Backend LLM cost figures (`total_cost_usd` etc.) are INTERNAL telemetry — neve
 
 
 ```
-Scenario set ready: <scenario_set_id>
+Scenario set ready: commit <sha>
 
   3 scenarios generated in 4m18s.
   Dataset: generated_dataset
@@ -1006,7 +1020,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the
@@ -1075,9 +1089,9 @@ never repeat it and never ask the user to refresh anything.
 ## Hard rules
 
 - **Never write scenario files to the customer filesystem.** The backend is
-  the canonical store; `plurai-run-simulation --scenario-set-id <id>
+  the canonical store; `plurai-run-simulation --workspace-id <id> --scenario-sha <sha>
   --scenario-id <name>...` streams scenarios over MCP at run time. The page's
-  read-only copy under `artifacts/` is pulled by `artifact_deps.py` only.
+  read-only copy under `artifacts/` is never edited by hand; `artifact_deps.py` reports when it is behind the workspace's commit.
 - **Carry `session_id` across every refinement turn.** The backend session
   holds the accumulated request. Do NOT re-send prior messages; just pass
   `session_id` + the new `message` each time.
@@ -1090,9 +1104,10 @@ never repeat it and never ask the user to refresh anything.
   handler budget and cannot be honoured anyway — Claude Code blocks foreground
   `sleep`. See `${CLAUDE_PLUGIN_ROOT}/docs/polling-cadence.md` for the exact shape. What the user
   needs is a rendered update each time you DO read, not a faster loop.
-- **Don't re-trigger `generate_scenarios_start` on an in-flight set.** Confirm
-  with the user before replacing an existing set; call
-  `delete_artifact(<old>)` first.
+- **Don't re-trigger `generate_scenarios_start` on an in-flight set.** A
+  replacement is a new commit of the same set and the old commits stay. Delete the whole set only when the user asks, after
+  confirming: `delete_workspace_artifact(workspace_id=<WORKSPACE_ID>, kind='scenarios')`, then
+  `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" cleared --kind scenarios --workdir "$WORKDIR"`.
 - **Never fall back to a local scenario generator.** Generation runs on the backend only.
 
 **The three refine MCP tool calls at a glance** (full `refine_scenarios_start` → `interact_with_scenario_request` → `end_scenarios_session` signatures + response shapes), the **failure-mode recovery table**, and the **glossary** live in `references/refine-mcp-reference.md` — consult it for the exact call surface, when a call raises or a job reports `status='failed'`, or to look up `adapt_request` / `graph_diff` / `synthesized flow` semantics. The fourth call's parameter list is in `${CLAUDE_PLUGIN_ROOT}/skills/refine-scenarios/references/generate-scenarios-call.md` — one copy, for every skill that composes it.

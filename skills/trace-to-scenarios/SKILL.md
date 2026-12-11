@@ -195,6 +195,18 @@ per-export failure posture, the hard rules — holds identically in all three.
 this skill never reads one, in any mode. To see a trace, use `plurai convert-trace --render-only`
 (the converter's own rendering), the trace-analysis brief, or `get_trace_failures`.
 
+**The first backend call of either mode links the workspace's artifacts to commits.** A workspace built before commits hands over the ids it holds
+and receives shas; one with nothing to hand over makes no call. The folders this skill writes are inputs to the next scenario generation, which builds on
+the scenario commit the manifest names; nothing here carries a set id or a sha from step to step.
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" ensure --workdir "$WORKDIR"
+```
+
+Its exit 3, 7 or 8 is a login, version or credit refusal: say what it printed, unchanged, and stop. Exit 4, 5 or 6 names the kind that did not link: report it and stop.
+
 ### Step 0: Preflight — does this SDK have the converter?
 
 The converter is a recent SDK verb. Check before doing anything else, so a missing verb
@@ -412,7 +424,7 @@ is the other lane's folder to fix, not yours to paper over with a `ROLES.md` of 
 invention — say which folder, and let it be authored properly.
 
 **Under `anonymized` posture this refuses, and that refusal is final here.** The bundle lane
-bypasses the SDK's ingest posture gate, and `anonymize: true` is a once-per-env human
+bypasses the SDK's ingest posture gate, and `anonymize: true` is a once-per-workspace human
 consent act stating that the backend never holds verbatim content — which a resume pin, by
 construction, is. **Relay the converter's refusal to the user verbatim** ("trace-to-scenario
 is raw-only for now") rather than paraphrasing it, and stop. Do not offer a workaround, do
@@ -1109,7 +1121,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the

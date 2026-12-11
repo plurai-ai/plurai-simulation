@@ -14,7 +14,7 @@ returns the paths that row requires on this workdir; `[]` means the row does not
 that no stage gates is in `NOT_GATED`, with the reason.
 
 What counts as missing: the path is not a file, or it is JSON that does not parse, or it fails its row's own
-check (a draft `suite.json`, a `suite.json` or `final_set_meta.json` for another set than `.scenario_set_id`).
+check (a draft `suite.json`, a `suite.json` or `final_set_meta.json` for another set than the workspace's scenarios commit).
 
 A row may also name PROBLEMS with a present file (`Row.problems`): each is printed on its own MISSING line, after the
 writer step. `fixes.md` has two: an agent fix without replacement text, and a scenario in a symptom line that the plan's
@@ -33,7 +33,7 @@ findings file. When that condition cannot be read, the row requires nothing; the
 it is a REQUIRED row of its own, so its absence is still named.
 
 Paths resolve the way the page reads them: relative to the workdir the fill is given (`$WORKDIR`). A bare
-`plurai_sim/` that uses named envs resolves to its active env (`plurai_sim/envs/<name>`), as resolve-workdir.sh does.
+`plurai_sim/` that uses named workspaces resolves to its active workspace (`plurai_sim/envs/<name>`), as resolve-workdir.sh does.
 
 Stdlib only. `missing(wd, stage)` is the import surface: a list of `(relpath, writer_step)`.
 """
@@ -124,9 +124,9 @@ class Disk:
         return records[cut + 1:]
 
     def set_id(self) -> str | None:
-        import read_id  # noqa: PLC0415 - sibling script: the one reader of the committed suite ids
+        import read_id  # noqa: PLC0415 - sibling script: the one reader of the committed suite commits
 
-        return read_id.committed_id(self.wd, 'scenarios')
+        return read_id.committed_sha(self.wd, 'scenarios')
 
     def meta_detail(self) -> dict | None:
         meta = self.json(META)
@@ -135,7 +135,7 @@ class Disk:
 
     def meta_set_id(self) -> str | None:
         meta, detail = self.json(META), self.meta_detail()
-        for value in ((detail or {}).get('scenario_set_id'), meta.get('id') if isinstance(meta, dict) else None):
+        for value in ((detail or {}).get('sha'), meta.get('sha') if isinstance(meta, dict) else None):
             if isinstance(value, str) and value.strip():
                 return value.strip()
         return None
@@ -504,7 +504,7 @@ def _fixes_plan_warnings(disk: Disk, rel: str) -> list[str]:
 
 
 def _same_set(disk: Disk, rel: str) -> bool:
-    """Not a draft, and of the set `.scenario_set_id` names (unreadable either side: not held against it)."""
+    """Not a draft, and of the scenarios commit the workspace names (unreadable either side: not held against it)."""
     doc = disk.json(rel)
     if not isinstance(doc, dict) or doc.get('draft'):
         return False
@@ -646,7 +646,7 @@ NOT_GATED: dict[str, str] = {
 
 
 def page_root(wd: str | Path) -> Path:
-    """The dir the page reads: `wd`, or the active env when `wd` is a bare `plurai_sim/` that uses named envs."""
+    """The dir the page reads: `wd`, or the active workspace when `wd` is a bare `plurai_sim/` that uses named workspaces."""
     root = Path(wd)
     envs, active = root / 'envs', root / '.active-env'
     if envs.is_dir() and active.is_file():

@@ -14,11 +14,11 @@ It exists for the eval-quality iteration loop — before it, correcting one wron
 `expected_answer` cost a full scenario regeneration (~45 min); now it is one call plus a
 `score_run` re-score (minutes, judge tokens only), because the judges re-read scenario GT
 live from the artifact at score time. An applied edit leaves the set it was made on untouched and ships the edited copy
-under a new scenario set id (`minted_id`), which becomes `.scenario_set_id`.
+as a new commit of the workspace's scenarios (`sha`), which becomes the scenario sha the workspace names.
 
 **The three verbs, positioned:** `/generate-scenarios` = new dice. `/refine-scenarios` =
-steered new dice (always a NEW `scenario_set_id`). `edit_scenario_gt` = same dice, corrected
-label — the edit lands under a new set id and the old set keeps its content, so every saved run stays rescoreable.
+steered new dice (always a NEW commit). `edit_scenario_gt` = same dice, corrected
+label — the edit lands as a new commit and the commit it started from keeps its content, so every saved run stays rescoreable.
 
 <!-- BEGIN backend-check: generated from ${CLAUDE_PLUGIN_ROOT}/docs/backend-check-block.md; edit there -->
 ## Check the backend first
@@ -59,7 +59,7 @@ Editable `field_path` forms (all judge-only reads; the simulated user never sees
 `knowledge_plan[<i>].question`/`.topic`/`.memory_dependent`, `absence_plan` — shape what the
 scenario ASKS of the agent (the simulated user and its world read them), so editing one changes
 what the suite tests. The backend HOLDS such an edit: `applied: false` with a holding
-`scenario.gt_field_locked` finding, the set untouched. It applies it only when you re-send the
+`scenario.gt_field_locked` finding, the commit untouched. It applies it only when you re-send the
 same call with an overrule naming that finding (a world or `agent_context` edit applies only if
 the generator's seed validator then passes). Their normal fix is still `/generate-scenarios` or
 `/refine-scenarios`. A `field_path` in neither list (a typo, `turn_index`, adding or removing plan
@@ -86,27 +86,39 @@ editable there, so re-check the path — never overrule it.
    is `/refine-scenarios` (steer + regenerate) or `/generate-scenarios`. Say why in one plain
    sentence; never forward them hoping the backend sorts it out.
 3. **"Remove this scenario."** The backend has no tool that removes one scenario from a set: `edit_scenario_gt` edits fields (removing
-   a plan entry is `scenario.gt_field_unknown`), and a top-up adopts every scenario of the set it grows from. Say that in one plain
+   a plan entry is `scenario.gt_field_unknown`), and a top-up adopts every scenario of the commit it grows from. Say that in one plain
    sentence, never forward the ask, and offer the two supported ways. Both keep the eval link:
    - **Ignore it in CI** (the smaller change; the scenario stays in the set and in local runs): `/simulation-ci` adds an override, `ci_edit.py
      override add --agent <dir> --scenario <name> --reason "<why>"`. It needs a report (a local run, or a downloaded CI `run.json` with `--report`).
      The verdict stops counting that scenario, and `ci.yaml` shows the reason under "Ignored by ci.yaml". No id file moves.
-   - **Leave it out of a new set** (the scenario is gone from the set itself): steer a regeneration away from it (`/refine-scenarios`, then
-     `/generate-scenarios`). A regenerated set starts with no link to the eval set, and CI refuses a scenario set its eval set does not
-     link to. So relink: close any open `/edit-evals` session first (the backend refuses a relink while one is held), call
-     `relink_eval_scenario_set(eval_set_id=<read_id.py evals>, scenario_set_id=<the new set id>)`, write its result to
-     `$ART/relink.result.json` with the Write tool and run `write_id_file.py minted "$ART/relink.result.json"`, which moves `.eval_set_id` only.
-     Never regenerate without relinking. Tell the user to commit both id files together.
+   - **Leave it out of a new commit** (the scenario is gone from the commit itself): steer a regeneration away from it (`/refine-scenarios`, then
+     `/generate-scenarios`). That call sends the eval commit (`eval_sha`), and the new scenarios commit answers with the pair check (`detail.pair`):
+     what the eval commit still scopes to scenarios or flows the new commit no longer holds. Fix those findings with `/edit-evals`; a pair never
+     checked together is reported by `get_pair_check(workspace_id, scenario_sha, eval_sha)`. Nothing is relinked: the manifest names both commits.
+     Tell the user to commit the manifest (or the `.scenario_sha` marker) with the change.
 
 ## The call
 
-Read the scenario set id with the id reader, never with `cat`: `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios`. It reads the
-copies in CI's order (the active env folder's marker, its manifest key, the root marker), so the edit lands on the set
-CI tests. Exit 1: no scenario set is recorded yet, so tell the user `/simulation-generate-suite` builds one and stop.
+Link the workspace first, before any other backend call (a workspace built before commits hands over the ids it holds and receives shas; one with
+nothing to hand over makes no call). Its exit 3, 7 or 8 is a login, version or credit refusal: say what it printed, unchanged, and stop; exit 4, 5 or 6
+names the kind that did not link: report it and stop.
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" ensure --workdir "$WORKDIR"
+```
+
+Read the scenario commit with the id reader, never with `cat`: `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios`. It reads the
+copies in CI's order (the active workspace folder's manifest, then the marker), so the edit lands on the commit
+CI tests. Exit 1: no scenario commit is recorded yet, so tell the user `/simulation-generate-suite` builds one and stop. Read the eval commit the same way
+(`read_id.py evals --absent ''`) and send it as `eval_sha` when there is one.
 
 ```
 edit_scenario_gt(
-  scenario_set_id  = <the output of read_id.py scenarios, below>,
+  workspace_id     = <the stdout of workspace_id.py>,
+  sha              = <the output of read_id.py scenarios, above>,
+  eval_sha         = <the output of read_id.py evals, or OMIT>,   # the answer then carries `pair`: what the coverage checks say about the new commit and that eval commit
   scenario_name    = <folder name, e.g. from list_artifacts / the run report>,
   field_path       = 'knowledge_plan[2].expected_answer',
   new_value_json   = '"60 days from delivery for damaged items."',   # JSON-encoded!
@@ -116,32 +128,29 @@ edit_scenario_gt(
 
 `new_value_json` is the JSON encoding of the value: a string field takes a JSON string
 (quoted), `evidences` a JSON array of `{passage_index, quote}` objects, `metadata` a JSON
-object. One field per call; batch several corrections as several calls, each on the `.scenario_set_id` the previous one
-left (an applied edit moves it).
+object. One field per call; batch several corrections as several calls, each reading the sha afresh (an applied edit moves it).
 
-**Record the minted id after every call.** Write the call's result to `$ART/edit_scenario_gt.result.json` with the Write
-tool and pass it to the id-file writer. It moves `.scenario_set_id` to `minted_id.id` and nothing else, writes nothing
-when `minted_id` is null (`applied: false`: no id was minted), and never takes `scenario_set_id` of the answer, which is
-the set the edit was made on:
+**Record the commit after every call.** Write the call's result to `$ART/edit_scenario_gt.result.json` with the Write
+tool and pass it to the id-file writer. It moves the scenario sha to the answer's `sha` and nothing else, and writes nothing
+when `sha` is null (`applied: false`: nothing was committed):
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
-"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" minted "$ART/edit_scenario_gt.result.json"
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh" .scenario_set_id
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" committed --kind scenarios "$ART/edit_scenario_gt.result.json"
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh"
 ```
 
-Never write an id file another way (`printf`, `echo`, the Write tool, or one copy by hand): the writer keeps the env
-folder's marker, its manifest key and the root marker in step, and CI refuses a branch whose copies disagree.
+Never write an id file another way (`printf`, `echo`, the Write tool, or one copy by hand): the writer keeps the workspace's manifest and
+markers in step, and CI refuses a branch whose copies disagree.
 
 **Branch on `applied`** (a backend predating it has no such field: there a refusal is an error
 and a returned result is an applied edit):
 
-- `applied: true` → the edit is written into the new set `minted_id` names; the response carries `gt_revision` (the new set's edit
-  counter); `warnings` is empty on the wire. After an overruled locked-field edit the scenario
+- `applied: true` → the edit is written into the new commit `sha` names; the response carries, with `eval_sha`, `pair`; `warnings` is empty on the wire. After an overruled locked-field edit the scenario
   asks something its generation did not author: every saved run of that scenario was played
   against the old version, so re-run it rather than re-score it, and never relay a finding's text.
-- `applied: false` → nothing was written and no id was minted. Read `gate_authority.findings` and dispatch each per
+- `applied: false` → nothing was written and no commit was made. Read `gate_authority.findings` and dispatch each per
   `${CLAUDE_PLUGIN_ROOT}/docs/gate-findings.md`. A holding `scenario.gt_field_locked` or
   `scenario.gt_edit_check` finding you decide to lift goes back on the SAME call with
   `overrules=[{gate_id, fingerprint, reason}]` copied from it; the outcome of each comes back on
@@ -153,14 +162,15 @@ missing `cited_source`.
 
 ## After the edit — verify with score_run, pair the eval set
 
-After the last accepted edit, bring the local artifacts up to date: it pulls the edited scenarios,
-rebuilds `suite.json`, coverage and the renders, and prints which run cells, findings and fix items
-the edit made stale.
+After the last accepted edit, bring the local artifacts up to date: it rebuilds `suite.json`, coverage and the renders
+from the files under `artifacts/scenarios/` and prints which run cells, findings and fix items the edit made stale. It
+pulls nothing, because a scenario set is a commit: a pull it needs is printed on stderr and the command exits 1, and what
+it rebuilt then comes from the files of the earlier commit. Say that in the hand-off.
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
-"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_deps.py" apply "$WORKDIR" --refresh
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_deps.py" apply "$WORKDIR"
 ```
 
 - **`rescore_runs` is the re-score list.** An applied edit names every saved run upload of the set carrying the
@@ -168,8 +178,7 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
   local run dir and that `run_upload_id` (`rescore='changed'`, each item's current cells as `baseline_cells`), so those
   runs' verdicts follow the edit; empty → nothing was uploaded to re-score.
 - **Re-score, don't re-run.** Re-score the `rescore` items it lists (only those scenarios). When qualification-run artifacts exist, verify with the
-  backend's `score_run` exactly as `/edit-evals` Step 5 (the score_run item) does, passing the edited set (`.scenario_set_id`
-  now) as its `scenario_set_id`. **The run
+  backend's `score_run` exactly as `/edit-evals` Step 5 (the score_run item) does, passing the edited scenarios the way that step does. **The run
   upload is pre-authorized by the invocation — never ask consent for it**; the harness's
   tool-approval prompt is the chokepoint and disclosure is a statement, never a question.
   (Upload the run once:
@@ -199,9 +208,9 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
   embedded the OLD excerpts verbatim at eval-build time. A GT edit without the pairing is a
   half-fix — the scenario says one thing, the judge still grades by another. Either
   re-derive the embedded excerpts via an `/edit-evals` session **from the EDITED scenario
-  set** (`fetch_artifact(<scenario_set_id>, paths=['<scenario>/knowledge_plan.yaml'])` — the
+  commit** (`fetch_artifact(workspace_id, kind='scenarios', sha=<the new sha>, paths=['<scenario>/knowledge_plan.yaml'])` — the
   eval workspace's staged `inputs/knowledge_grounding.md` predates your edit, so never
-  re-derive from it), or re-run `/generate-evals` (the `gt_revision` bump makes regeneration
+  re-derive from it), or re-run `/generate-evals` (the new scenarios commit makes regeneration
   cache-safe). `expected_answer` / `scenario_target` / deterministic-check edits need no
   pairing — judges consume those live.
 
@@ -214,11 +223,11 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_deps.py" check "$WORKDIR" --json
 ```
 
-## Last step — id files to commit
+## Last step — commit files to commit
 
-Run this once, after the last edit above and before the hand-off. It lists, from git and never from memory, each suite id file
-(a `.scenario_set_id` / `.eval_set_id` / `.env_id` marker, or an id key of an env folder's `plurai.env.yaml`) that differs from `HEAD`.
-CI runs the ids that are committed, so a change pushed without its id files runs the old suite and shows no sign of the edit.
+Run this once, after the last edit above and before the hand-off. It lists, from git and never from memory, each suite commit file
+(a `.scenario_sha` / `.eval_sha` / `.env_sha` marker, or a commit key of a workspace folder's `plurai.env.yaml`) that differs from `HEAD`.
+CI runs the commits that are committed, so a change pushed without its commit files runs the old suite and shows no sign of the edit.
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
@@ -226,7 +235,7 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/id_changes.py" list --workdir "$WORKDIR"
 ```
 
-Put each `ID-FILE <path>: <old> -> <new>` line in the hand-off (the file, the id it held at `HEAD`, the id now) and tell the user to
+Put each `ID-FILE <path>: <old> -> <new>` line in the hand-off (the file, the commit it held at `HEAD`, the commit now) and tell the user to
 commit those files together with the change. `ID-FILES clean` and `ID-FILES unknown` (not a git work tree): say nothing about it.
 
 ## Last step — pull the grounding mirror
@@ -378,7 +387,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the
@@ -460,7 +469,7 @@ quoted.
   take: a locked-field edit you judge to be what the suite must test, sent and then overruled per
   the call section above, with the evidence in the overrule's `reason`. Never ask the user about it.
 - **Never write scenario files locally.** The backend stays the only store, and this tool is the
-  only sanctioned mutation of it; `artifacts/scenarios/` is the page's read-only copy, pulled by
-  `artifact_deps.py`.
+  only sanctioned mutation of it; `artifacts/scenarios/` is the page's read-only copy, which `artifact_deps.py`
+  reports as behind when the workspace names a newer commit.
 - **Never skip the `stale_eval_gt` pairing** after a retrieval-GT edit — a rescore against a
   judge that embeds the old excerpts "verifies" against stale ground truth.

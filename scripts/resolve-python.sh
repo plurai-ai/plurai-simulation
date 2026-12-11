@@ -182,7 +182,7 @@ _plurai_py_scan_venvs() {
   return 1
 }
 [ -n "$PLURAI_PY" ] || _plurai_py_scan_venvs || true
-# The project venv ABOVE the cwd. A skill snippet runs from `plurai_sim/` or an env folder below it, and the project's
+# The project venv ABOVE the cwd. A skill snippet runs from `plurai_sim/` or a workspace folder below it, and the project's
 # `.venv` sits at its root: the walk goes up to the project boundary, the first directory (the cwd included) holding
 # `.git` or `plurai_sim/`, as `resolve_plurai.py` finds the project root. The boundary is found FIRST, and with none
 # nothing above the cwd is read: a venv in some parent of an unrelated tree (a shared temp dir) belongs to someone else.

@@ -7,7 +7,7 @@ THREE independent checks, because they refuse different mistakes.
 
 --- 1. THE INPUT-DOCUMENT SUPERSET ---
 
-`previous_scenario_set_id` keeps FLOW IDS stable and inherits NO inputs, so a regeneration that
+The `sha` of the scenario commit a batch builds on keeps FLOW IDS stable and inherits NO inputs, so a regeneration that
 does not re-send the authoring documents regenerates against a world nobody declared. A call
 composed from working memory instead of from the markers on disk drops exactly the input that has
 no upload-id lane, because it is the one re-typed from context every time. `hooklib/regen_spent.py`
@@ -22,7 +22,7 @@ THE BACKEND NOW CHECKS IT. A backend that refuses a dropped input document itsel
 predecessor chain, for every client) says so on the Job envelope of `generate_scenarios_start`
 (`detail.input_document_union`); `regen_spent` then writes that backend's origin into
 `$WORKDIR/.server_input_union`. While that marker names the CURRENT backend, check 1 stands down for a
-call that names `previous_scenario_set_id`, the calls the backend checks, except for the scenario bundle and
+call that names a `sha`, the calls the backend checks, except for the scenario bundle and
 the world reference rows: the backend only warns when a later batch leaves those out, so while their markers
 are present the local check still denies the drop. A call naming no predecessor, an older backend, or a
 session switched to another backend keeps the whole local check. The check is removed in
@@ -67,8 +67,8 @@ SCOPE. Check 2 is kept narrow so it can only ever cost a re-draw and never a fir
 
 * only `generate_scenarios_start` — no other tool is a re-draw;
 * only inside a flow window, because outside one there is no loop whose log this is;
-* only when `.scenario_set_id` ALREADY EXISTS. A first draw has nothing to re-draw and is
-  always allowed; the file's presence is what makes this call a SECOND one. `/generate-scenarios`
+* only when the workspace ALREADY NAMES a scenarios commit. A first draw has nothing to re-draw and is
+  always allowed; a commit's presence is what makes this call a SECOND one. `/generate-scenarios`
   run standalone against a fresh workdir is therefore never touched by check 2.
 
 Check 1 is scoped differently and deliberately wider — by the BUILD, not the flow: it fires
@@ -107,7 +107,10 @@ if TYPE_CHECKING:
 
 FLOW_MARKER = ".plurai_flow_active"
 REGEN_TOKEN = ".regen_logged"
-SET_MARKER = ".scenario_set_id"
+#: The default workspace keeps the commit its scenarios stand at in this marker; a named workspace keeps it under the manifest key below.
+SHA_MARKER = ".scenario_sha"
+MANIFEST = "plurai.env.yaml"
+SHA_KEY = "scenario_sha"
 #: The staged scenario bundle's marker. `/generate-scenarios` Step 6 clears it when the build the
 #: bundle was FOR is finished, so its absence is the retire statement check 1 otherwise asks for.
 BUNDLE_MARKER = ".scenario_bundle_id"
@@ -230,13 +233,13 @@ def _teach_missing(findings: list, workdir: Path, *, ledger_error: str | None) -
     return (
         f"This generation call DROPS {len(findings)} input document(s) that an earlier call in this "
         f"build sent: {', '.join(f.subject for f in findings)}.\n\n"
-        "`previous_scenario_set_id` keeps FLOW IDS stable and inherits NO inputs, so an input you do not re-send "
+        "A `sha` keeps FLOW IDS stable and inherits NO inputs, so an input you do not re-send "
         "is an input this batch is generated WITHOUT.\n\n"
         f"{lines}\n\n"
         "Compose the call from the WORKDIR, not from what you remember sending — the record of what this build "
         'sends is `$WORKDIR/.gen_input_keys`, which is why a compacted or resumed session is bound by it too. '
         "Control arguments are not checked here: `count`, `redraws`, `interest`, `steering_demands` and "
-        "`previous_scenario_set_id` may differ freely, and the final delivery batch is SUPPOSED to omit `redraws`.\n\n"
+        "`sha` may differ freely, and the final delivery batch is SUPPOSED to omit `redraws`.\n\n"
         "A scenario bundle is consumed by the ONE build it was staged for: once its markers are cleared "
         "(scenario generation Step 6 — `$WORKDIR/.scenario_bundle_id` gone) this gate stops expecting it. "
         "RETIRING any other document on purpose (a corpus deleted) is your decision alone: overrule its finding "
@@ -245,6 +248,25 @@ def _teach_missing(findings: list, workdir: Path, *, ledger_error: str | None) -
         "    --gate-id <gate_id> --fingerprint <fingerprint> --reason \"<why this build no longer needs the document>\""
         f"{unreadable}"
     )
+
+
+def _holds_scenario_commit(bases: list[Path]) -> bool:
+    """Whether a workspace folder in ``bases`` names a scenario commit, in its marker or in its manifest.
+
+    The manifest key is read through ``read_id`` (imported where used, so a broken install fails open), the one reader of
+    a manifest's scalars. A manifest that holds merge conflict markers counts as naming a commit: the re-draw is gated.
+    """
+    if find_marker(SHA_MARKER, bases) is not None:
+        return True
+    import read_id  # noqa: PLC0415 - scripts/ is on sys.path (_gen_inputs)
+
+    for manifest in find_markers(MANIFEST, bases):
+        try:
+            if read_id.manifest_scalar(manifest.parent, SHA_KEY):
+                return True
+        except read_id.ConflictError:
+            return True
+    return False
 
 
 def _missing_asks(tool_input: dict, workdir: Path | None) -> list:
@@ -306,7 +328,9 @@ def handle(event: Event) -> Decision:
     # token below takes the UNION, because every copy of it has to be spent.
     if find_marker(FLOW_MARKER, bases) is None:
         return model.none()  # no flow, no loop log, nothing to gate
-    if find_marker(SET_MARKER, bases) is None:
+    # A call that names a `sha` builds on a commit, so it is a re-draw whatever the markers say.
+    names_commit = isinstance(event.tool_input, dict) and bool(event.tool_input.get("sha"))
+    if not names_commit and not _holds_scenario_commit(bases):
         return model.none()  # FIRST draw: there is nothing to re-draw
     if not find_markers(REGEN_TOKEN, bases):
         return model.deny(_teach())

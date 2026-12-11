@@ -5,7 +5,7 @@ An *environment* is a committable bundle under ``plurai_sim/envs/<name>/``:
 the aligned input artifacts (plurai.config.yaml, simulation_prd.md,
 scenario_variables.yaml, scenario_state_schema.yaml, ...) plus a manifest
 (``plurai.env.yaml``) that records the backend handles the artifacts were
-generated against (env_id, scenario_set_id, eval_set_id, corpus_id) and a
+generated against (workspace_id, env_sha, scenario_sha, eval_sha, corpus_id) and a
 sha256 fingerprint of each aligned input AT generation time.
 
 This module is the single source of truth for that manifest:
@@ -13,7 +13,7 @@ This module is the single source of truth for that manifest:
   * ``read_manifest`` — load it.
   * ``check_drift`` — compare current input hashes vs the manifest and
     report which downstream artifacts (mock / scenarios / evals) are now
-    stale. Used by /use-env + the run skills to WARN (not block).
+    stale. Used by the switch operation of manage-envs + the run skills to WARN (not block).
 
 An input may be fingerprinted over a PROJECTION of its content as well as whole
 (see ``PROJECTIONS``): the PRD's mock edge hangs off its facts projection, so a
@@ -45,6 +45,10 @@ from grounding_files import pinned_version  # noqa: E402 - the pin `scripts/grou
 
 MANIFEST_FILENAME = 'plurai.env.yaml'
 SCHEMA_VERSION = 1
+
+#: The manifest key of each artifact kind's commit and of the id that names the same kind by id: a workspace that names a commit
+#: for a kind holds no id for it, so writing the commit drops the id.
+LEGACY_ID_KEYS: dict[str, str] = {'env_sha': 'env_id', 'scenario_sha': 'scenario_set_id', 'eval_sha': 'eval_set_id'}
 
 # The aligned input artifacts whose content the manifest fingerprints. Each
 # maps to the downstream backend artifacts that go STALE when it changes —
@@ -164,51 +168,64 @@ def read_manifest(env_dir: Path) -> dict | None:
     if not mf.is_file():
         return None
     if yaml is None:
-        raise RuntimeError('pyyaml is required to read the env manifest')
+        raise RuntimeError('pyyaml is required to read the workspace manifest')
     return yaml.safe_load(mf.read_text(encoding='utf-8')) or {}
 
 
-def write_manifest(  # noqa: PLR0913 — id fields are explicit by design
+def write_manifest(  # noqa: PLR0913 — handle fields are explicit by design
     env_dir: Path,
     *,
     name: str,
     backend_url: str | None = None,
-    env_id: str | None = None,
-    scenario_set_id: str | None = None,
-    eval_set_id: str | None = None,
     corpus_id: str | None = None,
     corpus_ids: list[str] | None = None,
     knowledge_bases: list[dict] | None = None,
     doc_examples_set_id: str | None = None,
     ledger_version: str | None = None,
+    workspace_id: str | None = None,
+    env_sha: str | None = None,
+    scenario_sha: str | None = None,
+    eval_sha: str | None = None,
 ) -> dict:
     """Write/refresh ``plurai.env.yaml`` for ``env_dir``.
 
-    Preserves existing ids when a new value isn't supplied (so calling this
-    after /generate-scenarios updates scenario_set_id without clobbering
-    env_id). Always recomputes fingerprints from the current files and
+    Preserves existing handles when a new value isn't supplied (so calling this
+    after /generate-scenarios updates scenario_sha without clobbering
+    env_sha). Always recomputes fingerprints from the current files and
     refreshes ``updated_at`` (preserving the original ``created_at``).
 
     ``ledger_version`` is the grounding ledger version the env's generators were pinned to. It follows the
     workdir's pin marker whenever the marker names one, so a write that passes no version (a generator recording
     its own set id) cannot leave an older pin in the manifest.
+
+    ``workspace_id`` and the three shas name the workspace's artifacts by commit. They are written only when they hold a value,
+    and a kind that has a commit holds no id: the id key of that kind is dropped.
     """
     if yaml is None:
-        raise RuntimeError('pyyaml is required to write the env manifest')
+        raise RuntimeError('pyyaml is required to write the workspace manifest')
     env_dir.mkdir(parents=True, exist_ok=True)
     prior = read_manifest(env_dir) or {}
 
     def _keep(new, key):  # noqa: ANN001, ANN202
         return new if new is not None else prior.get(key)
 
+    # The address is written only once it holds a value, so a manifest that predates it gains no empty keys.
+    address = {
+        key: value
+        for key, value in (
+            ('workspace_id', _keep(workspace_id, 'workspace_id')),
+            ('env_sha', _keep(env_sha, 'env_sha')),
+            ('scenario_sha', _keep(scenario_sha, 'scenario_sha')),
+            ('eval_sha', _keep(eval_sha, 'eval_sha')),
+        )
+        if value is not None
+    }
     manifest = {
         **prior,  # a key this writer does not know (hand-added, newer schema) is kept, not dropped
         'schema_version': SCHEMA_VERSION,
         'name': name or prior.get('name'),
         'backend_url': _keep(backend_url, 'backend_url'),
-        'env_id': _keep(env_id, 'env_id'),
-        'scenario_set_id': _keep(scenario_set_id, 'scenario_set_id'),
-        'eval_set_id': _keep(eval_set_id, 'eval_set_id'),
+        **address,
         'corpus_id': _keep(corpus_id, 'corpus_id'),
         # Multiple per-tenant corpora (round-robin at generation). Scalar corpus_id
         # stays for the single-shared-corpus case; a manifest may carry either.
@@ -221,33 +238,39 @@ def write_manifest(  # noqa: PLR0913 — id fields are explicit by design
         # above (which is the SINGLE-KB per-tenant case); a manifest carries whichever
         # the build produced.
         'knowledge_bases': _keep(knowledge_bases, 'knowledge_bases'),
-        # Uploaded doc-examples set (the /upload-doc-examples backend handle). Recorded per-env
-        # so /generate-scenarios reads THIS env's few-shot doc set (not a bare global dotfile) and
-        # switching envs switches the doc set — same discipline as corpus_id above.
+        # Uploaded doc-examples set (the /upload-doc-examples backend handle). Recorded per-workspace
+        # so /generate-scenarios reads THIS workspace's few-shot doc set (not a bare global dotfile) and
+        # switching workspaces switches the doc set — same discipline as corpus_id above.
         'doc_examples_set_id': _keep(doc_examples_set_id, 'doc_examples_set_id'),
         'ledger_version': ledger_version or pinned_version(env_dir) or prior.get('ledger_version'),
         'fingerprints': fingerprint_inputs(env_dir),
         'created_at': prior.get('created_at') or _now_iso(),
         'updated_at': _now_iso(),
     }
+    for sha_key, id_key in LEGACY_ID_KEYS.items():
+        if manifest.get(sha_key):
+            manifest.pop(id_key, None)
     (env_dir / MANIFEST_FILENAME).write_text(
         yaml.safe_dump(manifest, sort_keys=False), encoding='utf-8',
     )
     return manifest
 
 
-def set_ids(env_dir: Path, updates: dict) -> dict:
-    """Move the named keys of an existing manifest and nothing else.
+def set_ids(env_dir: Path, updates: dict, remove: tuple[str, ...] = (), *, current: dict | None = None) -> dict:
+    """Move the named keys of an existing manifest and drop the keys in ``remove``; nothing else changes.
 
     The fingerprints stay as they were: an edit of an artifact is not a generation from the current inputs, so a
-    drifted input still reads as drifted. ``updated_at`` moves. Raises FileNotFoundError when there is no manifest.
+    drifted input still reads as drifted. ``updated_at`` moves. ``current`` is the manifest the caller has just read
+    from ``env_dir``; it is used in place of reading the file again. Raises FileNotFoundError when there is no manifest.
     """
     if yaml is None:
-        raise RuntimeError('pyyaml is required to write the env manifest')
-    manifest = read_manifest(env_dir)
+        raise RuntimeError('pyyaml is required to write the workspace manifest')
+    manifest = dict(current) if current is not None else read_manifest(env_dir)
     if manifest is None:
         raise FileNotFoundError(f'no {MANIFEST_FILENAME} in {env_dir}')
     manifest.update(updates)
+    for key in remove:
+        manifest.pop(key, None)
     manifest['updated_at'] = _now_iso()
     (env_dir / MANIFEST_FILENAME).write_text(yaml.safe_dump(manifest, sort_keys=False), encoding='utf-8')
     return manifest
@@ -260,7 +283,7 @@ def record_ledger_version(env_dir: Path, ledger_version: str) -> dict:
     Raises FileNotFoundError when there is no manifest.
     """
     if yaml is None:
-        raise RuntimeError('pyyaml is required to write the env manifest')
+        raise RuntimeError('pyyaml is required to write the workspace manifest')
     manifest = read_manifest(env_dir)
     if manifest is None:
         raise FileNotFoundError(f'no {MANIFEST_FILENAME} in {env_dir}')
@@ -327,16 +350,13 @@ def check_drift(env_dir: Path) -> list[dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description='Plurai env manifest helper')
+    parser = argparse.ArgumentParser(description='Plurai workspace manifest helper')
     sub = parser.add_subparsers(dest='cmd', required=True)
 
     w = sub.add_parser('write', help='write/refresh the manifest')
     w.add_argument('env_dir', type=Path)
     w.add_argument('--name', required=True)
     w.add_argument('--backend-url')
-    w.add_argument('--env-id')
-    w.add_argument('--scenario-set-id')
-    w.add_argument('--eval-set-id')
     w.add_argument('--corpus-id')
     w.add_argument('--corpus-ids', nargs='*', help='one or more per-tenant corpus ids')
     w.add_argument(
@@ -344,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
         help='JSON list of knowledge bases, each {kb_id, label, corpus_ids:[...], tool} '
         '(one per RAG/SQL tool the agent owns)',
     )
-    w.add_argument('--doc-examples-set-id', help='the /upload-doc-examples backend set id for THIS env')
+    w.add_argument('--doc-examples-set-id', help='the /upload-doc-examples backend set id for THIS workspace')
     w.add_argument('--ledger-version', help='the grounding ledger version the env was pinned to (default: the workdir pin)')
 
     r = sub.add_parser('read', help='print the manifest as JSON')
@@ -358,8 +378,7 @@ def main(argv: list[str] | None = None) -> int:
         kbs = json.loads(args.knowledge_bases) if args.knowledge_bases else None
         m = write_manifest(
             args.env_dir, name=args.name, backend_url=args.backend_url,
-            env_id=args.env_id, scenario_set_id=args.scenario_set_id,
-            eval_set_id=args.eval_set_id, corpus_id=args.corpus_id,
+            corpus_id=args.corpus_id,
             corpus_ids=args.corpus_ids or None,
             knowledge_bases=kbs,
             doc_examples_set_id=args.doc_examples_set_id,

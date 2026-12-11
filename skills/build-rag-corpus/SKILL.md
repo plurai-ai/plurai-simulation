@@ -360,13 +360,13 @@ descriptions of the domain and never customer record text: no names, ids or samp
 <!-- BEGIN shared:stale-handle-test copy: generated from the simulation-generate-suite skill; edit there -->
 **STALE-HANDLE TEST — a recorded corpus id must RESOLVE on this backend before anything reads
 it.** List the recorded ids
-(`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/corpus_coordinate.py"`, plus the env manifest's when
-this repo uses named envs) and call `job_status(id=<id>)` on each: an id
+(`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/corpus_coordinate.py"`, plus the workspace manifest's when
+this repo uses named workspaces) and call `job_status(id=<id>)` on each: an id
 resolves iff `kind == "corpus"` and `status == "done"`. Branch on those two typed fields only —
 a deleted id and a failed build are both `status: failed`, so never on `status` alone, the
 `error` text or an empty `detail`. An id that does not resolve is a stale handle, not a
 recording: keep it as a `.corpus_scope` gloss line and clear it from the live markers and, under
-named envs, from the env manifest's copy through its own writer — that copy wins the resolution
+named workspaces, from the workspace manifest's copy through its own writer — that copy wins the resolution
 order. Never mark it `knowledge_planning: "off"`: the `ground_from` branch passes `off` bases.
 
 ```bash
@@ -406,7 +406,7 @@ host, day = urlsplit(url).hostname or 'an unknown backend', time.strftime('%Y-%m
 with open(workdir / '.corpus_scope', 'a', encoding='utf-8') as scope:
     for corpus_id in sorted(stale):
         scope.write(f'stale: {corpus_id} ({day}) — does not resolve on {host}\n')
-if (workdir / 'plurai.env.yaml').is_file():  # named envs: filter the manifest's OWN ids, keep its live ones
+if (workdir / 'plurai.env.yaml').is_file():  # named workspaces: filter the manifest's OWN ids, keep its live ones
     sys.path.insert(0, f'{plugin}/skills/manage-envs/scripts')
     import env_manifest
     m = env_manifest.read_manifest(workdir)
@@ -738,7 +738,7 @@ line covers (such a file holds in every part).
 
 An older SDK rejects the flag (`unrecognized arguments: --extract-only`). Then run step 1 as
 it stands and read the same numbers off the artifacts it left at `$PLURAI_DIR/rag_corpus/` —
-through `$PLURAI_DIR`, never a relative literal, since under a NAMED ENV it is
+through `$PLURAI_DIR`, never a relative literal, since under a NAMED WORKSPACE it is
 `plurai_sim/envs/<name>` and the Bash tool's cwd is the session directory:
 
 ```bash
@@ -963,10 +963,10 @@ per-scenario `knowledge_plan.yaml`) and, transitively, by `/generate-evals` (the
 backend derives the `knowledge_coverage` + `knowledge_accuracy` pair + `retrieval_recall` /
 `retrieval_precision` bundle ONLY from a knowledge-grounded scenario set —
 `generate_evals_start` has no corpus parameter; it reads the linked
-`scenario_set_id`'s `knowledge_plan.yaml` files). Both read `.knowledge_bases`, which the suite writes
+scenarios commit's `knowledge_plan.yaml` files). Both read `.knowledge_bases`, which the suite writes
 when the build ends (Step 6), so **a scenario set or eval set generated before that is corpus-blind**: zero
-knowledge scenarios, zero retrieval/knowledge evals. This skill regenerates nothing: when `.scenario_set_id`
-or `.eval_set_id` exists, say in one sentence that the next `/simulation-generate-suite` run records the
+knowledge scenarios, zero retrieval/knowledge evals. This skill regenerates nothing: when `.scenario_sha`
+or `.eval_sha` exists, say in one sentence that the next `/simulation-generate-suite` run records the
 corpus and builds the knowledge scenarios and evals from it. NEVER report the corpus as ready to use.
 
 ### Step 7: Surface the summary
@@ -1134,7 +1134,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the

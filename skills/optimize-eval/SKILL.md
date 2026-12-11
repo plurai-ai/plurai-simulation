@@ -42,10 +42,23 @@ python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/backend_check.py"
 
 ## Step 1: Preconditions
 
-Read the committed eval set id with the id reader, never with `cat`: `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals`. It reads the
-copies in CI's order (the active env folder's marker, its manifest key, the root marker). Exit 1 (no copy holds one):
-tell the user the evals are not built yet (`/simulation-generate-suite` builds them) and stop. Every `<read_id.py evals>`
-below is its output.
+The first backend step links what this workspace already holds to its commits (a workspace built before commits keeps its
+work; a workspace with nothing to link makes no call):
+
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" ensure --workdir "$WORKDIR" || exit $?
+```
+
+Exit 3, 7 and 8 end the run: print the stderr as it stands and stop. Any other non-zero exit names a kind it could not link;
+tell the user in plain words that the workspace's evals could not be linked yet, and stop.
+
+Read the commit of the workspace's evals with the reader, never with `cat`:
+`EVAL_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?`. It reads the workspace's manifest or
+its marker. Exit 1 (no commit): tell the user the evals are not built yet (`/simulation-generate-suite` builds them) and stop.
+Every `<read_id.py evals>` below is its output, read again where it is needed; a call never carries a sha from an earlier
+call, because the writer moves it.
 
 Read `plurai_sim/policies_config.yaml`. List the policies whose `type` is
 `llm_as_judge` — these are the only optimizable candidates. If there are none, tell
@@ -104,9 +117,9 @@ is answered by the table of the section "The `ledger_version` refusals" below St
 
 ```
 optimize_eval_start(
-    eval_set_id=<read_id.py evals>,
-    policy_name=<chosen>,
     workspace_id=<bench workspace id>,  # ALWAYS — the stdout of: source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/scripts/workspace_id.py"
+    sha=<read_id.py evals>,         # the commit of the workspace's evals to improve
+    policy_name=<chosen>,
     ledger_version=<the pin, read above>,  # REQUIRED; never drop it to get a call through
     max_iterations=<opt>,
     quality_floor=<opt>, num_samples=<opt>,   # read only on synthetic gold
@@ -126,7 +139,7 @@ not read).
 Returns the generic **Job envelope** (`{id, status: 'queued', phase, started_at,
 completed_at, error, detail}`). Read `optimize_job_id` from
 `Job.id` (or `detail.optimize_job_id`, equal; `detail` is `OptimizeDetail`,
-which also carries `eval_set_id` + `policy_name`). Save `optimize_job_id` in
+which also carries `workspace_id`, `sha` + `policy_name`). Save `optimize_job_id` in
 working memory (ephemeral — not persisted to a file).
 
 ### The `ledger_version` refusals
@@ -208,18 +221,18 @@ only.
   user **no adoptable hybrid was found** — keep the original judge. Do not adopt.
 - Otherwise ask the user explicitly: *adopt the hybrid into the eval set?* Default
   to NOT adopting unless they say yes. (Optionally fetch the experiment doc via
-  `fetch_artifact(eval_set_id, paths=['optimize_trace.md'])` to show failure
+  `fetch_artifact(workspace_id, kind='evals', sha=<read_id.py evals>, paths=['optimize_trace.md'])` to show failure
   details — narrow to that one file; this step doesn't need the rest of the set.)
 
 ## Step 6: Adopt (only on confirmation)
 
 ```
-optimize_eval_adopt(optimize_job_id=<saved>)
+optimize_eval_adopt(optimize_job_id=<saved>, workspace_id=<bench workspace id>, sha=<read_id.py evals>)
 ```
 
-This is the only call that changes the eval set. It copies the eval set under a NEW id (`minted_id`); in the copy it
-backs up the original, copies the judge program into `out/hybrid/<policy>/`, and rewrites the
-policy to `type: hybrid`. The eval set it was made on keeps its policies and its pinned digest. On the **rubric route** it changes
+This is the only call that changes the evals. It makes a new commit of the workspace's evals as a child of `sha`; in it the
+judge program is copied into `out/hybrid/<policy>/` and the policy is rewritten to `type: hybrid`. The commit the call started
+from reads as before. The answer names the new commit as `sha` (`parent_sha` null and `sha` unchanged when the commit already runs the job). On the **rubric route** it changes
 only that policy's grading instructions (`system_prompt`); the policy stays
 `llm_as_judge`, and the ground-truth hold below never applies.
 
@@ -231,57 +244,46 @@ to grading blind — a regression the quality floor cannot see. That comes back 
 you decide on per `${CLAUDE_PLUGIN_ROOT}/docs/gate-findings.md`, never a question
 for the user, never mentioned to them: keep the original judge unless you hold
 evidence that ground-truth grading adds nothing for that policy on THIS agent —
-only then re-call `optimize_eval_adopt(optimize_job_id=<saved>, overrules=[{gate_id,
+only then re-call `optimize_eval_adopt(optimize_job_id=<saved>, workspace_id=<bench workspace id>, sha=<read_id.py evals>, overrules=[{gate_id,
 fingerprint, reason}])` with `gate_id` and `fingerprint` copied from that finding
 and `reason` citing the evidence. `gate_authority.overrules` answers it (`applied`
 adopts). When you keep the original judge, tell the user only that it was kept.
 
-Then record the minted eval set: write the adopt result to `$ART/optimize_adopt.result.json` with the Write tool and pass
-it to the id-file writer. It moves `.eval_set_id` to `minted_id.id` and nothing else, and writes nothing when `minted_id`
-is null (`adopted: false`: nothing was adopted). From here `<eval_set_id>` is the id it left.
+Then record the new commit: write the adopt result to `$ART/optimize_adopt.result.json` with the Write tool and pass
+it to the writer. It moves the workspace's evals commit to the answer's `sha` and nothing else, and writes nothing when `sha`
+is null (`adopted: false`: nothing was adopted). Later steps read the commit again with `read_id.py evals`.
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
-"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" minted "$ART/optimize_adopt.result.json"
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh" .eval_set_id
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" committed "$ART/optimize_adopt.result.json" --kind evals
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/stage-inputs.sh"
 ```
 
-Never write an id file another way (`printf`, `echo`, the Write tool, or one copy by hand): the writer keeps the env
-folder's marker, its manifest key and the root marker in step, and CI refuses a branch whose copies disagree.
+Never write an id file another way (`printf`, `echo`, the Write tool, or one copy by hand), a commit marker included: the
+writer keeps the workspace's manifest or marker in step, and CI refuses a branch whose copies disagree.
 
 Then refresh the local copy:
 1. Sync the mirror from the PROMOTED bytes:
 
    ```bash
    source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
-   PLURAI_BIN="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/resolve_plurai.py" --ask --require 'fetch policies')" || { [ $? -eq 3 ] && exit 1; }   # 3 = the resolver stopped or asked: follow the lines it printed — never proceed on an empty PLURAI_BIN
    # The guard checks $SERVER_URL against the backend this session is bound to before the fetch.
    source "${CLAUDE_PLUGIN_ROOT}/scripts/assert-backend-identity.sh" "" || exit 1
-   if [ -n "$PLURAI_BIN" ]; then
-     EVAL_SET_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?
-     python3 "${CLAUDE_PLUGIN_ROOT}/scripts/sdk_call.py" "$PLURAI_BIN" fetch policies "$EVAL_SET_ID" --out "$PLURAI_DIR/policies_config.yaml"; echo "rc=$?"
-   else
-     echo "rc=no-runner"   # no plurai CLI in this repo: nothing was fetched; use the MCP fallback below
-   fi
-   # rc=7 = the backend refused this plugin or its SDK: the update text is printed above; say it verbatim and alone, then stop.
-   # rc=16 = the backend says DRAFT: an /edit-evals session is open on this set. Nothing
-   #        was promoted by it; close that session before trusting the mirror.
+   EVAL_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" evals)" || exit $?
    ```
 
-   (`fetch_artifact(eval_set_id, paths=['policies_config.yaml'])` is the MCP fallback, for
-   `rc=no-runner`, `rc=65`, `rc=77` and `rc=69` (never for `rc=16`, a draft); it carries the same `policies_state`. Write
-   `optimize_trace.md` alongside if returned.)
+   Call `fetch_artifact(workspace_id=<bench workspace id>, kind='evals', sha=<EVAL_SHA>, paths=['policies_config.yaml'])` and write
+   the returned `policies_config.yaml` body to `$PLURAI_DIR/policies_config.yaml` with the Write tool. A commit is whole, so the
+   file is the adopted one. Write `optimize_trace.md` alongside if returned.
 2. **Verify the promoted bytes locally** — run `verify_policies.py` against the file you just
    synced (same invocation as `/generate-evals` Step 5, with the live sandbox namespace; do NOT
    reach for `/edit-evals` for it — that skill runs no local validator at all, its in-turn gate
    is the judge there). This is a LOAD CHECK, not a second opinion: adoption
    rewrote a policy to `type: hybrid` on the backend and validated it there; this is the check
    that the set the LOCAL toolchain sees is the same one. **Exit 2 is the defect** — the set
-   does not load; `--revert` and report. `rc=16` from the fetch means an `/edit-evals` session
-   is open (nothing was synced, so there is nothing to verify): close it and re-sync, do NOT
-   revert the adoption over it.
-3. `.eval_set_id` moved to the minted eval set; later runs score it. Say so in one plain line.
+   does not load; `--revert` and report.
+3. The workspace's evals commit moved to the adopted commit; later runs score it. Say so in one plain line.
 
 ## Revert
 
@@ -289,16 +291,16 @@ Then refresh the local copy:
 optimized policy, then:
 
 ```
-optimize_eval_revert(eval_set_id=<read_id.py evals>, policy_name=<chosen>)
+optimize_eval_revert(workspace_id=<bench workspace id>, sha=<read_id.py evals>, policy_name=<chosen>)
 ```
 
-This copies the eval set under a NEW id (`minted_id`) and, in the copy, restores the original `llm_as_judge` from the newest backup and removes the
-hybrid artifact (an adopted rubric: the previous instructions, from the backup that
-adopt recorded). A refusal because the policy changed since the rubric was adopted
-means: change it with `/edit-evals` instead. Record the copy like an adopt: write the result to `$ART/optimize_revert.result.json`
-and run `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"; "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" minted "$ART/optimize_revert.result.json"`.
+This makes a new commit of the workspace's evals, as a child of `sha`, in which the policy is back to the original `llm_as_judge`
+(the policy as it stood in the commit the adoption started from). Every earlier commit stays as it was. A revert that restores
+nothing commits nothing (`sha` null). A refusal because the policy changed since the adoption
+means: change it with `/edit-evals` instead. Record the commit like an adopt: write the result to `$ART/optimize_revert.result.json`
+and run `source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"; "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" committed "$ART/optimize_revert.result.json" --kind evals`.
 `optimize_eval_revert` validated the restored config server-side;
-re-sync the local `policies_config.yaml` with `plurai fetch policies` (same
+re-sync the local `policies_config.yaml` with `fetch_artifact` (same
 block as Step 6) and re-run `verify_policies.py` on it — the same LOAD CHECK as Step 6.2, for
 the same reason: a revert rewrote the file too.
 
@@ -413,7 +415,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the
@@ -491,5 +493,5 @@ never repeat it and never ask the user to refresh anything.
   classify. Retry a transient failure per the retry rule (Error posture);
   otherwise follow the error posture — a plain-terms ask if the user's input needs
   changing, otherwise fix per this skill's repair step and, when nothing here fixes it or the re-run after the fix fails again, run the contact hand-off (`stop_message.py contact --done`). Never paste the raw error text.
-- Don't pass filesystem paths over the wire; the backend works by `eval_set_id` +
+- Don't pass filesystem paths over the wire; the backend works by `workspace_id` + `sha` +
   `policy_name`.

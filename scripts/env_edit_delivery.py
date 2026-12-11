@@ -4,7 +4,7 @@
 A session opened on a pinned grounding ledger version holds the config as a file it may patch. When the backend
 commits it, `end_edit_session` returns the patched `config_yaml` and a `delivery`: the grounding job that consolidates
 the delivery, the package version it made, and the SHA-256 of the config bytes it delivered. The skill writes
-`config_yaml` to the active env's `plurai.config.yaml`, and this script checks that file against the delivered hash
+`config_yaml` to the active workspace's `plurai.config.yaml`, and this script checks that file against the delivered hash
 before it remembers the package version and the job. A config retyped with one byte changed is refused here, so the
 next delivery never builds on a package whose config the file no longer matches.
 

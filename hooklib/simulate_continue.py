@@ -505,7 +505,7 @@ def boundary_step(stage: str) -> str:
         return ''
     return (f'first run the "Stage boundary" step of {_SKILL} for {stage} (it adopts a newer settled grounding version, or prints '
             'ADOPT=none and changes nothing). Write no text before the stage\'s invocation: the boundary step and the stage '
-            'start are silent. Then ')
+            'start are silent. The one exception is the line the step\'s `say` command prints. Then ')
 
 
 #: The flow-window command whose hand-off ends each stage (``STAGE_OF_COMMAND`` turned around).

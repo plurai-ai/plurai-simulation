@@ -633,7 +633,7 @@ def render_knowledge_md(spec: dict) -> list[str]:
     reach = block.get("knowledge_reach") if isinstance(block.get("knowledge_reach"), dict) else {}
     if not isinstance(reach.get("by_document"), dict):
         _warn("render_suite: knowledge.knowledge_reach carries no `by_document` — the Scenarios and Evals columns render "
-              "'—'. Copy detail.dataset_metadata.knowledge_reach off get_artifact_meta(id=<scenario_set_id>) verbatim.")
+              "'—'. Copy detail.dataset_metadata.knowledge_reach off get_artifact_meta(workspace_id=<workspace id>, kind='scenarios', sha=<the final scenarios commit>) verbatim.")
     evals = {str(e.get("id")) for e in spec.get("evals") or []}
     graders = [str(g) for g in block.get("graders") or []]
     unknown = [g for g in graders if evals and g not in evals]
@@ -789,7 +789,7 @@ _FLAGGED_EVALS = "flagged_evals.json"
 
 def mark_flagged_evals(spec: dict, art: Path) -> None:
     """Carry ``art/flagged_evals.json``'s ``policies`` on the spec as ``flagged_evals`` — only when the file is this
-    suite's final set (``scenario_set_id``): a file another build left is read as none. Never authored."""
+    suite's final set (its ``scenario_sha`` is the suite's ``scenario_set_id``): a file another build left is read as none. Never authored."""
     spec.pop("flagged_evals", None)
     path = art / _FLAGGED_EVALS
     if not path.is_file():
@@ -800,7 +800,7 @@ def mark_flagged_evals(spec: dict, art: Path) -> None:
         _warn(f"render_suite: {path} unreadable — no eval flagged for improvement")
         return
     if isinstance(doc, dict) and isinstance(doc.get("policies"), dict) and doc["policies"] \
-            and str(doc.get("scenario_set_id") or "") == str(spec.get("scenario_set_id") or "-"):
+            and str(doc.get("scenario_sha") or "") == str(spec.get("scenario_set_id") or "-"):
         # `rulings` is audit prose for the next build's eval generation, never suite content.
         spec["flagged_evals"] = {p: ({k: v for k, v in e.items() if k != "rulings"} if isinstance(e, dict) else e)
                                  for p, e in doc["policies"].items()}
@@ -941,7 +941,7 @@ def render_scenario_detail_md(s: dict) -> str:
         _warn(
             f'render_suite: scenario {s.get("id", "?")} has no \'ground_truth\' — the page ships with no statement '
             "of what the judges grade. Copy scenario.scenario_target VERBATIM from scenario.yaml "
-            "(get_scenario(<scenario_set_id>, scenario_name=<name>), or get_artifact_meta's "
+            "(get_scenario(<the final scenarios commit>, scenario_name=<name>), or get_artifact_meta's "
             "detail.scenarios[].scenario_target); never paraphrase it."
         )
     if s.get("world_state_note"):
@@ -1061,7 +1061,7 @@ def _normalize_spec(spec: dict) -> None:
 _WALK_FIELDS = ("likelihood", "complexity", "complexity_unit")
 
 #: Where the numbers actually live, named in both messages so the fix needs no lookup.
-_WALK_SURFACE = "get_artifact_meta(id=<scenario_set_id>) -> detail.scenarios[]; job_status / GET /jobs/{id} does NOT carry it"
+_WALK_SURFACE = "get_artifact_meta(workspace_id=<workspace id>, kind='scenarios', sha=<the final scenarios commit>) -> detail.scenarios[]; job_status / GET /jobs/{id} does NOT carry it"
 
 
 def _warn_unpopulated(present: list[dict]) -> None:

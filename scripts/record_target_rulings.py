@@ -10,7 +10,7 @@ tells the author not to require it and has the auditor block a target that does,
 
     record_target_rulings.py --variables plurai_sim/scenario_variables.yaml \
         --audit <run dir>/red_cell_audit.json --scan-contract plurai_sim/artifacts/scan_contract.json \
-        --source "red-cell audit, set <scenario_set_id>" [--prd plurai_sim/simulation_prd.md]
+        --source "red-cell audit, set <scenario sha>" [--prd plurai_sim/simulation_prd.md]
 
 `--audit` is a run's typed audit (`red_cell_audit.py`) or a JSON list of rows (or `-` for stdin). Only `defect_surface:
 target_clause` rows whose verdict is `FALSE RED`, or `UNOBSERVABLE` (a warning triage confirming a

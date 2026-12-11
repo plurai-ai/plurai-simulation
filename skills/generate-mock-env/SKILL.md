@@ -2,7 +2,7 @@
 name: generate-mock-env
 user-invocable: false  # internal building block of the simulation-* product commands; hidden from the / menu (still model-invocable)
 description: >-
-  Generate and deploy the agent's mock environment with a backend job, then store its env_id and mock url. Normally invoked by /simulation-generate-suite; run alone to rebuild the world after /simulation-scan-agent.
+  Generate and deploy the agent's mock environment with a backend job, then record its commit and mock url. Normally invoked by /simulation-generate-suite; run alone to rebuild the world after /simulation-scan-agent.
 ---
 
 # Generate Mock Environment
@@ -12,13 +12,13 @@ You are the LOCAL Claude Code agent. `/simulation-scan-agent` has produced `plur
 ```
 ┌── customer's machine (you) ──────────────────────────────────┐
 │  1. Read inputs from plurai_sim/.                            │
-│  2. MCP: generate_env_start(...) → env_session_id (queued)   │
-│  3. poll_job.sh <env_session_id>, then job_status once       │
+│  2. MCP: generate_env_start(...) → env_job_id (queued)       │
+│  3. poll_job.sh <env_job_id>, then job_status once           │
 │     → render a plain progress line on each phase change.     │
 │  4. On status='done':                                         │
-│     → join mock_service_url to $SERVER_URL (the whole base)   │
-│       and save it to plurai_sim/.mock_service_url.            │
-│     → write_id_file.py created → .env_id (+ env manifest).    │
+│     → build /mock/<workspace>/<env sha>/ on the backend base, │
+│       wake it, save it to plurai_sim/.mock_service_url.       │
+│     → write_id_file.py committed → env sha (manifest or marker).│
 │     → hand off to /simulation-generate-suite.                │
 └─────────────────────────────────────────────────────────────┘
                                   ▲
@@ -29,7 +29,7 @@ You are the LOCAL Claude Code agent. `/simulation-scan-agent` has produced `plur
 │    generate_env_start → starts the env generation job         │
 │      (generator + pytest repair loop)                         │
 │    job_status → returns current job state                     │
-│    undeploy_env → tears down deployed subprocess (explicit)   │
+│    health call on /mock/<workspace>/<sha>/ → starts the mock   │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -63,31 +63,31 @@ python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/backend_check.py"
 3. **`plurai_sim/plurai.config.yaml` and `plurai_sim/simulation_prd.md` exist.** They're the outputs of `/simulation-scan-agent`. If either is missing, STOP and tell the user to run `/simulation-scan-agent` first.
 4. **`plurai_sim/test_mock_contract.py` is optional.** If present, the backend's generator uses it to drive a pytest repair loop. If absent, the generator skips the verification phase.
 
-## Step 0 gate: an env already exists → DEPLOY it, don't build a second one
+## Step 0 gate: an env already exists → WAKE its mock, don't build a second one
 
-Before anything else, look for a stored env id — `$WORKDIR/.env_id`, `$WORKDIR/.mock_session_id`, or
-the active manifest's `env_id`. If one exists, the mock DEFINITION is already on the backend and
-`deploy_env(env_id=<id>)` revives it under the same stable URL in seconds (then Step 6.6). Do that instead of
-generating; nothing on this side dedupes generation, so a second `generate_env_start` leaves the
-first mock deployed and holding its port forever. Generate a replacement only after
-`undeploy_env(env_id=<old>)` — and only when the stored world is genuinely wrong for the current
-inputs (its `plurai.config.yaml` / `simulation_prd.md` changed). If its answer has
-`generation_in_flight: true`, the undeploy did not stop that generation: cancel it with
-`delete_artifact(id=<old>)` first (see the regenerate rule under Hard rules).
+Before anything else, link what this workspace already holds and look for an env commit:
 
-**Deploy only an env this project generated.** An env id comes from this workdir's own record
-(`$WORKDIR/.env_id`, `$WORKDIR/.mock_session_id`, the active manifest) and nowhere else. An env
-that `list_artifacts(kind="env")` shows is NOT such a record: the workspace is shared, and an
-env with a matching schema was generated for some other project or run. Never pick one from that
-listing, by schema match or any other test, and never `deploy_env` or write `.env_id` for it. With
-no record on disk, generate.
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" ensure --workdir "$WORKDIR" || exit $?
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" env --absent NONE || exit $?
+```
 
-One exception to the plain deploy: when `job_status(id=<id>)` reads `detail.serves_previous_commit: true`,
-the live mock is the env as it was before its last `/edit-env` commit (that commit's redeploy failed;
-`detail.last_deploy_error` says why), and `deploy_env` would hand it back unchanged. Fix that cause (when it
-names a slow-starting mock, follow the remedy it quotes), then `undeploy_env(env_id=<id>)` +
-`deploy_env(env_id=<id>)`, silently: it is a deploy fault on our side, never a failure of the customer's
-agent.
+`ensure` is the first backend step of this flow: it hands the backend the ids a workspace holds in place of commits and writes back the commits they
+became. Its exits 3, 7 and 8 are printed as they came and stop the flow; any other non-zero exit names the kind it could not link: say that
+in plain words and stop.
+
+When `read_id.py` prints a sha, the env is already on the backend as a commit and its mock runs at `/mock/<workspace id>/<env sha>/`. A
+health call starts that mock in seconds (Step 5.5 builds the URL and makes the call), so skip generation and go to Step 6.6. Nothing on this
+side dedupes generation: a second `generate_env_start` that omits the `sha` of an existing env is refused, and one that sends it adds a
+commit on top of the first. Generate again only when the stored world is genuinely wrong for the current inputs (its
+`plurai.config.yaml` / `simulation_prd.md` changed), and then send the sha (Step 3).
+
+**Wake only an env this workspace holds.** The env commit comes from this workdir's own record (`read_id.py env`) and nowhere else. An
+env that `list_artifacts(kind="env")` shows is NOT such a record: the backend is shared, and an env with a matching schema was generated for
+some other project or run. Never pick one from that listing, by schema match or any other test, and never write a sha for it. With no
+record on disk (`NONE`), generate.
 
 ## Step 0 gate: nothing to mock → skip WITHOUT asking
 
@@ -114,15 +114,15 @@ backend is REQUIRED for scenario/eval generation for every agent shape, tools or
 
 The skill takes one optional argument: the path to `plurai_sim/`. If not provided, resolve it with
 the shared resolver — **never** with a hand-rolled `for candidate in plurai_sim …` loop: that loop
-yields a RELATIVE `plurai_sim/` and is not named-env aware, so on a repo using named envs it lands
+yields a RELATIVE `plurai_sim/` and is not named-workspace aware, so on a repo using named workspaces it lands
 one directory above the real workdir (`plurai_sim/` instead of `plurai_sim/envs/<name>/`), which is
-where the SDK reads `.run_mode`, `.env_id` and `.mock_service_url` from.
+where the SDK reads `.run_mode` and `.mock_service_url` from.
 
 ```bash
-source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"   # ABSOLUTE, named-env aware $PLURAI_DIR / $WORKDIR / $ART
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"   # ABSOLUTE, named-workspace aware $PLURAI_DIR / $WORKDIR / $ART
 [ -f "$PLURAI_DIR/plurai.config.yaml" ] && [ -f "$PLURAI_DIR/simulation_prd.md" ] \
   && echo "using $PLURAI_DIR" || echo "no plurai_sim inputs at $PLURAI_DIR"
-for f in .env_id .mock_session_id .document_fields test_mock_contract.py envs; do [ -e "$PLURAI_DIR/$f" ] && echo "$f=present" || echo "$f=ABSENT"; done   # ABSENT is normal; never probe with ls
+for f in .env_sha .document_fields test_mock_contract.py envs; do [ -e "$PLURAI_DIR/$f" ] && echo "$f=present" || echo "$f=ABSENT"; done   # ABSENT is normal; never probe with ls
 ```
 
 If the skill was given an explicit path argument, use it verbatim instead (make it absolute first).
@@ -267,6 +267,7 @@ Call the MCP tool:
 
 ```
 generate_env_start(
+    sha=<the env sha read_id.py env prints; omit when it prints NONE, the first env of the workspace>,
     plurai_config_yaml=<full text of plurai_sim/plurai.config.yaml>,
     simulation_prd_markdown=<full text of plurai_sim/simulation_prd.md>,
     test_source=<full text of plurai_sim/test_mock_contract.py; None when absent>,
@@ -275,6 +276,10 @@ generate_env_start(
     ledger_version=<the pin that `grounding_mirror.py pinned` prints>,  # REQUIRED when the tool list names it; omit otherwise
 )
 ```
+
+**`sha` — the env commit this generation builds on.** The first env of a workspace sends none. A workspace that already holds an env
+(Step 0 printed a sha) sends it; without it the backend refuses the call, and with a sha it does not know it refuses that too. Read it with
+`read_id.py env`; never remember it from an earlier step.
 
 **`scan_contract_upload_id` — the corpus claims the seeded world must not contradict.** Pass the
 SAME id the later `generate_scenarios_start` / `generate_evals_start` calls use; the ids are
@@ -308,18 +313,18 @@ The response is a generic **Job envelope** (every backend job kind reports
 through this single shape now):
 
 ```yaml
-id: <uuid>                 # this IS the env_session_id / env_id
+id: <uuid>                 # the env generation job's id
 status: queued             # queued | running | done | failed
 phase: queued              # free-form generation sub-state (see Step 4)
 started_at: <float>
 completed_at: null
 error: null
 detail:                    # kind-specific typed payload
-  env_id: <uuid>           # == id
+  sha: <40 hex>            # the env commit the job adds when it lands (set once the job is done)
 ```
 
-**Save `id` (the env_session_id).** Every poll + the eventual end call need
-it. (`detail.env_id` mirrors `id`.)
+**Save `id` (the job id).** Every poll needs it; this snippet's own variable carries it within the step. The env itself is named
+by the commit the job lands: Step 5 writes it with the id-file writer, and every later step reads it from the workspace.
 
 If the call raises `ValueError("env_jobs_workspace_root is not configured...")`, the backend doesn't have env-gen enabled — this is not fixable from the customer side: run the contact hand-off (`stop_message.py contact --done`). Don't retry; it won't resolve on its own.
 
@@ -348,7 +353,7 @@ cadence is MINUTES, not seconds (see `${CLAUDE_PLUGIN_ROOT}/docs/polling-cadence
 read:
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/poll_job.sh" <env_session_id>
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/poll_job.sh" <env_job_id>
 ```
 
 **Call this with a Bash `timeout` of `600000`** — the harness default is 120 000 ms, which kills the script 420 s inside its own budget and looks exactly like a wedged backend.
@@ -361,7 +366,7 @@ normal shape of a healthy job, not a stall signal** — re-invoke and keep waiti
 It returns when the job is terminal; then read it ONCE through MCP for the full envelope:
 
 ```
-job_status(id=env_session_id)   # → render the terminal result
+job_status(id=env_job_id)   # → render the terminal result
 ```
 
 Exit codes: `0` done · `13` failed · `15` **an id the backend does not know** (re-check / re-launch
@@ -374,33 +379,33 @@ one of `queued | running | done | failed`; the env generation sub-state
 field, and the env-specific fields live under `detail`:
 
 ```yaml
-id: <uuid>                 # the env_session_id / env_id
+id: <uuid>                 # the job id
 status: queued | running | done | failed
 phase: queued | generating | verifying | deploying | done | failed
 started_at: <float>
 completed_at: <float | null>
 error: <str | null>        # only set on failed
 detail:                    # env-specific fields
-  env_id: <uuid>           # == id
+  sha: <40 hex>            # the env commit this job landed (done jobs)
   iteration: <int>         # pytest repair iteration; 0 during initial generation
   last_pytest_output: <str | null>   # tail of most recent pytest; null if none yet
-  mock_service_url: <str | null>      # populated when deployed — a server-RELATIVE /mock/<id>/ path
+  mock_service_url: <str | null>      # populated when deployed — a server-RELATIVE /mock/<workspace>/<sha>/ path
   deployed: <bool>         # read live off the EnvStore (gated on subprocess liveness)
   last_deploy_error: <str | null>
   smoke_contract_status: <str>         # env-contract report verdict, read fresh off disk on EVERY read — deployed or not
-  smoke_contract_verdict: pending | not_blocking | blocking | not_run | missing   # that line as a type; also on the deploy_env result
-  verification: passed | partial | failed | not_run   # contract tests; also on the deploy_env result
+  smoke_contract_verdict: pending | not_blocking | blocking | not_run | missing   # that line as a type
+  verification: passed | partial | failed | not_run   # contract tests
   verification_detail: <str>          # one line: partial = none failed, some could not run on the backend
   elapsed_seconds: <float>            # wall seconds since the job started
   seconds_since_last_activity: <float>  # seconds since the job last emitted progress
-  serves_previous_commit: <bool>      # the live mock is the env BEFORE its last /edit-env commit (that redeploy failed)
+  serves_previous_commit: <bool>      # the live mock is the env BEFORE its last /edit-env commit (that mock start failed)
   gate_authority: <block | null>      # INTERNAL: the gate findings this env shipped or was held with
 ```
 
 Read the phase from `phase` (not `status`) for the progress label; the env
 fields (`iteration`, `last_pytest_output`, `mock_service_url`, `deployed`,
 `last_deploy_error`) all live under `detail`.
-A "done but not deployed → redeploy vs regenerate" decision reads
+A "done but the mock did not start → wake it vs regenerate" decision reads
 `status == 'done'` + `detail.deployed == false` + `detail.last_deploy_error`.
 
 **`detail.gate_authority` and a withheld deploy are internal; read them, never render them.**
@@ -410,7 +415,7 @@ env that shipped. An invariant one held work back, and `draft_ref` names the env
 - `status='done'`, `deployed == false`, and an `invariant` finding whose `subject` is
   `scenario_state_schema.yaml`: the auto-deploy was withheld because scenario generation would
   refuse this env. Follow its `remedy`: repair the schema in an `/edit-env` session (its commit
-  redeploys); never `deploy_env` it as-is to move on.
+  starts a new mock); never serve it as-is to move on.
 - `status='failed'` with an invariant finding: no per-tool record loaded. Follow its `remedy`: fix
   the tool descriptors its errors point at when they are this repo's input, else regenerate once
   silently; failing again: run the contact hand-off (`stop_message.py contact --done`).
@@ -418,7 +423,7 @@ env that shipped. An invariant one held work back, and `draft_ref` names the env
 `status='done'`, `deployed == false` and `detail.smoke_contract_verdict == 'blocking'`: the auto-deploy
 was withheld because the mock failed env-contract checks, listed in `detail.last_deploy_error`. When
 they name a mock defect, they feed the world's ONE `/edit-env` round (`/simulation-generate-suite`
-Step 0c): open it with those lines; its commit redeploys. With no commit, `deploy_env(env_id=<id>)`
+Step 0c): open it with those lines; its commit starts a new mock. With no commit, the health call of Step 5.5
 brings the world up as-is. Either way the checks still failing are a named risk, and the flow goes on
 to Step 5; never ask, never loop.
 
@@ -483,60 +488,52 @@ If `status='failed'`, read the `error` field YOURSELF to classify — never show
   - `port allocation failed: ...` — backend's port range is exhausted; not fixable from here, and not a fault Plurai must look at: run the unavailable stop (`stop_message.py unavailable --done`). A job envelope that carries the typed `unavailable` block renders the same stop through `refusal --refusal`.
   - `mock service ... did not pass healthcheck within 30s` — the generated mock crashed on startup; `error` includes the stderr tail. Read the tail yourself to classify; the mock is generated fresh each run, so retry once, silently (undeploy the failed id, then `generate_env_start` again); if it fails again, nothing here fixes it: run the contact hand-off (`stop_message.py contact --done`). Don't show the stderr.
   - `RuntimeError: ...` from the generator — usually a provider 5xx or timeout, already retried inside the job: do not retry. No repair step here: run the contact hand-off (`stop_message.py contact --done`).
-  - `cancelled before completion` — the generation was stopped before it finished: `delete_artifact` was called on the id, or the backend shut down mid-run. `undeploy_env` never causes this, because it does not touch a running generation. Not a real failure. Say plainly that the job was cancelled and ask whether to start a fresh one.
+  - `cancelled before completion` — the generation was stopped before it finished: `cancel_job` was called on the job, or the backend shut down mid-run. Not a real failure. Say plainly that the job was cancelled and ask whether to start a fresh one.
 
-### Step 5: Save the mock service URL
+### Step 5: Record the env commit
 
-On `status='done'`, write the RESOLVED absolute URL (Step 5.5) to `<plurai_dir>/.mock_service_url` (one line, no trailing newline). This file is the contract between `/generate-mock-env` and `/simulation-run` (Step 0 in that skill reads it; Step 3 passes it to `plurai-run-simulation`):
-
-```
-http://backend.example.com:8217
-```
-
-**Don't `git add` it** — it's a per-run artifact tied to one backend job, not project state. Nothing to edit in any `.gitignore`: the repo-root managed block (`/simulation-scan-agent` Step 5) ignores it already, as machine-local runtime state. If the repo's block is missing or its BEGIN line carries an older rev, re-run `/simulation-scan-agent` Step 5.
-
-**Also record the env id — this is the handle everything downstream re-deploys by.** The `env_session_id` the Job envelope returned IS the persistent `env_id`, and the mock DEFINITION lives durably on the backend, so this file is what lets `/simulation-generate-suite` Step 0c re-deploy the existing world in seconds instead of paying for a second generation. The id-file writer reads the done env job itself and writes `.env_id`; in a named-env repo (`plurai_sim/envs/` exists, the env can be re-activated later) it records the id and `backend_url` in the active env's manifest too. It resolves the workdir itself — the harness resets the shell between Bash calls, so a `$WORKDIR` set in an earlier snippet is EMPTY here:
+On `status='done'` the job has added a commit to the workspace's env and names it in `detail.sha`. The id-file writer reads the done job
+itself and writes that sha where the workspace holds it: the manifest of a named workspace (`plurai_sim/envs/` exists), the marker
+`.env_sha` of the default one. It resolves the workdir itself — the harness resets the shell between Bash calls, so a `$WORKDIR` set in an
+earlier snippet is EMPTY here:
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-plurai-urls.sh" || exit 1   # $SERVER_URL — the configured backend
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" job_status '{"id": "<env_session_id>"}' \
-  | "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" created --kind env --backend-url "$SERVER_URL" -
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_call.py" job_status '{"id": "<the env generation job id>"}' \
+  | "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/write_id_file.py" committed --kind env --backend-url "$SERVER_URL" -
 ```
 
-`.mock_session_id` (below) carries the same value and stays for the teardown path in the failure table; **`.env_id` is the canonical handle** — `/simulation-generate-suite` Step 0c re-deploys from it, `/manage-envs` re-materialises it on an env switch, and `/edit-env` and `/analyze-traces` check it before falling back to the manifest / `list_artifacts`. See the `manage-envs` skill for the layout + resolver.
+The writer is the one place a sha is written; never write `.env_sha` or a manifest key by hand. A done job with no `detail.sha` was not
+started for a workspace's history: the writer refuses it and says so; pass `workspace_id` on the generation call (Step 3). The commit is
+what `/simulation-generate-suite`, `/manage-envs`, `/edit-env`, `/generate-evals` and `/generate-scenarios` read afterwards, through
+`read_id.py env`.
 
-### Step 5.5: Join the mock path to the resolved server base
+### Step 5.5: Build the mock address and wake the mock
 
-`detail.mock_service_url` is a server-RELATIVE path: `/mock/<env_session_id>/`.
-The backend deliberately never mints a client-reachable absolute URL — behind a
-fronting router it cannot know one; YOU hold that knowledge, as the configured
-backend (the saved login's url). Resolve before saving:
+A mock runs one commit of the env at `<backend>/mock/<workspace id>/<env sha>/`. The backend never mints a client-reachable
+absolute URL (behind a fronting router it cannot know one); `artifact_link.py` joins the path to the configured backend, the whole
+base with its path prefix, and writes `<plurai_dir>/.mock_service_url` (one line, no trailing newline). This file is the contract
+between `/generate-mock-env` and `/simulation-run` (Step 0 in that skill reads it; Step 3 passes it to `plurai-run-simulation`):
 
-1. Base = `SERVER_URL`:
-   `source "${CLAUDE_PLUGIN_ROOT}/scripts/assert-backend-identity.sh" '<backend_identity() object>' || exit 1`.
-   It sources the resolver for you, so `SERVER_URL` still comes from
-   the configured backend (the saved login's url, minus a trailing `/mcp`). **The `|| exit 1` is load-bearing**: the
-   resolver exports `SERVER_URL` BEFORE it refuses a non-loopback base with no
-   bearer, so a step that sources it bare saves a URL the run cannot reach and
-   hides the remediation the resolver just printed. **Call `backend_identity()`
-   and paste its object** — the URL written below is read back as fact by
-   `/simulation-run` and `/simulation-diagnose`, so this is the one step where an
-   ambient host becomes a persisted one; the same call also arms
-   `$PLURAI_DIR/.backend_identity` for every later helper in this session.
-2. Save `${SERVER_URL%/}<detail.mock_service_url>` — the WHOLE base, trailing
-   slash trimmed, joined with the relative path, **path prefix included**. A base
-   is not always just a scheme and a host: behind a fronting router it carries a
-   versioned prefix like `/v1/tenants/acme`. Rebuild the URL from scheme+host
-   alone and that prefix is gone, so every mock request 404s at the router.
-3. If `detail.mock_service_url` is NOT a leading-`/` relative path (e.g. an
-   absolute `http(s)://...` URL), the backend predates server-relative mock paths — **surface an
-   error and STOP; do not save.** Treat it as a fault on our side: run the contact hand-off (`stop_message.py contact --done`); the backend needs
-   an update to a build that returns a relative path; a silently-saved absolute would mask the
-   version skew.
+```bash
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/assert-backend-identity.sh" '<backend_identity() object>' || exit 1
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/artifact_link.py" mock-url --workdir "$WORKDIR" --write --wake
+```
 
-The resolved URL rides the backend's `/mock` reverse proxy, so
+**Call `backend_identity()` and paste its object** into the identity assertion: the URL written here is read back as fact by
+`/simulation-run` and `/simulation-diagnose`, so this is the one step where an ambient host becomes a persisted one; the same call also
+arms `$PLURAI_DIR/.backend_identity` for every later helper in this session. The `|| exit 1` is load-bearing: the resolver exports
+`SERVER_URL` BEFORE it refuses a non-loopback base with no bearer.
+
+- **exit 0** — the URL is written and the health call answered `ok`: the mock is up.
+- **exit 1** — the workspace names no env commit (Step 5 did not run), or the mock did not answer `ok`. Make the call once more; if it still
+  fails, nothing here fixes it: run the contact hand-off (`stop_message.py contact --done`).
+
+The URL rides the backend's `/mock` reverse proxy, so
 `plurai-run-simulation` reaches the mock from any machine the diagnostic URL
 works from — same-machine and cross-machine alike, no tunnel, no loopback
 caveat. On a hosted backend the customer must be logged in
@@ -557,14 +554,9 @@ evals that actually ship. (The env-gen smoke scenarios from Step 6 are
 an inline preview only — they are not run client-side.)
 
 Next step:
-  → /simulation-generate-suite — it re-deploys this world by id in
+  → /simulation-generate-suite — it wakes this world's mock in
     seconds, then builds and qualifies the suite on it.
-
-When you're done, ask me to remove the deployed environment; that
-frees the mock service and its port.
 ```
-
-Save the `env_session_id` to `<plurai_dir>/.mock_session_id` so a manual teardown call (or a future iteration of this skill) can target the right session. One line, no trailing newline.
 
 ### Step 5.7: Pre-warm the dimension-graph cache (background, fire-and-forget)
 
@@ -610,9 +602,9 @@ If the call raises (e.g., the backend isn't scenario-storage-configured), log it
 
 ### Step 6: Retrieve env-gen outputs (state schema + smoke preview)
 
-Once the URL is saved, the final **Job envelope** was already returned by the last `job_status(id=env_session_id)` call when `status='done'` — read `detail.scenario_state_schema_yaml`, `detail.smoke_scenarios`, and `detail.smoke_scenarios_dropped` from that response (the env summary fields all ride `detail`). `detail.smoke_scenarios` maps `{scenario_name: {filename: contents}}` for each Tier 2 smoke scenario the backend produced (default: 2 scenarios). The mock subprocess remains deployed until you explicitly call `undeploy_env(env_id=<saved>)` (SIGTERM + grace + SIGKILL, freeing its port) — ending an env no longer auto-undeploys. The env *definition* persists, so the mock is re-deployable any time via `deploy_env(env_id=<saved>)` under the **same stable `/mock/<env_id>/` URL** (idempotent — no regeneration). When you are finished with the mock and want to free its port, call `undeploy_env(env_id=<saved>)`; to re-deploy before `/generate-scenarios` → `/simulation-run`, call `deploy_env(env_id=<saved>)`.
+Once the URL is saved, the final **Job envelope** was already returned by the last `job_status` call on the generation job when `status='done'` — read `detail.scenario_state_schema_yaml`, `detail.smoke_scenarios`, and `detail.smoke_scenarios_dropped` from that response (the env summary fields all ride `detail`). `detail.smoke_scenarios` maps `{scenario_name: {filename: contents}}` for each Tier 2 smoke scenario the backend produced (default: 2 scenarios). The env commit persists, and its mock starts on a health call under the **same stable `/mock/<workspace id>/<env sha>/` URL** (Step 5.5): nothing needs deploying or tearing down, and no regeneration is needed to bring the world back.
 
-**There is no client-side Tier 2 smoke run.** `detail.smoke_scenarios` are returned INLINE in the done `job_status` Job envelope and are never registered as a backend scenario set — they have no `scenario_set_id`. The `plurai-run-simulation` CLI resolves scenarios ONLY by `--scenario-set-id` from backend shared storage (there is no `--scenarios <local dir>` flag), so the inline smoke scenarios cannot be run. They serve as a human-readable PREVIEW of the kind of stateful flow env-gen could derive; the real qualification run happens in `/simulation-generate-suite` against a generated set, which IS by-id-resolvable.
+**There is no client-side Tier 2 smoke run.** `detail.smoke_scenarios` are returned INLINE in the done `job_status` Job envelope and are never committed as a scenario set — they have no scenarios commit. The `plurai-run-simulation` CLI resolves scenarios ONLY by `--scenario-sha` (with `--workspace-id`) from a commit on the backend (there is no `--scenarios <local dir>` flag), so the inline smoke scenarios cannot be run. They serve as a human-readable PREVIEW of the kind of stateful flow env-gen could derive; the real qualification run happens in `/simulation-generate-suite` against a generated set, which IS by-id-resolvable.
 
 ### Step 6.4: Persist the state schema (REQUIRED for stateful agents)
 
@@ -652,15 +644,15 @@ If `smoke_scenarios` is non-empty, surface them as a read-only PREVIEW — do NO
 2. Show the user a one-line summary per scenario (read `content:` from each `scenario.yaml`) so they get an early sense of the stateful flows env-gen derived from their tools.
 3. If the backend returned FEWER than 2 scenarios, read the "## Smoke scenarios" section of `generation_report.md` YOURSELF and tell the customer in one plain sentence why coverage is limited. Do not paste the report text; do not fabricate the missing scenario locally.
 
-**Why no run here.** `smoke_scenarios` come back inline in the done `job_status` Job envelope and are never registered as a backend scenario set (no `scenario_set_id`). `plurai-run-simulation` resolves scenarios ONLY by `--scenario-set-id` from backend shared storage — there is no `--scenarios <local dir>` flag — so these inline scenarios are not runnable on the SDK-only customer machine. The first real simulation run is `/simulation-generate-suite`'s qualification run, which runs a generated set by id.
+**Why no run here.** `smoke_scenarios` come back inline in the done `job_status` Job envelope and are never committed as a scenario set (no scenarios commit). `plurai-run-simulation` resolves scenarios ONLY by `--scenario-sha` (with `--workspace-id`) from a commit on the backend — there is no `--scenarios <local dir>` flag — so these inline scenarios are not runnable on the SDK-only customer machine. The first real simulation run is `/simulation-generate-suite`'s qualification run, which runs a generated set by id.
 
 If `smoke_scenarios` is empty (env-gen couldn't produce stateful flows from the declared tools), read the "## Smoke scenarios" section of `generation_report.md` YOURSELF and tell the user in plain terms: "no preview scenarios were generated this time — <one-sentence plain reason>. The suite's qualification run is the first real simulation run." Don't paste the report; don't fabricate scenarios locally.
 
 ### Step 6.6: Seed accepted + read back (after every deploy)
 
-`detail.seed_probe_world` (from `job_status(id=<env_id>)`) is one world carrying every field the env's
+`detail.seed_probe_world` (from the done generation job's `job_status`) is one world carrying every field the env's
 schema declares, each row list holding a row with every declared row field. Feed it through the
-harness's own `seed_state`, here and after every `deploy_env` or `/edit-env` finalize, before any
+harness's own `seed_state`, here and after every mock wake or `/edit-env` finalize, before any
 scenario draw:
 
 ```bash
@@ -677,7 +669,7 @@ Init's own post-seed read returns it as seeded). Never report acceptance alone a
 - **exit 0** — accepted and read back, a finding is overruled, or `not_applicable` (no `seed_state`, no world schema, or the bench intercepts its tools
   at the agent's host — its route smoke owns that route). Proceed.
 - **exit 1** — `seed_state` refused a world built on the env's own smoke scenario. Record the verdict line —
-  `"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" phase record --phase world --status landed --set env="$(cat "$WORKDIR/.env_id")" --note "seed check: <the verdict line>"` —
+  `ENV_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" env)" || exit $?; "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" phase record --phase world --status landed --set env="$ENV_SHA" --note "seed check: <the verdict line>"` —
   and proceed: no `/edit-env`, no repair, no overrule. Inside `/simulation-generate-suite` its sanity pass Inits the REAL
   qualification seeds, and an Init refusal there is the repair; run standalone, name it as a risk in the summary.
   Never coerce the value in `simulate.py` to make it pass.
@@ -709,10 +701,12 @@ world's one round, shared with an env-contract withhold's, as `/simulation-gener
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
-"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/fetch_env_file.py" --env "$(cat "$WORKDIR/.env_id")" --out-dir "$WORKDIR/mock_witness" \
+WORKSPACE_ID="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/run_address.py" workspace --workdir "$WORKDIR")" || exit $?
+ENV_SHA="$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" env)" || exit $?
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/fetch_env_file.py" --workspace-id "$WORKSPACE_ID" --env-sha "$ENV_SHA" --out-dir "$WORKDIR/mock_witness" \
   --path simulation_env/tests/test_mock_witness.py --path simulation_env/tests/_mock_witness.py \
   --path simulation_env/tests/mock_witness.json
-"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/fetch_env_file.py" --env "$(cat "$WORKDIR/.env_id")" --out-dir "$WORKDIR/mock_witness/backend_run" \
+"$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/fetch_env_file.py" --workspace-id "$WORKSPACE_ID" --env-sha "$ENV_SHA" --out-dir "$WORKDIR/mock_witness/backend_run" \
   --path contract_report.json --path contract_answers.json --path simulation_env/tests/test_mock_contract.py
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" init
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/bench_manifest.py" verify --mode reuse --only mock_contract
@@ -723,7 +717,9 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 `mock_shape_probe.py` reads what the mock answered in those tests against the agent's own response types. A
 `mock_shape_mismatch` WARN names the tool and the field; before changing the mock in that round, read the tool's
 pass-through in `simulate.py` and the row in the named test, since a pass-through that reshapes the answer, or a test row
-missing a required field, is no mock defect. A tool it reads as unverified was not checked, which is not a pass.
+missing a required field, is no mock defect. An `EMPTY` line (`mock_empty_answer`) says the mock answered the tool
+empty on every call while its declared `returns` names keys: a mock defect on the same terms. A tool it reads as
+unverified was not checked, which is not a pass.
 
 ### Step 6.7: Real-request probe (the proof the mock answers)
 
@@ -739,7 +735,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/probe_mock.sh" "$(cat "$WORKDIR/.mock_servic
 
 - **exit 0** — `/health`, `/session/create` and `/mock/execute` all answered. The mock is alive. An
   empty result list from an unseeded world is a normal answer, not a defect.
-- **exit 1** — `/health` did not answer `ok`: the mock is not serving. `deploy_env(env_id=<id>)`
+- **exit 1** — `/health` did not answer `ok`: the mock is not serving. Make the health call of Step 5.5
   once more; if it still fails, nothing here fixes it: run the contact hand-off (`stop_message.py contact --done`).
 - **exit 3** — a request the mock should serve failed; the printed line names which one and the
   HTTP status. Classify it yourself per the Error posture.
@@ -922,7 +918,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the
@@ -997,10 +993,7 @@ never repeat it and never ask the user to refresh anything.
   handler budget and cannot be honoured anyway — Claude Code blocks foreground
   `sleep`. See `${CLAUDE_PLUGIN_ROOT}/docs/polling-cadence.md` for the exact shape. What the user
   needs is a rendered update each time you DO read, not a faster loop.
-- **Don't re-trigger generate_env_start on an in-flight session.** If the customer asks to "regenerate," call `undeploy_env(env_id=<old>)` first and read its answer before starting a new one. Starting a second job while the first can still deploy leaks a deployed mock service and its port.
-  - `outcome` is `torn_down` or `not_deployed`, and `generation_in_flight` is `false` → nothing of the old env is running; start the new generation.
-  - `generation_in_flight` is `true` → `undeploy_env` did NOT stop it: the generation keeps running and deploys its mock when it finishes. Call `delete_artifact(id=<old>)` to cancel it, then start the new generation. The customer's request to regenerate is the confirmation here: an in-flight generation has no finished definition to lose.
-  - `outcome` is `unknown_env` → this backend holds no env with that id (deleted, expired, or minted against another backend). Clear the stale marker and start the new generation.
+- **Don't re-trigger generate_env_start on an in-flight job.** If the customer asks to "regenerate" while a generation job is still running, call `cancel_job(id=<that job>)` first and read its answer before starting a new one; a generation that is already `done` has landed its commit, and a regeneration sends that commit's sha (Step 3) and adds a child commit. The customer's request to regenerate is the confirmation for cancelling: an in-flight generation has no finished commit to lose.
 - **Don't try to access `.mock_service_url` on the BACKEND filesystem.** The URL is the only handle the customer needs; the workspace dir lives on the backend, not on their machine. There is no file-download path for the generated `simulation_env/` source files. (The dual-agent diagnostic protocol covers per-file inspection via `simulation-diagnose`.)
 - **Don't generate the environment locally instead.** Generation needs model credentials that customers should not need to provision. If the backend is unreachable, run the unavailable stop (`stop_message.py unavailable --done`) after the retry rule — never a local fallback.
 
@@ -1015,11 +1008,11 @@ This table is CLASSIFICATION material for you, not text to relay — apply the E
 | `status='failed'` with `error='port allocation failed: ...'` | Backend's port range exhausted (lots of stale deployments). | Not fixable from here, and not a fault Plurai must look at: run the unavailable stop (`stop_message.py unavailable --done`). A job envelope that carries the typed `unavailable` block renders the same stop through `refusal --refusal`. |
 | `status='failed'` with `error='mock service ... healthcheck'` | Generated mock crashes on startup. The stderr tail in the error message names which import / config failed. | Read the stderr tail yourself to classify; the mock is generated fresh each run, so retry once silently; if it fails again, nothing here fixes it: run the contact hand-off (`stop_message.py contact --done`). Don't show the stderr. |
 | `status='failed'` with a provider 5xx or timeout | The backend already retried it inside the job. | Final: do not retry. No repair step here: run the contact hand-off (`stop_message.py contact --done`). |
-| Stale `env_session_id` in `.mock_session_id` (`status='failed'` with "not found or expired") | TTL fired or the backend restarted. | Just start a new job silently; no recovery needed for the old one. |
+| A job id that answers `status='failed'` with "not found or expired" | TTL fired or the backend restarted. | Just start a new job silently; no recovery needed for the old one. |
 
 ## Glossary
 
-- **env-gen job** — one asynchronous backend task that runs the generator + deploys the mock. Identified by `env_session_id`.
-- **mock service** — the running mock the backend deploys for an env and serves under `/mock/<env_id>/`.
+- **env-gen job** — one asynchronous backend task that runs the generator + deploys the mock. Identified by the job id.
+- **mock service** — the running mock of one env commit, served under `/mock/<workspace id>/<env sha>/`; a health call starts it.
 - **mock_service_url** — the URL the customer's `plurai-run-simulation --mock-service-url <url>` points at. Stored in `<plurai_dir>/.mock_service_url`.
 - **workspace dir** — the per-session directory on the backend filesystem containing `simulation_env/` + `generation_report.md` + the uploaded inputs. The dual-agent diagnostic protocol (`simulation-diagnose`) operates on this same dir when failures originate from this run.

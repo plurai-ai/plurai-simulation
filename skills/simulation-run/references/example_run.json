@@ -2,8 +2,7 @@
   "run_name": "catalog-final",
   "agent_version": "a3f1c20",
   "dataset_name": "CatalogAgent · sim-b27ffc97",
-  "eval_set_id": "a9aca94b7fe04e329531afac1ecfbfd2",
-  "gt_revision": 0,
+  "eval_set_id": "a9aca94b7fe04e329531afac1ecfbfd2a5b6c7d8",
   "local_only": true,
   "totals": {
     "scenarios": 2,

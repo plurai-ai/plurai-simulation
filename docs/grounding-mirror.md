@@ -10,7 +10,7 @@ workdir.
 | `.ledger_version` (the pin) | The settled version a suite is built on. | `scripts/grounding_mirror.py pin`, nobody else. Four steps run it: `/simulation-generate-suite` Step 0b item 4, `/generate-mock-env` Step 3 item 5 (a fresh env with no pin yet), `/edit-env` "The patched config" item 4, and `/simulate`'s stage boundary item b when it adopts a newer version |
 
 The served header's `pinned` is always `null`: the backend cannot know what a client pinned, and the
-mirror is the served bytes, so the pin is its own file. A named env's `plurai.env.yaml` records the same
+mirror is the served bytes, so the pin is its own file. A named workspace's `plurai.env.yaml` records the same
 id as `ledger_version`.
 
 The mirror carries no finding and no overrule: findings live on the grounding job and are read from
@@ -46,7 +46,7 @@ version id or a job id in a hand-off: a delivered setup is not news.
 A workdir with no recorded job (a fresh clone, a teammate's delivery) is not ungrounded for that reason alone: the pull asks
 the backend for the newest grounding job of the workdir's workspace (`list_artifacts(kind='grounding', workspace_id=...)`,
 skipping a job that made no version yet) and fetches that job's version. The workspace id is the bench's, and
-`<bench id>.<alias>` under a named env (`grounding_mirror.py workspace` prints it, and never mints one). The pull records the job it
+`<bench id>.<alias>` under a named workspace (`grounding_mirror.py workspace` prints it, and never mints one). The pull records the job it
 found in `.grounding_job`, so the findings and the corpus builds are read from it like those of a delivery made here.
 
 ## The suite's wait and pin
@@ -143,7 +143,7 @@ version there, never inside a stage: `docs/grounding-adoption.md`.
 
 ## SAVE and USE
 
-`grounding_mirror.py save` copies the mirror and the pin into the named env's directory beside its
+`grounding_mirror.py save` copies the mirror and the pin into the named workspace's directory beside its
 config and variables. `restore` brings them back and prints `GROUNDING=ungrounded ungrounded, deliver
 first` for an env that has no mirror. A mirror and its pin belong to the workspace the version was made for, and every
 generator refuses a pin from another one. Both commands take the env's own workspace (`--workspace-id`): `save`

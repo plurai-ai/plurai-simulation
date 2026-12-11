@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Print the active env's `scenario_variables.yaml`, or nothing when there is none. `/analyze-traces` runs it for its exit code.
+"""Print the active workspace's `scenario_variables.yaml`, or nothing when there is none. `/analyze-traces` runs it for its exit code.
 
     source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; python3 "${CLAUDE_PLUGIN_ROOT}/skills/analyze-traces/scripts/topology_anchor.py"
 
-The anchor is `<workdir>/scenario_variables.yaml` of the ACTIVE env — `plurai_sim/` in bare mode,
-`plurai_sim/envs/<alias>/` in named-env mode — and no other. The backend files the grounding ledger
-and the trace brief per `workspace_id` (`<bench>.<alias>` under a named env), and the file is one of
+The anchor is `<workdir>/scenario_variables.yaml` of the ACTIVE workspace — `plurai_sim/` in bare mode,
+`plurai_sim/envs/<alias>/` in named-workspace mode — and no other. The backend files the grounding ledger
+and the trace brief per `workspace_id` (`<bench>.<alias>` under a named workspace), and the file is one of
 the agent descriptions the trace part is delivered on top of, so the exit code is the check that the
 shell is on the one env those belong to. Merging sibling envs' files is not a substitute: YAML keeps the
 last of a repeated top-level key, so a merge silently reduces to whichever file sorts last.
 
 The file is printed unchanged: the helper neither parses nor repairs it.
 
-Exit 0 = printed the file, or printed nothing because the active env has none · 2 = no workdir resolved · 3 = the resolved workdir is not an existing
+Exit 0 = printed the file, or printed nothing because the active workspace has none · 2 = no workdir resolved · 3 = the resolved workdir is not an existing
 directory (a stale `.active-env`, or no `plurai_sim/` anywhere): the wrong env, which is not the same
 as an env without an anchor · 4 = the anchor exists but cannot be read (an I/O error, a dangling symlink, a directory of that name, or bytes that are
 not UTF-8): the env has an anchor the analysis cannot use, which is not the same as an env without one.

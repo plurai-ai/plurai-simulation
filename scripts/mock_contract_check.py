@@ -48,7 +48,7 @@ The bearer goes only where `probe_mock.py` sends it: to the bound backend's orig
 
 `--backend-dir` holds what the backend's own last run of this world left (`fetch_env_file.py`: `contract_report.json`,
 `contract_answers.json` and its copy of the contract tests). That run is ADOPTED in place of a re-run when it measured
-exactly the deployed mock: the report's `tree_digest` and `source_id` equal the env's `served_tree` (`GET /jobs/<env>`),
+exactly the deployed mock: the report's `tree_digest` and `source_id` equal the env commit's `served_tree` (`GET /workspaces/<workspace>/env/<sha>`),
 it records each test's tool calls, its answers file names the same tree, and its contract tests are this workdir's
 byte for byte. The same verdicts are then read off its per-test outcomes (its contract and witness tests only). Any
 other case (an older backend, an older report, another tree or build, an edited local file, a fetch that failed)
@@ -57,8 +57,8 @@ re-runs the tests here as before, and says why on stderr.
 A bench whose setup writes no contract file (a hosted agent) is decided by the witness tests alone: a MISSING contract
 file is no collection error, and only a tool no file exercises stays undecided.
 
-Exit codes: 0 verdicts written · 2 no verdict — no mock URL, a `.mock_service_url` naming another env than `.env_id`
-(`mock_target_unresolved`), neither a contract file nor the world's witness tests,
+Exit codes: 0 verdicts written · 2 no verdict — no mock URL, a `.mock_service_url` naming another env than the workspace's env commit
+(`env_sha`, `mock_target_unresolved`), neither a contract file nor the world's witness tests,
 pytest or requests is not importable, or no test passed and every file collected (an unreachable mock or a refused
 token errors every test).
 """
@@ -75,6 +75,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+import artifact_address
+import read_id
+import run_address
+import workspace_id
 from fetch_env_file import backend_getter, gap_reason
 from mock_shape_probe import RESULT as SHAPE_READ
 from probe_mock import _bearer_for
@@ -318,21 +322,27 @@ BACKEND_TESTS = {'contract': 'tests/test_mock_contract.py', 'witness': f'tests/{
 BACKEND_NOT_RUN = "a runtime fault on the backend's verification host"
 
 
-def served_tree(env_id: str) -> dict[str, Any] | None:
-    """The env's `detail.served_tree` (`{tree_digest, source_id}`), or None: no answer, or a backend that predates it."""
-    from urllib.parse import quote  # noqa: PLC0415
-
-    if not env_id:
-        return None
+def _served(path: str) -> dict[str, Any] | None:
+    """`detail.served_tree` (`{tree_digest, source_id}`) of the job envelope at `path` on the backend, or None: no answer, or a backend
+    that predates it."""
     base, get, refused = backend_getter('mock_contract_check')
     if refused:
         return None
-    status, body, _ = get(f'{base}/jobs/{quote(env_id, safe="")}')
+    status, body, _ = get(f'{base}{path}')
     try:
         served = (json.loads(body).get('detail') or {}).get('served_tree') if status == 200 else None
     except (ValueError, AttributeError):
         return None
     return served if isinstance(served, dict) and served.get('tree_digest') and served.get('source_id') else None
+
+
+def served_tree(workspace_id: str, env_sha: str) -> dict[str, Any] | None:
+    """The `served_tree` of env commit `env_sha` of `workspace_id` (`GET /workspaces/<workspace>/env/<sha>`), or None."""
+    from urllib.parse import quote  # noqa: PLC0415
+
+    if not (workspace_id and env_sha):
+        return None
+    return _served(f'/workspaces/{quote(workspace_id, safe="")}/env/{quote(env_sha, safe="")}')
 
 
 def _read_json(path: Path) -> Any:
@@ -484,14 +494,15 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.answers_out).with_name(SHAPE_READ.name).unlink(missing_ok=True)
     contract = Path(args.contract).resolve()
     workdir = contract.parent
-    url_file = workdir / '.mock_service_url'
-    url = url_file.read_text(encoding='utf-8').strip() if url_file.is_file() else ''
+    url = artifact_address.read_mock_url(workdir)
     if not url:
         return _no_verdict('there is no deployed mock (.mock_service_url)')
-    env_file = workdir / '.env_id'
-    env_id = env_file.read_text(encoding='utf-8').strip() if env_file.is_file() else ''
-    if env_id and (named := re.search(r'/mock/([^/?#]+)', url)) and named.group(1) != env_id:
-        return _no_verdict(f'{MOCK_TARGET_UNRESOLVED}: .mock_service_url names env {named.group(1)}, .env_id is {env_id} — redeploy this world first')
+    try:
+        env_sha = read_id.committed_sha(workdir, 'env')
+    except read_id.ConflictError as exc:
+        return _no_verdict(f'{exc}')
+    if stale := artifact_address.stale_mock(url, env_sha=env_sha):
+        return _no_verdict(f'{MOCK_TARGET_UNRESOLVED}: {stale} — redeploy this world first')
     try:
         import pytest  # noqa: PLC0415, F401 - importable, or no verdict
         import requests  # noqa: PLC0415
@@ -550,7 +561,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.backend_dir:
         witness = directory / WITNESS_TESTS if directory and directory / WITNESS_TESTS in files else None
         backend = Path(args.backend_dir).resolve()
-        served = served_tree(env_id) if (backend / BACKEND_REPORT).is_file() else None
+        served = None
+        if (backend / BACKEND_REPORT).is_file():
+            served = served_tree(workspace_id.workspace_of(workdir), env_sha) if env_sha else None
         adopted, adopted_answers, why = adopt_backend_run(backend, served, contract=contract, witness=witness, workdir=workdir)
         if adopted is None:
             print(f'mock contract: re-running the tests on the deployed mock — {why}', file=sys.stderr)
@@ -573,12 +586,10 @@ def main(argv: list[str] | None = None) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(found, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     if args.answers_out:
-        env_file = workdir / '.env_id'
-        env_id = env_file.read_text(encoding='utf-8').strip() if env_file.is_file() else ''
         answers = Path(args.answers_out)
         answers.parent.mkdir(parents=True, exist_ok=True)
         kept = adopted_answers if adopted is not None else recorder.answers
-        answers.write_text(json.dumps({'schema': ANSWERS_SCHEMA, 'env_id': env_id, 'tools': kept}, indent=1, sort_keys=True, default=str) + '\n', encoding='utf-8')
+        answers.write_text(json.dumps({'schema': ANSWERS_SCHEMA, 'env_sha': run_address.env_sha_or_empty(workdir), 'tools': kept}, indent=1, sort_keys=True, default=str) + '\n', encoding='utf-8')
     counts = {state: sum(1 for v in found.values() if v['state'] == state) for state in (WITNESSED, NOT_WITNESSED, NOT_DETERMINABLE)}
     lost = sum(1 for v in found.values() if v.get('cause') == MOCK_TARGET_UNRESOLVED)
     print(f'mock contract: {counts[WITNESSED]} of {len(found)} mocked tool(s) witnessed, {counts[NOT_WITNESSED]} not witnessed, '

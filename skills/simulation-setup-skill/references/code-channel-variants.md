@@ -117,7 +117,7 @@ nothing extra alongside `simulate.py`.
   this process's environment while `connect()` starts the CLI, then puts them back.
 - **The agent's processes dial the mock url itself, with the harness's bearer.**
   `plurai.mock_service_url()` is the mock url this harness dials (a hosted mock's
-  `/mock/<id>` url), and `_nested_env` passes `PLURAI_TOKEN` on, which the
+  `/mock/<workspace id>/<env sha>` url), and `_nested_env` passes `PLURAI_TOKEN` on, which the
   interception hooks (Python and Node) send as the bearer. Without it every nested mock
   call on a hosted mock is a 401.
 - **The interception is recorded, so a rewrite is reported.** `write_sitecustomize`

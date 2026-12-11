@@ -190,7 +190,7 @@ gate there has nobody to ask. Declare that nobody is there, with either of:
 
 - `PLURAI_SIM_NONINTERACTIVE=1` in the environment, or
 - `workspace.run_driver: headless` in `plurai.config.yaml` (an explicit `interactive` there wins over the
-  variable).
+  variable). The `workspace:` key there holds your agent's name and its run settings; it is not a saved workspace.
 
 Each gate then takes its declared default, or, for something only a person can supply (a key, credentials, a
 run target), records a typed finding and stops. A headless run that does not declare it ends on the

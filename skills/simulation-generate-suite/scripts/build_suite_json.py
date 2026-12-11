@@ -21,11 +21,11 @@ Every field is read from a file on disk, except the overlay's, which nothing on 
   `regressions.py ledger-owners --declined` or `final_bundle.py target-graded`. Only the keys in
   `REGRESSION_KEYS` are read, and only a non-empty list is written. An empty file is `{}`.
 * `<WORKDIR>/scenario_state_schema.yaml` + `plurai.config.yaml` `world_state.entity_types` — the
-  environment schema. `<WORKDIR>/.eval_set_id` — the eval set.
+  environment schema. The eval commit the workspace names (`read_id.py evals`) — the eval set.
 * `--diagnostics` (default `<ART>/suite_diagnostics_final.json` when present) — the set's run
   `suite_diagnostics` job envelope: its `complication_enactment` rows, and its `tool_coverage` (the
   set's `coverage.tools` completed with the run's never-called tools). Read only when its
-  `scenario_set_id` is this set's. An internal coverage record: no customer page renders it, and nothing gates on it.
+  `scenario_set_id` (the scenarios commit) is this set's. An internal coverage record: no customer page renders it, and nothing gates on it.
   `dealt_never_enacted` names each row (a dealt persona beat's included, `built_in: true`) that no run enacted
   (:func:`dealt_never_enacted`).
 
@@ -264,11 +264,13 @@ def read_meta(path: Path) -> dict:
     status = meta.get('status')
     if status is not None and status != 'done':
         raise Refused(f'{path}: the set is `{status}`, not `done`; read its meta again once the job lands')
-    detail = meta.get('detail') if isinstance(meta.get('detail'), dict) else meta
+    set_key = _set_key()
+    detail = set_key.detail_of(meta)
     if not any(isinstance(detail.get(k), list) for k in ('scenarios', 'scenario_names')):
         raise Refused(f'{path}: carries neither `detail.scenarios` nor `detail.scenario_names`; write the whole get_artifact_meta answer')
-    if not detail.get('scenario_set_id') and meta.get('id'):
-        detail = {**detail, 'scenario_set_id': meta['id']}
+    identity = set_key.identity_of_meta(meta)
+    if not detail.get('scenario_set_id') and identity:
+        detail = {**detail, 'scenario_set_id': identity}
     return detail
 
 
@@ -363,6 +365,29 @@ def coverage_block(detail: dict, graph: Optional[dict], run_tools: Any = None) -
     return block
 
 
+def _set_key() -> Any:
+    """The module that names a scenario set by its commit (`scripts/set_key.py`)."""
+    scripts = str(Path(__file__).resolve().parents[3] / 'scripts')
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    import set_key  # noqa: PLC0415 - found through the path entry above
+
+    return set_key
+
+
+def _eval_identity(workdir: Path) -> str | None:
+    """What the suite's records name the eval set by: the eval commit the workspace names."""
+    scripts = str(Path(__file__).resolve().parents[3] / 'scripts')
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    import read_id  # noqa: PLC0415 - found through the path entry above
+
+    try:
+        return read_id.committed_sha(workdir, 'evals')
+    except read_id.ConflictError:
+        return None
+
+
 def run_limits(path: Optional[Path], set_id: Any, *, explicit: bool = False) -> dict:
     """`{complication_enactment, tool_coverage}` off the set's run diagnostics, or `{}`.
 
@@ -385,7 +410,7 @@ def run_limits(path: Optional[Path], set_id: Any, *, explicit: bool = False) -> 
     if not isinstance(detail, dict):
         print(f'build_suite_json: {path.name} is not a suite_diagnostics job envelope — its coverage record is left out', file=sys.stderr)
         return {}
-    theirs, ours = str(detail.get('scenario_set_id') or '').strip(), str(set_id or '').strip()
+    theirs, ours = str(_set_key().identity_of_diagnostics(detail) or '').strip(), str(set_id or '').strip()
     if not theirs or not ours or theirs != ours:
         print(f'build_suite_json: {path.name} is for set {theirs or "<none>"!r}, not {ours or "<none>"!r} — its limits are left out', file=sys.stderr)
         return {}
@@ -983,9 +1008,9 @@ def build(art: Path, policies_path: Optional[Path], overlay_path: Optional[Path]
     suite: dict[str, Any] = {'schema': SCHEMA, **({'draft': True} if draft else {})}
     if detail.get('scenario_set_id'):
         suite['scenario_set_id'] = str(detail['scenario_set_id'])
-    eval_set = workdir / '.eval_set_id'
-    if eval_set.is_file() and eval_set.read_text(encoding='utf-8').strip():
-        suite['eval_set_id'] = eval_set.read_text(encoding='utf-8').strip()
+    eval_identity = _eval_identity(workdir)
+    if eval_identity:
+        suite['eval_set_id'] = eval_identity
     requested = overlay.get('requested_count')
     if requested is not None and not draft:  # the shortfall is the final's: a draft set is not the shipped count
         suite['requested_count'] = requested

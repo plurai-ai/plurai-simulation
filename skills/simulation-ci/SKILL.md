@@ -98,24 +98,22 @@ REPO="$(git rev-parse --show-toplevel)"
 One `FIX` line per thing that stops CI, each with its fix; `ADVISE` lines are recommendations; `INFO` lines are facts. A ready agent
 prints no `FIX` and no `ADVISE`. Work through them:
 
-- `FIX` lines naming a skill (`no-id-file`, `bare-env-layout`, `no-env`): say what is missing and run or name that skill. A fix that
+- `FIX` lines naming a skill (`no-id-file`, `bare-env-layout`, `no-env`): say what is missing and run or name that skill.
+  `ids-unlinked` names a command, not a skill: the workspace holds its artifacts as ids from before the update, and the command links
+  them. Run it, never a new generation: that replaces the suite that exists. A fix that
   changes the user's own files (a lockfile, `.gitignore`, the Python version) is the user's to make: say what to do and
   wait.
-- `id-copies-disagree`: the scenario or eval set id has copies (the env folder's marker, its manifest key, the root marker) that hold
-  different ids, so CI would test one the user may not mean. Ask which id the suite should test (the finding names each copy
-  and the id CI reads), write it with the `write_id_file.py set` command the fix names (it runs under `"$PLURAI_PY"` with an absolute `--workdir`,
-  after `resolve-python.sh`), and list the files to commit with
-  **Files to commit** (the write can add a marker that did not exist).
-- `id-files-uncommitted` is an `ADVISE`, never a block: a suite id file (a marker or a manifest key) differs from `HEAD`, so a push
-  without it makes CI run the suite `HEAD` names, with no sign of the edit. Name each file as the finding names it, with the id at
-  `HEAD` and the id on disk, and tell the user to commit them with the change that moved them (list them with **Files to commit**).
+- `id-files-uncommitted` is an `ADVISE`, never a block: a suite commit (a manifest key or a marker) differs from `HEAD`, so a push
+  without it makes CI run the suite `HEAD` names, with no sign of the edit. Name each file as the finding names it, with the commit at
+  `HEAD` and the commit on disk, and tell the user to commit them with the change that moved them (list them with **Files to commit**).
   Say the finding's last sentence too: after a suite change merges, main needs a run (see Step 4). For the same list from any skill:
   `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/id_changes.py" list --workdir <the plurai_sim directory>`.
 - `validator-not-run`: `plurai ci validate` did not run, because no runner was given. Nothing was checked, so the agent is not ready: resolve the
   runner (Step 0) and run the check again. The validator runs last, once no other `FIX` is left, so a `validate-refused` can appear only after
   the other fixes are done; it also covers a validator that did not finish in time (exit 124 in the line).
-- `id-conflict`: an id file holds an unresolved merge conflict, so it names no id. Say the fix the finding names (resolve the merge, take main's id,
-  re-apply the edit with the skill that made it) and stop for this agent. `id-files-unchecked` is an `ADVISE`: git gave no `HEAD` to compare the id
+- `id-conflict`: the manifest holds an unresolved merge conflict, so it names no commit. Say the fix the finding names: pick a side, or edit again from
+  the side that is kept (write the commit that is kept with `write_id_file.py set --kind <kind> <sha>`), and stop for this agent.
+- `commit-malformed`: a manifest key is not a full commit sha. Restore the manifest from git, or run the skill the finding names to write the commit again. `id-files-unchecked` is an `ADVISE`: git gave no `HEAD` to compare the id
   files with, so say that the comparison did not run.
 - `claude-cli-login`: the agent signs in through a local `claude` login, which cannot run in CI. Say the fix and stop for this agent.
 - `sdk-pin`: a lockfile or the project's virtual environment holds the Plurai SDK on another minor (`1.0` against `1.1`) than the
@@ -128,8 +126,9 @@ prints no `FIX` and no `ADVISE`. Work through them:
   names and the credentials of `real` or `observe` tools). Ask once which to add (names only). Add the confirmed ones:
   `"$PLURAI_PY" "$CI/ci_edit.py" agent-env add --repo "$REPO" --agent <dir> --plurai "$PLURAI_BIN" NAME [NAME ...]`.
   `cloud-provider` means Bedrock, Azure or Vertex: use `--oidc <aws|azure|gcp>` in Step 4 instead of a stored key.
-- `online-unchecked` is an `INFO`: whether the committed ids exist on the backend needs the CI token, which you never hold. Say the
-  first CI run checks it, and `plurai ci validate --online` does it locally once the token exists.
+- `online-unchecked` is an `INFO`: whether the commits the workspace names exist on the backend needs the CI token, which you never hold. Say the
+  first CI run checks it, and `plurai ci validate --online` does it locally once the token exists. A scenario and eval pair that was never
+  checked is not a reason to stop: CI checks the pair itself when no result is stored.
 - `smoke-over-default` is an `ADVISE`, never a block: the smoke list, `trials` and the `regression_*` scenarios make a run of more threads than the
   12 the proposal keeps to. That size is a provisional default, not a limit. Say the thread count and that the run costs more threads, and let the
   user keep it or shorten the list (Step 3).
@@ -150,7 +149,7 @@ Run the check again after each fix, until no `FIX` line is left or the user stop
 A manual run, a pull request and a merge-queue entry run the **smoke list** plus every `regression_*` scenario; a manual run can pick
 `full` instead, and a push to the default branch and the nightly run the whole set. Build the
 catalog of the committed scenario set: a JSON file (not YAML) of `{"name": "<scenario>", "gating_cells": <n>}` for each scenario in
-the set `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios --workdir <the plurai_sim directory>` prints (its names come from the backend's metadata for that set). `gating_cells` counts the
+the commit `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/read_id.py" scenarios --workdir <the plurai_sim directory>` prints (its names come from `get_artifact_meta` at that commit). `gating_cells` counts the
 policies of the committed eval set whose `verdict_tier` is in the gating tags (`catastrophic`, `failing`; the default `fail_on.tags`
 also gates `regression`) that apply to the scenario; leave a pair out when the last report says it is not applicable. Write the file
 under the scratch directory, then:
@@ -258,7 +257,7 @@ shows the same locally.
 ## Files to commit
 
 After each edit (a fix, a render, a re-entry edit) and before a commit, list the files to commit from git, never from what you
-remember writing: an id fix can add a marker nobody named, and a re-render leaves earlier edits pending.
+remember writing: a commit fix can add a file nobody named, and a re-render leaves earlier edits pending.
 
 ```bash
 source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
@@ -274,7 +273,7 @@ number of lines it printed.
 ## Step 6 — commit on a branch and open the pull request
 
 Ask first. With a yes: create a branch, add the files the **Files to commit** command prints (the workflow files, each `ci.yaml`, any `agent.env`
-edit, the id files and the env folder), commit, push and open the pull request. The first run is a manual run the user starts once the workflow file is on the default branch (GitHub lists a manual
+edit, the manifest and the workspace folder), commit, push and open the pull request. The first run is a manual run the user starts once the workflow file is on the default branch (GitHub lists a manual
 workflow only from there). Until the user has run the token and secret lines, a run is not measured, and its heading says why:
 
 ```text
@@ -287,7 +286,7 @@ The first line is a name declared under `agent.env` that is empty, the second a 
 ## Re-entry — the setup exists
 
 A user is often sent here by a CI run that refused the branch, so the readiness check comes first. Before the menu, say each
-`fixes` line of every row and work through it as Step 2 does (for `id-copies-disagree`: ask which id to keep, write it, list
+`fixes` line of every row and work through it as Step 2 does (for `id-conflict`: ask which side to keep, write that commit, list
 **Files to commit**), re-running Step 2's command until no `FIX` line is left or the user stops. Then show `state`'s `offers`, worded
 as `state` words them, and let the user pick. Every edit in this table is a script, keeps the user's comments, runs `plurai ci validate`, and
 puts the file back when it is refused (`--plurai "$PLURAI_BIN"` on each; without it the line is `NOT-VALIDATED` and the edit is unchecked). Exit 7 or 13
@@ -306,7 +305,7 @@ user-owned block of the workflow is not in this table: validate it with the two 
 | Re-render a managed block | `ci_render.py check --agent <dir>` first (it shows hand edits), then `ci_render.py render --agent <dir>`; `--sync-env` adds env lines for new `agent.env` names. A hand-edited managed block stops the render (`REFUSED-DRIFT`): show the diff, ask, and re-run with `--force` only on a yes to overwriting it |
 | Re-run the readiness check | Step 2 (the full check, with its `ADVISE` and `INFO` lines) |
 
-When the suite changed (an `id-files-uncommitted` finding, or an id file in **Files to commit**), say once, as the finding words it: after the
+When the suite changed (an `id-files-uncommitted` finding, or a manifest in **Files to commit**), say once, as the finding words it: after the
 change merges, run the workflow on the default branch or turn on `push`, so the next pull request has a "vs main" comparison.
 
 When a CI run failed on an undeclared name (`KeyError: 'X'` in the job log), add `X` to `agent.env` with the first row of the
@@ -414,7 +413,7 @@ On any other backend error or warning:
 4. **Cost figures and backend internals stay internal.** `total_cost_usd` and every backend spend
    figure stay out of everything the customer sees, the final message included. So do the
    backend's internal ports (a mock service's loopback port), process ids and filesystem paths;
-   a deployed mock's only address is its public `https://<host>/mock/<env_id>/` URL.
+   a deployed mock's only address is its public `https://<host>/mock/<workspace>/<env sha>/` URL.
 5. **Internal quality-loop work is process, not product.** Defects found and fixed during
    generation or qualification stay out of the report.
 6. **The endpoint is the configured backend.** The backend is the one the user logged in to with the
