@@ -171,6 +171,7 @@ STEP_WINDOWS = {'traces': 'traces', 'suite': 'generate-suite', 'run': 'run', 'fi
 #: user would reverse — or when `COMPOSED_SENTENCES` composes it from the value taken and the project's files.
 DEFAULT_SENTENCES = {
     'apply-brief': None,
+    'build-suite-now': None,
     'component-pick': None,
     'corpus-reuse': 'The existing knowledge corpus was reused; say so to rebuild it.',
     'degraded-mode-consent': 'The suite quality check could not run with an independent reviewer, so it stopped; say so to retry.',
@@ -222,6 +223,8 @@ DEPS = 'deps'
 #: prints it, and `routes` hands it to the plan file.
 FEEDBACK_ROUTES = (
     ('the map, the topology, or a tool mocked vs live', '/simulation-scan-agent <agent path> --force --restart', 'scan'),
+    ('a document or fact the simulation should use (a knowledge or help-center doc, a policy)',
+     'deliver it as the "After the hand-off" section of /simulation-scan-agent says, never by editing the agent', 'suite'),
     ('how the mocked world behaves (a tool\'s returns, seeded data)', '/edit-env', DEPS),
     ('scenarios or personas', '/simulation-generate-suite "<feedback>"', 'suite'),
     ('one eval\'s verdict or rubric', '/edit-evals', DEPS),

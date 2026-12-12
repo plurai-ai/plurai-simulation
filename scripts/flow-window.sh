@@ -124,6 +124,9 @@
 #
 # SIMULATE NEXT prints how a /simulate run goes on from its plan as it stands, and writes nothing.
 #
+# SIMULATE OFFER prints `OFFER=ask` when no /simulate run is live in this session, else `OFFER=none`, and writes nothing:
+#   the scan's own hand-off asks whether to build and run the tests now only on `OFFER=ask`.
+#
 # EXIT CODES
 #   0  done (a close that found a foreign window is a no-op, not an error)
 #   1  the window could not be resolved, read or written — or `arm` was asked to open a window
@@ -152,7 +155,7 @@ HEARTBEAT_LAPSED=".flow_heartbeat_lapsed"
 
 ACTION="${1:-}"
 ARG="${2:-}"
-_USAGE="usage: flow-window.sh arm|close|handoff <command> | ready <command> [--no-backend-tools] | sanction|unasked <gate> | unsanction | simulate begin <stages> | simulate done|skip|rewind <stage> | simulate resume|end|next"
+_USAGE="usage: flow-window.sh arm|close|handoff <command> | ready <command> [--no-backend-tools] | sanction|unasked <gate> | unsanction | simulate begin <stages> | simulate done|skip|rewind <stage> | simulate resume|end|next|offer"
 if [ "$ACTION" = "simulate" ]; then
   # Validated in full by the python writer (stage names, arity); exit 64 there on bad usage.
   if [ "$#" -lt 2 ]; then
@@ -197,7 +200,7 @@ _known_command() {
 # marker is a bearer token written by the same model ask_guard polices, so the NAME is the only
 # machine-checkable part of one: refusing an unknown name HERE stops a self-minted consent gate
 # before the marker ever exists, and ask_guard voids any that arrive another way.
-_KNOWN_GATES="anonymization-posture apply-brief blocker component-pick corpus-reuse degraded-mode-consent delete-confirm document-generation extraction-scope fix-selection grounding-consent grounding-gate input-fix knowledge-audience observability-opt-in platform-key provider-key rescan-diff-approval saved-setup-gate simulate-start sink-project topology-approval trace-scenario-selection which-kb which-scenario workdir-location"
+_KNOWN_GATES="anonymization-posture apply-brief blocker build-suite-now component-pick corpus-reuse degraded-mode-consent delete-confirm document-generation extraction-scope fix-selection grounding-consent grounding-gate input-fix knowledge-audience observability-opt-in platform-key provider-key rescan-diff-approval saved-setup-gate simulate-start sink-project topology-approval trace-scenario-selection which-kb which-scenario workdir-location"
 _known_gate() {
   case " $_KNOWN_GATES " in
     *" $1 "*) return 0 ;;

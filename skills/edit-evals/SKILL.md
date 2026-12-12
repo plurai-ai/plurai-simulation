@@ -935,8 +935,8 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/publish_report.py" fill "$WORKDIR" --step edit-evals --flowdir "$FLOWDIR"
 ```
 
-It prints one JSON line. When `flow_continues` is true, leave out this hand-off's "Next" line and any offer to
-run another command, and end the turn on this hand-off: the flow continues by itself. In limited mode (Step 0 printed
+It prints one JSON line. When `flow_continues` is true, say its `continue_line` verbatim instead of this hand-off's
+"Next" line and any offer of another command, and end the turn on this hand-off. In limited mode (Step 0 printed
 `ready, limited`) it continues through the `flow-window.sh handoff` line Step 0 names instead: run it right after
 this hand-off and do what it prints in the same turn; a `first session` line that names `handoff` works the same way.
 When `run_end` is true this is the run's one publish: when

@@ -2582,6 +2582,24 @@ def _wait_page(event: Event, bases: list[Path]) -> None:
         return
 
 
+#: Stands beside a window the scan's validated hand-off closed, until another command hands off: ``flow_arm`` adds the
+#: input-change rule to each typed message while it stands (``after_scan_context``, which also ends it on a typed plugin
+#: command or once it is stale), and ``hooks/gate.sh`` lets a prompt through to that hook for it.
+SCAN_HANDOFF = ".scan_handoff"
+
+
+def _record_handoff(where: Path, command: str, *, failed: bool) -> None:
+    """Set the scan's hand-off record after the scan's own hand-off, clear it after any other, a failure's included: a
+    failed scan delivered nothing to add an input to. Fail-open: it is a courtesy."""
+    try:
+        if command == "scan-agent" and not failed:
+            (where / SCAN_HANDOFF).write_text(command, encoding="utf-8")
+        else:
+            (where / SCAN_HANDOFF).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _continuation(event: Event, bases: list[Path], kind: str, *, command: str | None = None,
                   failure: bool | str | None = None) -> Decision | None:
     """The block that continues a /simulate run, when ``simulate_continue.decide`` returns one.
@@ -2936,6 +2954,7 @@ def handle(event: Event) -> Decision:
         # message declaring the opposite — mid-flow, with the work still running.
         if _anchor_present(_without_progress_anchor(message, command), command) or _is_stop_text(message, command):
             _close_window()
+            _record_handoff(workdir, command, failed=_is_stop_text(message, command))
             # A validated hand-off: a /simulate run records the stage (with file proof), halts on a
             # failure, or continues into its next stage.
             _record_headless_halt(message, command, bases)

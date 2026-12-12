@@ -19,14 +19,16 @@ back as a prompt (kind ``reinjected``). That prompt gets the full reason behind 
 harness showed a note in place of the reason (``_harness/stop_reason.py``); a prompt the user typed drops a reason that
 still waits.
 
-Fail-open and silent. The decision is "none" with two exceptions, both context: what a message that lifted a halt
-tells the model, and the reason behind a re-injected note.
+Fail-open and silent. The decision is "none" with three exceptions, all context: what a message that lifted a halt
+tells the model, the reason behind a re-injected note, and, after a scan's hand-off, the rule for a message that gives
+the simulation a document or a fact (``after_scan_context``).
 """
 
 from __future__ import annotations
 
 import re
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -322,6 +324,7 @@ def handle(event: Event) -> Decision:
         return _block_detail(event)
     _keep_prompt_records(event)
     lifted = None
+    after_scan = ""
     notice = model.none()
     try:
         # The user's own turn supersedes a correction of the turn before it: a reason still waiting behind a note is
@@ -329,6 +332,7 @@ def handle(event: Event) -> Decision:
         reinject.drop_detail(event.session_id)
         # Read BEFORE the arm: a typed command stamps this session's own window, which a stopped flow is told apart from.
         notice = _stopped_flow_notice(event)
+        after_scan = after_scan_context(event, typed_text(str(event.raw.get("prompt") or "")))
         lifted = _arm(event)
     except Exception:  # noqa: BLE001 - arming is best-effort; it must never affect the prompt
         pass
@@ -339,10 +343,55 @@ def handle(event: Event) -> Decision:
         clock = elapsed_context(event)
     except Exception:  # noqa: BLE001 - the figure is a courtesy
         pass
-    texts = [text for text in (notice.text if notice.kind == "context" else "", lifted or "", clock) if text]
+    texts = [text for text in (notice.text if notice.kind == "context" else "", lifted or "", after_scan, clock) if text]
     answer = model.context("\n\n".join(texts)) if texts else model.none()
     # The notice's own follow-up (record the new owner, mark a foreign window told) rides on whatever is answered.
     return answer.after(notice.after_delivery) if notice.after_delivery else answer
+
+
+#: Written by ``report_guard`` beside the window the scan's validated hand-off closed (never a failure's); cleared by any
+#: other hand-off, by a typed plugin command, and once older than :data:`SCAN_HANDOFF_TTL_SECONDS`.
+SCAN_HANDOFF = ".scan_handoff"
+#: How long the after-scan rule rides typed messages: one working session. A follow-up hours later is a new conversation,
+#: and the rule must not outlive the scan it came from.
+SCAN_HANDOFF_TTL_SECONDS = 6 * 3600
+#: POSIX separators on every platform: a backslash path in the context breaks under Git Bash on Windows.
+_SCAN_SKILL = (Path(__file__).resolve().parent.parent / "skills" / "simulation-scan-agent" / "SKILL.md").as_posix()
+
+
+def after_scan_context(event: Event, prompt: str) -> str:
+    """The rule for a message after a scan's hand-off, as context on every typed message while no window is armed.
+
+    Whatever the message says: it is not read here. It rides the prompt because the scan's own text can be compacted out of
+    the context by then, and the rule it carries (an input change, never an edit of the agent) must hold anyway. Empty
+    for the heartbeat cron's prompt, while a window is armed, once another command handed off, and once the record is older
+    than :data:`SCAN_HANDOFF_TTL_SECONDS`; a typed plugin command or a stale record also removes the record. Never raises."""
+    try:
+        from _workdir import find_marker  # noqa: PLC0415 - hooks/ is on sys.path at call time
+
+        from flow_heartbeat import SENTINEL  # noqa: PLC0415 - the heartbeat cron's prompt is nobody typing
+
+        if prompt.lstrip().startswith(SENTINEL):
+            return ""
+        bases = _marker_dirs(event)
+        record = find_marker(SCAN_HANDOFF, bases)
+        if record is None:
+            return ""
+        if typed_plugin_skill(prompt) is not None or time.time() - record.stat().st_mtime > SCAN_HANDOFF_TTL_SECONDS:
+            # A typed command starts other work, and a stale record belongs to a scan long gone: the rule ends here.
+            record.unlink(missing_ok=True)
+            return ""
+        if find_marker(FLOW_MARKER, bases) is not None:
+            return ""
+    except Exception:  # noqa: BLE001 - no context is the safe answer
+        return ""
+    return (
+        "Plurai: this agent's scan has handed off, and the simulation tests the agent as written. A message that gives "
+        "the simulation a document or a fact (a help-center doc, a policy) is an input change, done as the \"After the "
+        f"hand-off\" section of {_SCAN_SKILL} says: its facts go into the agent's plurai_sim/simulation_prd.md, the PRD is "
+        "delivered again, and the flow goes on to the suite. Never edit the agent's code for it and never offer to; change "
+        "the agent's code only when the user asks for a change to the agent itself."
+    )
 
 
 def record_owner(target: Path, cwd: str) -> None:

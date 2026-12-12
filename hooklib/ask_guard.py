@@ -137,6 +137,8 @@ FLOW_GATES: dict[str, frozenset[str]] = {
     "scan-agent": _UNIVERSAL_GATES | {
         "component-pick", "saved-setup-gate", "topology-approval", "rescan-diff-approval", "document-generation", "knowledge-audience",
         "grounding-consent",
+        # The scan's own hand-off, when no /simulate run carries on from it: build and run the tests now?
+        "build-suite-now",
     },
     # The suite drives build-rag-corpus (its Step-0 grounding gate), generate-evals,
     # simulation-run and analyze-simulation, so it inherits their gates.
@@ -168,6 +170,9 @@ FLOW_GATES: dict[str, frozenset[str]] = {
 #: so it is dispatched exactly as its driver's window dispatches it: the declared default, recorded.
 DIRECT_RUN_GATES: dict[str, str] = {
     "trace-scenario-selection": "trace-to-scenarios",
+    # Asked again after a scan's hand-off, once an input the user added has been delivered: the window closed with the
+    # hand-off, so headless it is dispatched here.
+    "build-suite-now": "simulation-scan-agent",
 }
 
 #: Every gate name a skill's own text may sanction — the union of the per-flow budgets above,
@@ -489,12 +494,14 @@ def _autonomous_dispatch(marker: Path, sanction: Path, command: str, gate: str, 
     return _deny_or_break(marker, line, breakable=False)
 
 
-def _headless_outside_a_window(payload: dict, bases: list[Path]) -> Decision:
-    """Dispatch a directly run sub-skill's sanctioned ask when the run driver is headless.
+def _outside_a_window(payload: dict, bases: list[Path]) -> Decision:
+    """A directly run sub-skill's sanctioned ask: dispatched when the run driver is headless, spent when it is not.
 
     Only a fresh sanction for a gate in ``DIRECT_RUN_GATES`` qualifies: the skill's own text wrote
-    it immediately before its one question. Everything else outside a window — an interactive
-    run driver, no sanction, an expired one, any other gate — is allowed.
+    it immediately before its one question. Interactively the ask is allowed and the sanction is spent on it, as inside a
+    window: one left standing reads as a question still waiting (``report_guard.ask_outstanding``) for ten minutes, and
+    holds back the continuation a Yes just began. Everything else outside a window — no sanction, an expired one, any
+    other gate — is allowed and touches nothing.
     """
     from _workdir import find_marker, resolve_workdir  # noqa: PLC0415
 
@@ -515,6 +522,10 @@ def _headless_outside_a_window(payload: dict, bases: list[Path]) -> Decision:
         # The sanction's directory is the session's flow directory, where the driver's window
         # would have stood, so the record and the deny streak land where the window's would.
         return _headless_deny(sanction, sanction, command, gate, run_driver.source)
+    try:
+        sanction.unlink()  # spent on the call it was written for
+    except OSError:
+        pass
     return model.none()
 
 
@@ -534,7 +545,7 @@ def handle(event: Event) -> Decision:
     if marker is None:
         # No active flow → asks behave normally, except a directly run sub-skill's scripted ask
         # while nobody is at the terminal.
-        return _headless_outside_a_window(payload, bases)
+        return _outside_a_window(payload, bases)
     # WHO is running this. Read LIVE from the declaration rather than from the arm-time stamp:
     # the stamp is the run's RECORD (`skills/simulation-run/scripts/build_run_json.py` is its
     # one reader), and one verdict deserves one source of truth. Resolved only past the window check, so a session outside

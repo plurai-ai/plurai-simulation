@@ -188,6 +188,7 @@ SOURCE_STAMP = "flow-window"
 DEFAULT_VOCABULARY = frozenset({
     "all",                    # take every candidate the skill listed
     "approve-no-probe",       # approve what was presented; run no consent-gated probe (tool probes need none)
+    "build-now",              # start the next stage now, in this session (the option the skill marks recommended)
     "env-only",               # apply a trace brief to the EXISTING mock env only; the next suite stage regenerates the rest
     "build-from-recorded-sources",  # build over exactly the sources scan recorded on the map
     "decline",                # do not do the destructive / optional thing
@@ -215,6 +216,10 @@ GATE_DEFAULTS: dict[str, str] = {
     # analyze-traces: apply nothing to surfaces that already exist — the brief would rewrite (and
     # redeploy) them; fresh generation still reads the brief.
     "apply-brief": "none",
+    # scan-agent: its hand-off's "build and run your tests now?", asked only when no /simulate run carries on. The
+    # skill marks Yes recommended, and the scan was started to be followed by its tests: a run driver who started it
+    # gets them, through the same continuation a /simulate run takes.
+    "build-suite-now": "build-now",
     # scan-agent: no `--component` narrowing. The unfocused scan is the flow's own baseline.
     "component-pick": "whole-agent",
     # build-rag-corpus Step 3: REUSE. A fresh manifest starts a NEW corpus, silently orphaning the

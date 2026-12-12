@@ -43,10 +43,8 @@ record what grounding the agent will need.
 step 2 (the topology gate) and step 5's gitignore housekeeping.
 
 **Scan does not build the knowledge corpus.** It records that one is NEEDED;
-`/simulation-generate-suite` asks about it and builds it at its grounding gate. A corpus is an
-expensive backend job over the customer's own documents, and its scope decides what the whole
-suite can test — so it belongs at the gate that owns every other grounding input, beside the
-trace brief and the doc examples, where the user is actually asked.
+`/simulation-generate-suite` asks about it and builds it at its grounding gate, where its scope (what the whole
+suite can test) is decided beside the other grounding inputs.
 
 **Scope boundary.** Scan does NOT generate evals (`generate-evals`); that belongs to a later
 command. Pass `--no-generate-evals` to setup-simulation. Scan DOES extract the scenario
@@ -59,8 +57,7 @@ needs their user profiles and complications. Never pass `--no-extract-vars`.
 reply with something other than a choice, you have no answer — never pick its default, never
 pick the recommended option, and never state a choice they did not make. Answer whatever they
 actually asked, then put the same gate back. (The flow window re-arms the sanction for you, so
-the re-ask is not denied.) Inventing an answer here is not a shortcut: a fabricated corpus
-scope silently became the entire product universe for every scenario in one live suite.
+the re-ask is not denied.)
 
 <!-- BEGIN error-posture: generated from ${CLAUDE_PLUGIN_ROOT}/docs/error-posture.md; edit there -->
 ## Error posture — findings are evidence, internal issues are yours to handle
@@ -416,8 +413,9 @@ overwrite, because nothing drives this command as a sub-step, so any other name 
 marker is a stale window from an earlier flow).
 While it exists the hooks deny unsanctioned asks and style-validate the final summary.
 This command's sanctioned asks each write the one-shot marker first (the saved-setup
-gate, the focused-component pick, Step 2's approval gate, and Step 4b's consent screen when the scan found
-every source — each carrying its own sanction write). Scan drives no skill that asks: the corpus build, and every question it carries, belongs
+gate, the focused-component pick, Step 2's approval gate, Step 4b's consent screen when the scan found
+every source, and Step 5's build-now question when no run carries on from the scan — each carrying its own sanction
+write). Scan drives no skill that asks: the corpus build, and every question it carries, belongs
 to `/simulation-generate-suite`'s grounding gate. The window closes itself
 when Step 5's validated summary renders; early exits close it own-marker-guarded:
 
@@ -542,19 +540,9 @@ untouched; `reverify` forces those too. After a re-analysis the hashes have move
 `reverify` there is belt and braces rather than a third behaviour. Which checks are hash-gated is
 the manifest's to say, not this table's — that is the whole point of the file.
 
-> **This is the fix for the reuse complaint:** if the user picks "Use the saved
-> setup", do **NOT** re-run the analysis and do **NOT** ask them to approve again.
-> Read the `mode` of each tool straight from the existing `plurai.config.yaml`, build
-> and show the map as an **FYI** (step 2 — link only, no question), re-stash the PRD
-> (step 3b — a free no-op on an unchanged document, and a fresh box holds nothing),
-> then step 4: record the run mode (`bench_manifest.py run-mode`) and the
-> grounding requirement. Re-analysis + the approval gate happen only when
-> you are about to (re)generate files.
->
-> **What this branch no longer does is re-deploy the mock.** `/simulation-generate-suite`
-> deploys the stored world by id in seconds (its Step 0c), so a reuse scan that deployed
-> a mock the user might not run for days was holding a port and a subprocess for nothing.
-> If the intent is "just bring my mock back up", that is an env switch, not a scan.
+> **Use the saved setup** re-runs no analysis and asks no approval: read each tool's `mode` from the existing
+> `plurai.config.yaml`, show the map as an FYI (step 2, link only), re-stash the PRD (step 3b), then step 4. It deploys
+> no mock: `/simulation-generate-suite` deploys the stored world by id (its Step 0c).
 
 ### Step 1b — analyze the agent (re-analyze / focus / no prior setup only)
 
@@ -892,10 +880,8 @@ the corpus source, so the code file is never a `sources` entry or a suffix. **Ne
 refuses (built by code, such as an f-string or `dedent()`, or a TypeScript/JavaScript object) stays refused: the summary
 says so in the refusal's words, and the suite has no knowledge base for it.
 
-It belongs at 2a and not later because the map is what the user APPROVES: a verdict written after
-the gate is a verdict nobody reviewed, and `/simulation-generate-suite` acts on it. The renderer
-REFUSES a half-written block (a missing or stringified `needs_corpus`), so a bad one fails here,
-before the gate, while you still have the code in front of you.
+It belongs at 2a because the map is what the user APPROVES and `/simulation-generate-suite` acts on it. The renderer
+REFUSES a half-written block (a missing or stringified `needs_corpus`).
 
 **`grounding.sources` — the files or directories those surfaces read from, relative to the agent
 module directory, when `needs_corpus` is true.** Typed paths, not the prose labels `surfaces` carries: they are what
@@ -2047,10 +2033,8 @@ anchor line reads instead:
 
 > **Environment ready** — <agent name>: N surfaces live · 0 mocked — nothing is mocked in this run.
 
-**Never render this posture as "local".** `local` is a real and different posture — a mocked
-world hosted in-process — so calling a tool-less or all-real run "local" tells the customer
-their run was mocked when every tool reached the live service. Say what is true: nothing
-is mocked here.
+**Never render this posture as "local"**, which is a different posture (a mocked world hosted in-process): say
+nothing is mocked here.
 
 (Keep the `**Environment ready**` prefix in both variants — report_guard keys on it.)
 
@@ -2066,10 +2050,7 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 ```
 
 Paste what it prints. Never re-word it, never summarise it, never drop the clause naming what did
-not run: that clause is the whole reason the line exists. A scan that says "checks 12 of 14
-executed (the two-turn agent check: the agent provider key is not set)" is telling the customer their bench was
-never driven against their own model — which they can fix in a minute and could not otherwise
-know. Rendering it as "everything checks out" is the failure this line was added to end.
+not run: it tells the customer what was never checked (their own model, when its key is unset).
 
 **Ending a turn mid-flow** — a status message while the setup is still running is
 style-validated too, so lead it with the in-progress anchor: `Environment in progress`. It
@@ -2110,11 +2091,8 @@ built), then the next step:
 
 - **Production traces → `/analyze-traces`** — grounds the mock + scenarios + evals in REAL production
   behavior (real user phrasing, real anomalies, real failures). **Offer it every time, with no test to
-  pass first.** Whether traces exist is a fact about the customer's INFRASTRUCTURE, not their code: a
-  gateway, a proxy, a sidecar or the model platform's own logging leaves nothing in the source to find,
-  so a scan that saw no observability import has learned nothing about whether they have traces. Staying
-  silent there costs them the one grounding input that reaches all three of the mock, the scenarios and
-  the evals — and only the customer can answer the question, so ask nothing and just name it. When
+  pass first**: traces live in the customer's infrastructure (a gateway, a proxy, the model platform's logs), not in
+  the code, so name it and ask nothing. When
   derive_tool_facts' last summary line counts tool return shapes read from code only (`inferred` or
   `declared_unknown`), the bullet names them: "N tool return shapes are read from code only: a, b, c;
   production traces would ground them." Take N and the names from that line, never from your own tally.
@@ -2137,17 +2115,24 @@ built), then the next step:
   documents refute spends the whole qualification loop rediscovering it.
 
 **When Step 2a recorded `grounding.needs_corpus: true`, say what the suite will START by asking —
-here, attached to the next step, NEVER as a bullet in the optional list above.** The knowledge
-corpus is not a grounding input the user may weigh against the others: it is the ground truth
-retrieval scenarios are built FROM, so it decides whether a whole capability is covered at all,
-and the other three only make an existing suite better. Filing it beside them invites the user to
-skip the one input that cannot be skipped. Say it in these words: "Your agent answers from a knowledge
+here, attached to the next step, NEVER as a bullet in the optional list above**: it is the ground truth
+retrieval scenarios are built from, not an optional input. Say it in these words: "Your agent answers from a knowledge
 base, so building the test suite begins by building it from your documents. Without it the suite contains
 0 retrieval scenarios and the knowledge base is never tested." (That consequence is the sentence the map already carries under
 `## Grounding` — the two surfaces the user sees must not disagree.) **Do not offer to
 build it now and do not run `/build-rag-corpus` yourself**: its scope decides what the whole suite
 can test, and that decision belongs at the gate that owns it, after `/analyze-traces` has had its
 turn.
+
+**Build the tests now?** Before the overview page, unless Step 3c came back FIX FIRST or this is a failure hand-off,
+run `cd "<agent-folder>"; source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-workdir.sh"; bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" simulate offer`.
+`OFFER=none`: ask nothing. `OFFER=ask`: sanctioned ask — first `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" sanction build-suite-now`,
+no text before the call — "Build and run your tests now? It runs on its own and usually takes 1 to 4 hours the first
+time." Options in this order: **Yes, build and run them now (Recommended)** ("Builds the test suite, runs it against your
+agent and writes a fix plan.") · **Not now** ("Nothing starts; run /simulation-generate-suite when you are ready.").
+Headless default: `build-now`. Yes: in the `offer` call's shell, `bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" simulate begin suite,run,fixes`;
+the fill below then continues the flow (in limited mode run `flow-window.sh simulate next` right after the hand-off and do
+what it prints). Not now: keep the next-step line.
 
 <!-- BEGIN report-page: generated from ${CLAUDE_PLUGIN_ROOT}/docs/report-page-block.md; edit there -->
 **Overview page — after this hand-off's Markdown, never in its place.**
@@ -2170,8 +2155,8 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/publish_report.py" fill "$WORKDIR" --step scan --flowdir "$FLOWDIR"
 ```
 
-It prints one JSON line. When `flow_continues` is true, leave out this hand-off's "Next" line and any offer to
-run another command, and end the turn on this hand-off: the flow continues by itself. In limited mode (Step 0 printed
+It prints one JSON line. When `flow_continues` is true, say its `continue_line` verbatim instead of this hand-off's
+"Next" line and any offer of another command, and end the turn on this hand-off. In limited mode (Step 0 printed
 `ready, limited`) it continues through the `flow-window.sh handoff` line Step 0 names instead: run it right after
 this hand-off and do what it prints in the same turn; a `first session` line that names `handoff` works the same way.
 When `run_end` is true this is the run's one publish: when
@@ -2206,6 +2191,17 @@ when the final message passes with this command's anchor or the failure hand-off
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/flow-window.sh" close scan-agent
 ```
+
+## After the hand-off — an input to add or change
+
+A later message that gives the simulation a document or fact (a help-center doc, a policy) and leaves the map as it is
+is an input change, not a rescan, and asks nothing: write its facts into `simulation_prd.md`, the input the backend
+reads (rules and limits under `## 5. Business Rules & Constraints`, the rest in the section they describe, each with
+`(source: <the document's name>)`, only what the user gave); deliver the PRD again: Step 3b's stash, Step 4b items 2, 3,
+4 and 5 (never 2b), Step 4c; then `simulate offer` — `OFFER=none`: `flow-window.sh simulate rewind suite` and end on "The
+test-suite build starts by itself now. If this goes quiet, type `continue`."; `OFFER=ask`: Step 5's question again. Never
+edit the agent's code for it and never offer to; change the agent's code only when the user asks for a change to the agent
+itself. A change to the map or the agent's code is a rescan (`--force`).
 
 ## Notes
 

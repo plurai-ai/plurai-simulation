@@ -136,6 +136,8 @@ _MARKERS = (
     ".page_watch.lock",
     # Its stderr, for the operator.
     ".page_watch.err",
+    # The scan's hand-off record (hooklib/report_guard.py SCAN_HANDOFF): the after-scan rule belongs to this session.
+    ".scan_handoff",
 )
 # The empty seed tree that start page fills from (`$FLOWDIR/report_seed/artifacts/`). Removed with
 # rmdir only, deepest first — never rmtree: a seed holding anything else is left, and logged nowhere.

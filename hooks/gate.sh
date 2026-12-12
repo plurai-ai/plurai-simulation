@@ -193,6 +193,10 @@ case $session in
     # A Stop block shown as a note keeps its full reason here until the prompt that brings the note back takes it
     # (hooklib/_harness/reinject.py DETAIL); the hand-off that closed the scope may come before that prompt.
     [ "$entry" = prompt ] && [ -f "$HOME/.plurai/flow/$session/.last_block_detail" ] && run "$@"
+    # After the scan's hand-off the prompt hook adds the input-change rule to each typed message (hooklib/flow_arm.py
+    # after_scan_context) until the record ends (another hand-off, a typed plugin command, its time limit); the window
+    # that opened the scope is closed by then.
+    [ "$entry" = prompt ] && [ -f "$HOME/.plurai/flow/$session/.scan_handoff" ] && run "$@"
     ;;
 esac
 

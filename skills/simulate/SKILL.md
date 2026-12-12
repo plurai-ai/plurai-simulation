@@ -408,8 +408,8 @@ source "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-python.sh"
 "$PLURAI_PY" "${CLAUDE_PLUGIN_ROOT}/scripts/publish_report.py" fill "$WORKDIR" --step start --flowdir "$FLOWDIR" --as simulate
 ```
 
-It prints one JSON line. When `flow_continues` is true, leave out this hand-off's "Next" line and any offer to
-run another command, and end the turn on this hand-off: the flow continues by itself. In limited mode (Step 0 printed
+It prints one JSON line. When `flow_continues` is true, say its `continue_line` verbatim instead of this hand-off's
+"Next" line and any offer of another command, and end the turn on this hand-off. In limited mode (Step 0 printed
 `ready, limited`) it continues through the `flow-window.sh handoff` line Step 0 names instead: run it right after
 this hand-off and do what it prints in the same turn; a `first session` line that names `handoff` works the same way.
 When `run_end` is true this is the run's one publish: when
@@ -660,6 +660,7 @@ skill already rescored and refilled; in a session with no run it exits 3, and th
 | The message names | Invocation | Rewind |
 |---|---|---|
 | the map, the topology, or a tool mocked vs live | `/simulation-scan-agent <agent path> --force --restart` | scan |
+| a document or fact the simulation should use (a knowledge or help-center doc, a policy) | deliver it as the "After the hand-off" section of /simulation-scan-agent says, never by editing the agent | suite |
 | how the mocked world behaves (a tool's returns, seeded data) | `/edit-env` | deps |
 | scenarios or personas | `/simulation-generate-suite "<feedback>"` | suite |
 | one eval's verdict or rubric | `/edit-evals` | deps |

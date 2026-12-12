@@ -12,7 +12,7 @@
 ``fill`` writes ``<workdir>/artifacts/report.html`` from the vendored page (``scripts/report/``,
 see ``vendor_report.py``) and the workdir's own files, and prints ONE JSON line:
 
-    {publish, skip, report, page, anchor, integrity_line, flow_continues,
+    {publish, skip, report, page, anchor, integrity_line, flow_continues, continue_line,
      version, kept, cut, dropped, misread, misread_count, bytes, filled_at, deliverable_gaps, internal_text}
 
 When ``publish`` is true the skill publishes ``report`` with the Artifact tool — in place at
@@ -75,7 +75,8 @@ Every ``fill`` but a ``--local`` one (``run_tick.sh --loop``: it only refreshes 
 and so never clears a refusal or moves the signature ``done`` records as published) writes ``.report_fill.json`` (the line, the fill's stderr, the step and the skip)
 into the workdir once it has ``artifacts/``, else into ``<flowdir>``, for the operator and for
 ``done``. ``flow_continues`` is true while a /simulate plan (``<flowdir>/.plurai_simulate.json``,
-read as plain JSON) is active and lists a stage after this step that is not done.
+read as plain JSON) is active and lists a stage after this step that is not done; ``continue_line`` then names that
+stage in the sentence the hand-off says in place of its "Next" line (``CONTINUE_LINE``), and is null otherwise.
 
 THE RUNNING STATE. Every ``fill`` keeps ``flow_progress.json`` (``PROGRESS_SCHEMA``) in step, in the
 workdir's ``artifacts/`` once it exists, else in the flow dir (and in the empty seed). The page renders
@@ -545,29 +546,54 @@ def numbers_mismatches(workdir: Path, page_file: Path | None = None) -> list[dic
     return [f for f in found if f['code'] not in NUMBERS_NOT_BLOCKING]
 
 
-def flow_continues(flowdir: Path | None, step: str) -> bool:
-    """True iff an active /simulate plan lists a stage after ``step`` that is not done yet. Never for a
-    milestone: it refreshes the page mid-stage and is not a hand-off, so it must never end the turn."""
+def next_stage(flowdir: Path | None, step: str) -> str | None:
+    """The stage an active /simulate plan runs after ``step`` and has not done yet, or None. Never for a milestone: it
+    refreshes the page mid-stage and is not a hand-off, so it must never end the turn.
+
+    A step the plan does not hold continues only into a plan begun to carry on from it: nothing done yet, and the step
+    comes before the plan's first stage in run order (the scan's own question begins ``suite,run,fixes``)."""
     if flowdir is None or PUBLISH_POINTS[step]['milestone']:
-        return False
+        return None
     path = flowdir / PLAN_FILE
     plan = _json(path)
     if not isinstance(plan, dict) or plan.get('finished') or plan.get('halted'):
-        return False
+        return None
     try:
         if time.time() - path.stat().st_mtime > PLAN_MAX_AGE_S:
-            return False
+            return None
     except OSError:
-        return False
+        return None
     stages = [s for s in plan.get('stages') or [] if isinstance(s, str)]
     done = set(plan.get('done') or [])
+    order = list(STAGES)
     if step == 'start':
         later = stages
     elif step in stages:
         later = stages[stages.index(step) + 1:]
+    elif step in order and not done and stages and stages[0] in order and order.index(step) < order.index(stages[0]):
+        later = stages
     else:
-        return False
-    return any(stage not in done for stage in later)
+        return None
+    return next((stage for stage in later if stage not in done), None)
+
+
+def flow_continues(flowdir: Path | None, step: str) -> bool:
+    """True iff an active /simulate plan runs a stage after ``step`` that is not done yet (:func:`next_stage`)."""
+    return next_stage(flowdir, step) is not None
+
+
+#: The hand-off line that stands where its "Next" line would be, when the flow continues by itself. Said in case the
+#: continuation does not come: a session that goes quiet is told how to go on.
+CONTINUE_LINE = 'The {stage} starts by itself now. If this goes quiet, type `continue`.'
+#: Each stage as the person reads it, in that line.
+CONTINUE_STAGE_WORDS = {'scan': 'agent scan', 'traces': 'trace analysis', 'suite': 'test-suite build', 'run': 'test run',
+                        'fixes': 'fix plan'}
+
+
+def continue_line(flowdir: Path | None, step: str) -> str | None:
+    """The line a continuing hand-off ends its Markdown with, in place of its "Next" line, or None when it does not continue."""
+    stage = next_stage(flowdir, step)
+    return None if stage is None else CONTINUE_LINE.format(stage=CONTINUE_STAGE_WORDS.get(stage, stage))
 
 
 # ── the running state: flow_progress.json ─────────────────────────────────────────────────────
@@ -1668,7 +1694,7 @@ def fill(
         raise CallerBug('--job and --run-dir belong to --step progress')
     line: dict[str, Any] = {
         'publish': False, 'skip': None, 'report': None, 'page': None, 'anchor': landing_anchor(point['anchor'], set()), 'integrity_line': None,
-        'flow_continues': flow_continues(flowdir, step), 'version': None, 'kept': [], 'cut': [], 'dropped': [], 'misread': [],
+        'flow_continues': flow_continues(flowdir, step), 'continue_line': continue_line(flowdir, step), 'version': None, 'kept': [], 'cut': [], 'dropped': [], 'misread': [],
         'misread_count': 0, 'bytes': None, 'filled_at': None, 'deliverable_gaps': [], 'internal_text': [], 'numbers': [],
     }
     now = _now()

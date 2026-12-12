@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.2.1]
+
+- A scan that no `/simulate` run carries on from ends on one question: "Build and run your tests now?" (Yes recommended,
+  and the headless default; gate `build-suite-now`). Yes begins the run at the suite (`flow-window.sh simulate begin
+  suite,run,fixes`), so the session goes on into `/simulation-generate-suite` by itself, then the run and the fix plan;
+  Not now keeps the next-step line. `flow-window.sh simulate offer` prints `OFFER=ask` or `OFFER=none` (a run is live
+  here), and the scan asks only on `OFFER=ask`. A plain-language request, which can only reach the scan, no longer ends
+  on a command the user has to type. `simulate begin` spends an unspent `build-suite-now` sanction and its in-flight
+  record: asked after the scan's window closed, the question never reaches the ask guard, and the standing sanction read
+  as a question still waiting held back the run the Yes began.
+- After a scan's hand-off, a message that adds a document or a fact for the simulation (a knowledge or help-center doc,
+  a policy) is an input change: its facts go into `simulation_prd.md` (rules and limits under `## 5. Business Rules &
+  Constraints`, the rest in the section they describe, each citing the document), the PRD is delivered again (Step 3b's
+  stash, Step 4b items 2-5 without the consent screen, Step 4c) and the flow goes on to the suite (the same question
+  outside `/simulate`, `simulate rewind suite` inside it). The agent's code is changed only when the user asks for a
+  change to the agent itself, and never offered. `/simulate`'s feedback table has the matching row. Each typed message
+  after the scan's hand-off carries that rule as context (the scan's own text may be compacted away by then):
+  `report_guard` records a successful scan hand-off (`.scan_handoff`; a failure hand-off records none), `hooks/gate.sh`
+  lets the prompt hook run for it, and `flow_arm` adds the rule. The record ends at another command's hand-off, at a
+  typed plugin command, after 6 hours (`flow_arm.SCAN_HANDOFF_TTL_SECONDS`), and with the session's flow markers.
+- A hand-off that the flow continues from ends on the line the fill prints in `continue_line` ("The test-suite build
+  starts by itself now. If this goes quiet, type `continue`."), where its next-step line would be.
+
 ## [1.2.0]
 
 - The plugin installs SDK 1.2.0.

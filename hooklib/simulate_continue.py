@@ -76,6 +76,12 @@ CLI (behind ``scripts/flow-window.sh simulate …``, the classifier-safe single 
   simulate_continue.py end              --flowdir D [--workdir W]   exit 3 while a stage is unfinished and no user stop is recorded
   simulate_continue.py next             --flowdir D [--workdir W]   prints how the run goes on; writes nothing
   simulate_continue.py handoff <command> --flowdir D [--workdir W]  ``done`` for <command>'s stage, then ``next``
+  simulate_continue.py offer            --flowdir D [--workdir W]   ``OFFER=ask`` when no run is live here, else ``OFFER=none``
+
+``offer`` is the scan's question at its own hand-off (:func:`offer_line`): a scan that no live run carries on from asks
+whether to build and run the tests now, and a Yes is ``begin suite,run,fixes``, after which this same continuation carries
+the session into the suite. A live run (halted or not) is never offered a second one. ``begin`` spends that question's
+unspent sanction (:func:`spend_offer_ask`): the Yes proves it was answered.
 
 ``next`` and ``handoff`` are limited mode's (``_workdir.limited_mode``: Claude Code with its hooks off, and the Cursor CLI session whose
 start hook wrote the ``stop`` entry): with no Stop hook, nothing calls :func:`decide`, so the
@@ -1081,6 +1087,36 @@ def _decide(stop: Any, bases: list[Path], event: str, *, command: str | None, fa
     return continue_reason(nxt, plan, workdir, path.parent)
 
 
+#: The stages a Yes at the scan's question plans: the build, its scored run and the fix plan, as `/simulate`'s `new` does.
+OFFER_STAGES = ('suite', 'run', 'fixes')
+#: The scan's question's gate. ``begin`` is its Yes, so a ``begin`` proves the question was answered.
+OFFER_GATE = 'build-suite-now'
+#: The ask records ``ask_guard`` and ``report_guard`` keep for a question: its sanction, and the question in flight.
+_ASK_RECORDS = ('.ask_sanctioned', '.ask_pending')
+
+
+def spend_offer_ask(bases: list[Path]) -> None:
+    """Spend the scan's question's sanction and its in-flight record in ``bases``, as ``begin`` (the Yes) runs.
+
+    Asked again after the scan's window closed, the question never reaches ``ask_guard`` (``hooks/gate.sh`` opens only the
+    prompt hook there), so its sanction is not spent on the call. Left standing it reads as a question still waiting
+    (``report_guard.ask_outstanding``) and holds back the continuation this ``begin`` starts. Only this gate's records
+    go; another gate's stay. Never raises."""
+    for base in bases:
+        for name in _ASK_RECORDS:
+            record = base / name
+            try:
+                if record.read_text(encoding='utf-8', errors='replace').strip() == OFFER_GATE:
+                    record.unlink()
+            except OSError:
+                pass
+
+
+def offer_line(bases: list[Path]) -> str:
+    """``OFFER=ask`` when no live run carries on in this session (``_run_driver.autonomous_plan``), else ``OFFER=none``."""
+    return 'OFFER=none' if _run_driver.autonomous_plan(bases) is not None else 'OFFER=ask'
+
+
 def next_reason(plan: dict, path: Path, workdir: Path | None) -> str:
     """How the run goes on from ``plan`` as it stands: what :func:`decide` would block with at a hand-off, with none of
     its writes. A halt says what lifts it, a run with every stage done gets the closing, a plan nobody wrote for a day
@@ -1126,7 +1162,7 @@ def _spelled(text: str) -> str:
 
 
 def _usage() -> int:
-    print('usage: simulate_continue.py begin <stage>[,<stage>...] | done|skip|rewind <stage> | resume | end | next | handoff <command>'
+    print('usage: simulate_continue.py begin <stage>[,<stage>...] | done|skip|rewind <stage> | resume | end | next | offer | handoff <command>'
           '  --flowdir <dir> [--workdir <dir>]', file=sys.stderr)
     return 64
 
@@ -1168,9 +1204,12 @@ def main(argv: list[str]) -> int:
     workdir = options.get('workdir') or None
     if not flowdir:
         return _usage()
-    arity = {'begin': 1, 'done': 1, 'skip': 1, 'rewind': 1, 'resume': 0, 'end': 0, 'next': 0, 'handoff': 1}
+    arity = {'begin': 1, 'done': 1, 'skip': 1, 'rewind': 1, 'resume': 0, 'end': 0, 'next': 0, 'offer': 0, 'handoff': 1}
     if action not in arity or len(args) != arity[action]:
         return _usage()
+    if action == 'offer':
+        print(offer_line([Path(flowdir)] + ([Path(workdir)] if workdir else [])))
+        return 0
     if action in ('next', 'handoff'):
         return _next_or_handoff(action, args, Path(flowdir), workdir)
     if action == 'begin':
@@ -1180,6 +1219,7 @@ def main(argv: list[str]) -> int:
             return 64
         path = Path(flowdir) / PLAN_MARKER
         _consume_user_turn([Path(flowdir)] + ([Path(workdir)] if workdir else []))
+        spend_offer_ask([Path(flowdir)] + ([Path(workdir)] if workdir else []))
         try:
             write_plan(path, new_plan(stages, workdir=workdir))
         except OSError as exc:
