@@ -57,9 +57,21 @@ before the reply; the connection is reset before the headers; a proxy answers 50
 once more, under the SAME request key, a fresh JSON-RPC id and what is left of the call's time, only for a
 tool whose ``tools/list`` entry carries the standard MCP annotation ``idempotentHint: true``: the backend
 declares the repeat safe, and the shared key lets it answer with the first call's result. Every other call
-surfaces the cut as an error, as it would without a key. A cancel from the client reaches whichever backend
-request is live. A deadline, a 4xx or a 503 is never asked again, and a backend that does not advertise
-request keys gets every call exactly as before: no key, and no call asked again.
+surfaces the cut as an error, as it would without a key.
+
+A deadline, a 4xx or a 503 is never asked again. A backend that does not advertise request keys gets no key, and no call is asked
+again.
+
+A cancel. When the client cancels a ``tools/call`` in flight, the bridge does two things, always both, and writes no reply for the
+call. It closes the HTTP request of that call when it reads the cancel, which stops the call on a backend that keeps no MCP session.
+It forwards ``notifications/cancelled`` as well, which stops the call on a backend that keeps a session; a backend that keeps none
+receives it as a request of its own, which reaches no running call. For a call asked again after a cut, the notification goes to the
+backend id of the request live when the cancel was read, besides the client's id. The close does not wait for the backend, and neither
+does a call asked meanwhile: notifications go out on a worker of their own, so a backend slow to answer one holds up only the cancels
+behind it, for at most twice ``CANCEL_TIMEOUT`` per request sent (two requests for a call asked again). A cancel goes out after the ``initialize`` and the notifications read before it, so it
+never reaches the backend ahead of its session; it is ordered against no call. Only the cancelled call's
+request closes. A cancel for an id that is not in flight, or for a request other than ``tools/call``, closes nothing; the
+notification is still forwarded.
 
 A refused configuration still starts, so the harness shows the reason: ``tools/list`` holds one tool,
 ``bridge_status``, and every call returns the reason.
@@ -93,7 +105,7 @@ import uuid
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Union
 
 # `python3 -I` (how the manifests start this file) leaves the script directory off sys.path.
 _PLUGIN = Path(__file__).resolve().parent.parent
@@ -132,6 +144,12 @@ MAX_PAGES = 20
 #: The longest a backend may stay silent, per call. A call as a whole ends at twice this.
 CALL_TIMEOUT = 900
 QUICK_TIMEOUT = 60
+#: The longest a backend may stay silent on a ``notifications/cancelled``; one request as a whole ends at twice this. Shorter than an
+#: ordinary request: a cancel is sent when the backend is the slow party, and the cancels queued behind it wait for it.
+CANCEL_TIMEOUT = 5
+#: How long shutdown waits for the cancel queue as a whole: one cancel for a call asked again is two requests of twice ``CANCEL_TIMEOUT``
+#: each, so several cancels still queued at the end of input may not all be sent.
+CANCEL_DRAIN = 4 * CANCEL_TIMEOUT
 #: How much of an answer one read asks for; the cap is checked after each.
 READ_CHUNK = 1024 * 1024
 LINE_CHUNK = 64 * 1024
@@ -142,6 +160,9 @@ REQUEST_KEY_VERSION = 1
 #: What the client is told when the reply to a call asked again was cut twice.
 CUT_TWICE = "the reply was cut in transit; the call may have run on the backend. Call it again with the same arguments."
 
+#: What a call that the client cancelled fails with. No reply is written for a withdrawn call, so the client never reads it.
+CANCELLED = "the call was cancelled"
+
 STATUS_TOOL = {
     "name": "bridge_status",
     "description": "Why the Plurai backend is not reachable from this session, and what to change.",
@@ -149,6 +170,8 @@ STATUS_TOOL = {
 }
 
 Origin = tuple
+#: A JSON-RPC request id as ``_is_id`` accepts one. ``Union``, not ``|``: the alias is evaluated at runtime, on the 3.9 floor.
+RequestId = Union[str, int]
 
 
 # --- configuration -------------------------------------------------------------------------------------
@@ -193,9 +216,17 @@ def emit(message: dict) -> None:
         sys.stdout.flush()
 
 
+_err = threading.Lock()
+
+
 def note(**record: Any) -> None:
-    """One diagnostic line on stderr, which the harness logs. It never holds the token."""
-    print(json.dumps(record), file=sys.stderr, flush=True)
+    """One diagnostic line on stderr, which the harness logs. It never holds the token.
+
+    The record and its newline go out in one write under a lock, so notes from different threads never share a line.
+    """
+    with _err:
+        sys.stderr.write(json.dumps(record) + "\n")
+        sys.stderr.flush()
 
 
 def error(mid: Any, code: int, text: str) -> dict:
@@ -246,6 +277,12 @@ def parse(text: bytes | bytearray | str) -> Any:
 _current = threading.local()
 
 
+def _shut(sock: socket.socket) -> None:
+    """Shut ``sock`` down, which wakes a read blocked on it from another thread."""
+    with contextlib.suppress(OSError):
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)  # the base method: an SSL socket's own would unwrap it first
+
+
 class Deadline:
     """The total time one backend call may take, kept by a timer that shuts the call's socket.
 
@@ -281,22 +318,47 @@ class Deadline:
             self._sock = sock
             late = self.expired
         if late:
-            self._cut(sock)
+            _shut(sock)
 
     def _fire(self) -> None:
         with self._lock:
             self.expired = True
             sock = self._sock
         if sock is not None:
-            self._cut(sock)
-
-    @staticmethod
-    def _cut(sock: socket.socket) -> None:
-        with contextlib.suppress(OSError):
-            socket.socket.shutdown(sock, socket.SHUT_RDWR)  # the base method: an SSL socket's own would unwrap it first
+            _shut(sock)
 
     def message(self) -> str:
         return _late(self.said)
+
+
+class Abort:
+    """The means to close the HTTP request a client call is waiting on, from another thread.
+
+    The socket of each attempt of the call is handed to it as the connection is made (see ``_watched``), so ``close`` cuts the
+    attempt now live. A call that is closed before its request is made never makes it (``Backend.request`` checks ``closed``). A
+    close that comes while the connection is still being made takes effect when ``connect`` returns, at the latest after the
+    per-read timeout.
+    """
+
+    def __init__(self) -> None:
+        self.closed = False
+        self._sock: socket.socket | None = None
+        self._lock = threading.Lock()
+
+    def watch(self, sock: socket.socket) -> None:
+        with self._lock:
+            self._sock = sock
+            late = self.closed
+        if late:
+            _shut(sock)
+
+    def close(self) -> None:
+        """Close the request now live, and any made after. The backend sees the connection end."""
+        with self._lock:
+            self.closed = True
+            sock = self._sock
+        if sock is not None:
+            _shut(sock)
 
 
 def _late(seconds: float) -> str:
@@ -304,7 +366,7 @@ def _late(seconds: float) -> str:
 
 
 def _watched(connection: type) -> type:
-    """``connection`` with its socket handed to the running call's ``Deadline`` once it is connected."""
+    """``connection`` with its socket handed to the running call's ``Deadline`` and ``Abort`` once it is connected."""
 
     class Watched(connection):  # type: ignore[misc, valid-type]
         def connect(self) -> None:
@@ -312,6 +374,9 @@ def _watched(connection: type) -> type:
             deadline = getattr(_current, "deadline", None)
             if deadline is not None and self.sock is not None:
                 deadline.watch(self.sock)
+            abort = getattr(_current, "abort", None)
+            if abort is not None and self.sock is not None:
+                abort.watch(self.sock)
 
     return Watched
 
@@ -347,7 +412,7 @@ class Backend:
 
     # one HTTP request ---------------------------------------------------------------------------------
 
-    def _open(self, method: str, body: bytes | None, timeout: float) -> Any:
+    def _open(self, method: str, body: bytes | None, timeout: float, abort: Abort | None = None) -> Any:
         """Open ``self.url``. The bearer is attached only when the url parses to the pinned origin, and never to a redirect."""
         if session_pin.origin(self.url) != self.origin:
             raise BackendError("refused: the request url is not the pinned backend origin")
@@ -359,6 +424,7 @@ class Backend:
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         deadline = getattr(_current, "deadline", None)
+        _current.abort = abort
         try:
             request = urllib.request.Request(self.url, data=body, headers=headers, method=method)
             return self.opener.open(request, timeout=timeout)
@@ -387,16 +453,20 @@ class Backend:
             if deadline is not None and deadline.expired:
                 raise BackendError(deadline.message()) from None
             raise BackendError(f"the request could not be made ({type(exc).__name__})") from None
+        finally:
+            _current.abort = None
 
-    def post(self, message: dict, timeout: float = QUICK_TIMEOUT, left: float | None = None) -> Generator[dict, None, None]:
+    def post(self, message: dict, timeout: float = QUICK_TIMEOUT, left: float | None = None, abort: Abort | None = None) -> Generator[dict, None, None]:
         """POST ``message`` and yield each JSON-RPC message of the answer as it arrives (a JSON body or SSE frames).
+
+        ``abort`` closes this request from another thread.
 
         The call ends at twice ``timeout``, or after ``left`` seconds when that is what remains of it, however
         the backend spaces what it sends.
         """
         with Deadline(2 * timeout if left is None else left, 2 * timeout) as deadline:
             try:
-                response = self._open("POST", json.dumps(message).encode("utf-8"), timeout)
+                response = self._open("POST", json.dumps(message).encode("utf-8"), timeout, abort)
                 try:
                     returned = response.headers.get("Mcp-Session-Id")
                     if returned and message.get("method") == "initialize":
@@ -427,8 +497,12 @@ class Backend:
 
     # the session ---------------------------------------------------------------------------------------
 
-    def request(self, message: dict, timeout: float = QUICK_TIMEOUT, relay: bool = False, again: Callable[[str], bool] | None = None) -> dict:
+    def request(
+        self, message: dict, timeout: float = QUICK_TIMEOUT, relay: bool = False, again: Callable[[str], bool] | None = None, abort: Abort | None = None
+    ) -> dict:
         """Send a request and return its reply. With ``relay``, backend notifications reach the client on the way.
+
+        With ``abort``, closing it ends the request now live and stops any further attempt: the call fails with ``CANCELLED``.
 
         The call has twice ``timeout`` in all, across every attempt. A session the backend forgot is started
         again once. With ``again`` (a keyed call to an idempotent tool), a reply cut in transit is asked for once more under a fresh
@@ -438,17 +512,23 @@ class Backend:
         end = time.monotonic() + said
         sent, restarted, recut = message, False, False
         while True:
+            if abort is not None and abort.closed:
+                raise BackendError(CANCELLED)
             left = end - time.monotonic()
             if left <= 0:
                 raise BackendError(_late(said))
             try:
-                with contextlib.closing(self.post(sent, timeout, left)) as frames:
+                with contextlib.closing(self.post(sent, timeout, left, abort)) as frames:
                     for frame in frames:
+                        if abort is not None and abort.closed:  # frames already read are not the client's to see once it withdrew the call
+                            raise BackendError(CANCELLED)
                         if frame.get("id") == sent.get("id") and ("result" in frame or "error" in frame):
                             return frame
                         self._side(frame, relay)
                 raise CutInTransit("the backend ended its answer without a reply")
-            except CutInTransit:
+            except CutInTransit as cut:
+                if abort is not None and abort.closed:  # the close is what ended the attempt, however it read from here
+                    raise BackendError(CANCELLED) from cut
                 if again is None:
                     raise
                 if recut:
@@ -458,6 +538,8 @@ class Backend:
                     raise
                 sent, recut = {**message, "id": fresh}, True
             except BackendError as exc:
+                if abort is not None and abort.closed:
+                    raise BackendError(CANCELLED) from exc
                 if not restarted and self.session and "HTTP 404" in str(exc) and message.get("method") != "initialize" and self._restart():
                     restarted = True
                     continue
@@ -522,14 +604,7 @@ class Backend:
         return {"jsonrpc": "2.0", "id": mid, "result": {"tools": merged}}
 
     def may_call(self, name: Any) -> bool:
-        if not isinstance(name, str):
-            return False
-        if self.tools is None:  # the client has not listed yet, so the backend's list is not known
-            try:
-                self.list_tools("bridge-refresh")
-            except BackendError:
-                return False
-        return self.tools is not None and name in self.tools
+        return isinstance(name, str) and self.tools is not None and name in self.tools
 
     def close(self) -> None:
         if not self.session:
@@ -672,14 +747,20 @@ class Bridge:
         self.client_init: dict | None = None
         self.resolving = threading.Lock()
         #: Ids of requests the client has sent and not had an answer to, and those of them it withdrew.
-        self.in_flight: set = set()
-        self.cancelled: set = set()
+        self.in_flight: set[RequestId] = set()
+        self.cancelled: set[RequestId] = set()
         #: A client id to the backend id of the request now live for it, once a cut reply is asked for again.
-        self.live: dict = {}
+        self.live: dict[RequestId, str] = {}
+        #: A client id to the backend id that was live when its cancel was read. The notification is forwarded after the call
+        #: has unwound and dropped ``live``, so the id to cancel is decided at the read.
+        self.cancel_live: dict[RequestId, str] = {}
+        #: A client id to the means of closing the backend request of that call, for each ``tools/call`` in flight.
+        self.aborts: dict[RequestId, Abort] = {}
         self.lock = threading.Lock()
 
     def accept(self, message: dict) -> None:
-        """Note a message as soon as it is read: a request becomes in flight, a cancellation marks its request.
+        """Note a message as soon as it is read: a request becomes in flight, a cancellation marks its request, closes its backend request
+        and keeps the backend id live at that moment for the notification.
 
         A cancellation for an id that is not in flight is forgotten at once: remembering it would swallow the
         reply to a later request that reuses the id, and the set would grow with every such message.
@@ -687,15 +768,27 @@ class Bridge:
         method, mid = message.get("method"), message.get("id")
         if not isinstance(method, str):
             return
+        abort: Abort | None = None
+        cancelled_id = None
         with self.lock:
             if "id" in message:
                 if _is_id(mid):
                     self.in_flight.add(mid)
+                    if method == "tools/call":
+                        self.aborts[mid] = Abort()
             elif method == "notifications/cancelled":
                 params = message.get("params")
                 request_id = params.get("requestId") if isinstance(params, dict) else None
                 if _is_id(request_id) and request_id in self.in_flight:
                     self.cancelled.add(request_id)
+                    abort = self.aborts.get(request_id)
+                    if request_id in self.live:
+                        self.cancel_live[request_id] = self.live[request_id]
+                    cancelled_id = request_id
+        if cancelled_id is not None:  # outside the lock: closing touches a socket, and a note a pipe
+            note(kind="cancel", id=cancelled_id, closed=abort is not None)
+        if abort is not None:
+            abort.close()
 
     def dispatch(self, message: dict) -> None:
         mid, method = message.get("id"), message.get("method")
@@ -713,9 +806,12 @@ class Bridge:
             with self.lock:
                 self.in_flight.discard(mid)
                 self.live.pop(mid, None)
+                self.aborts.pop(mid, None)
                 withdrawn = mid in self.cancelled
                 self.cancelled.discard(mid)
-        if reply is not None and not withdrawn:
+        if withdrawn:
+            note(kind="reply-withheld", id=mid, outcome="error" if isinstance(reply, dict) and "error" in reply else "result")
+        elif reply is not None:
             try:
                 emit(reply)
             except Exception as exc:  # noqa: BLE001 - a reply that cannot be written is an error, not a lost request
@@ -740,6 +836,10 @@ class Bridge:
 
     def notification(self, method: str, params: Any) -> None:
         """Pass ``method`` on to the backend when it is one of the two the bridge forwards."""
+        live = None  # a cancel's backend id as it was when the cancel was read (see ``accept``)
+        if method == "notifications/cancelled" and isinstance(params, dict) and _is_id(params.get("requestId")):
+            with self.lock:
+                live = self.cancel_live.pop(params["requestId"], None)
         if method not in NOTIFICATIONS_IN or self.backend is None:
             return
         if method == "notifications/cancelled":
@@ -749,15 +849,12 @@ class Bridge:
         if not forwarded:
             return
         sends = [forwarded]
-        request_id = forwarded.get("params", {}).get("requestId")
-        if _is_id(request_id):
-            with self.lock:
-                live = self.live.get(request_id)
-            if live is not None:  # the request asked again after a cut, then the first, which may still run
-                sends.insert(0, {**forwarded, "params": {**forwarded["params"], "requestId": live}})
+        if live is not None:  # the request asked again after a cut, then the first, which may still run
+            sends.insert(0, {**forwarded, "params": {**forwarded["params"], "requestId": live}})
+        timeout = CANCEL_TIMEOUT if method == "notifications/cancelled" else QUICK_TIMEOUT
         for send in sends:
             try:
-                for _ in self.backend.post(send):
+                for _ in self.backend.post(send, timeout):
                     pass
             except BackendError as exc:
                 note(kind="notification-failed", method=method, reason=str(exc))
@@ -828,6 +925,12 @@ class Bridge:
         name, arguments = params.get("name"), params.get("arguments", {})
         if name == STATUS_TOOL["name"]:  # a client that listed before the login still offers it
             return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "Plurai is connected."}]}}
+        if backend.tools is None:
+            # The client has not listed yet, so the backend's list is not known. A backend that cannot list fails the
+            # call with its own answer (a BackendError reaches the client through ``answer``), not as an unknown tool.
+            listed = backend.list_tools(mid)
+            if "error" in listed:
+                return listed
         if not backend.may_call(name):
             return error(mid, -32602, "unknown tool: the backend did not list it")
         if arguments is None:
@@ -847,7 +950,9 @@ class Bridge:
         if meta is not None:
             call["_meta"] = meta
         again = functools.partial(self._relive, mid) if backend.keys and name in backend.idempotent else None
-        return rebuild(mid, backend.request({"jsonrpc": "2.0", "id": mid, "method": "tools/call", "params": call}, CALL_TIMEOUT, relay=True, again=again))
+        with self.lock:
+            abort = self.aborts.get(mid)
+        return rebuild(mid, backend.request({"jsonrpc": "2.0", "id": mid, "method": "tools/call", "params": call}, CALL_TIMEOUT, relay=True, again=again, abort=abort))
 
     def _relive(self, mid: Any, fresh: str) -> bool:
         """Make ``fresh`` the live backend id for client request ``mid``.
@@ -885,9 +990,13 @@ def main(argv: list[str] | None = None) -> int:
     config = configure(os.environ, harness)
     bridge = Bridge(config, os.environ, harness)
     sequencer = Sequencer()
+    #: Cancels in arrival order on a worker of their own: one that the backend is slow to answer holds up only the cancels behind it,
+    #: never a call, which waits on ``sequencer`` alone.
+    cancels = Sequencer()
     note(kind="start", origin=credentials.spell(config.origin) if config.origin else None, token_source=config.source, refused=config.refusal or None, notes=config.notes or None)
 
     def after(ticket: int, message: dict) -> None:
+        """Dispatches ``message`` once every ``initialize`` and notification read before it is done."""
         sequencer.wait(ticket, 2 * QUICK_TIMEOUT)
         bridge.dispatch(message)
 
@@ -906,12 +1015,16 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(message, dict):
             continue  # a batch or a bare value: the MCP version this bridge speaks has neither
         bridge.accept(message)
-        if message.get("method") == "initialize" or "id" not in message:
+        if message.get("method") == "notifications/cancelled":
+            # A cancel waits for the session setup read before it, never for a call, so it cannot reach the backend ahead of its session.
+            cancels.submit(functools.partial(after, sequencer.mark(), message))
+        elif message.get("method") == "initialize" or "id" not in message:
             # The session precedes every call and `initialized` precedes the first, in the order sent; a slow backend holds up the calls behind it, not this loop.
             sequencer.submit(functools.partial(bridge.dispatch, message))
         else:
             threading.Thread(target=after, args=(sequencer.mark(), message), daemon=True).start()
     sequencer.wait(sequencer.mark(), 2 * QUICK_TIMEOUT)
+    cancels.wait(cancels.mark(), CANCEL_DRAIN)
     if bridge.backend is not None:
         bridge.backend.close()
     return 0

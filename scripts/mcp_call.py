@@ -47,13 +47,13 @@ Prints the tool's own JSON payload to stdout (the `result.content[0].text` body,
 re-emitted); diagnostics to stderr. Stdlib only, like every script here.
 
 Exit codes: 0 ok · 2 usage · 3 no token for a remote backend, or a URL that is not the backend this session is
-bound to · 4 transport/HTTP failure · 5 protocol failure (no session id, unparseable frame) ·
+bound to · 4 transport/HTTP failure · 5 protocol failure (a JSON-RPC error on initialize, or none or no result there; an unparseable frame) ·
 6 the tool itself reported an error · 7 the backend refuses this plugin's version (HTTP 426); stderr is the refusal text
 `_client_handshake.refusal_text` makes, which ends with the update command (the contact text alone when the refusal is not about
 the version) · 8 the gateway refused the call for credit:
 stderr is one `CREDIT-STOP: <sentence>` line · 9 a job start refused before it was sent, in a Cursor CLI shell only: stderr
-is the text of the hook that denied it, or says why this shell cannot be tied to a session the hooks read.
-(Not 10, the SDK's `UPGRADE_REQUIRED`: 10 to 12 are the exits of `release_verdict.py`, which chains with this script.)
+is the text of the hook that denied it, or says why this shell cannot be tied to a session the hooks read · 130 interrupted by SIGINT.
+(Not 10, the SDK's `UPGRADE_REQUIRED`: 10 to 14 are the exits of `release_verdict.py`, which chains with this script.)
 """
 
 from __future__ import annotations
@@ -157,7 +157,10 @@ def _endpoint() -> str:
 
 
 def _post(url: str, token: str, payload: dict, session_id: str | None) -> tuple[dict | None, str | None]:
-    """`(parsed frame, session id)`. A notification (no id) parses to `(None, …)`."""
+    """`(parsed frame, session id the reply published or None)`. A notification (no id) parses to `(None, …)`.
+
+    `Mcp-Session-Id` is sent only when `session_id` is held: a backend that serves MCP sessions publishes one on the `initialize`
+    reply and expects it back; a backend that does not publishes none and the header never appears."""
     headers = {
         'Content-Type': 'application/json',
         # BOTH, in this order: the server streams SSE for tool calls and answers plain JSON
@@ -174,8 +177,7 @@ def _post(url: str, token: str, payload: dict, session_id: str | None) -> tuple[
         headers['Mcp-Session-Id'] = session_id
     request = urllib.request.Request(url, data=json.dumps(payload).encode(), method='POST', headers=headers)
     with _no_redirect.OPENER.open(request, timeout=_TIMEOUT) as response:  # noqa: S310 - checked against the pinned backend above
-        # The session id arrives as a RESPONSE HEADER on the initialize reply and must ride
-        # every later request; there is no other place it is published.
+        # The session id, when the backend keeps a session, is published only as a RESPONSE HEADER on the initialize reply.
         got_session = response.headers.get('Mcp-Session-Id')
         body = response.read().decode('utf-8', 'replace')
     return _parse_frame(body, payload.get('id')), got_session
@@ -403,10 +405,11 @@ def main(argv: list[str]) -> int:
         return _die(4, f'initialize failed: HTTP {exc.code}{hint}')
     except Exception as exc:  # noqa: BLE001 - any transport failure is one message to the operator
         return _die(4, f'initialize failed: {type(exc).__name__}: {exc}')
-    if not session_id:
-        return _die(5, 'the server returned no Mcp-Session-Id on initialize; cannot continue.')
     if frame and frame.get('error'):
         return _die(5, f'initialize error: {json.dumps(frame["error"], ensure_ascii=False)}')
+    if frame is None or 'result' not in frame:
+        # An empty body, or a page a proxy answered in the backend's place: no handshake happened, so no call follows it.
+        return _die(5, 'initialize returned no JSON-RPC result; cannot continue.')
 
     try:
         # Required by the protocol before any tool call; the server answers 202 with no body.
@@ -464,4 +467,11 @@ if __name__ == '__main__':
     from _stdio import utf8_stdio
 
     utf8_stdio()
-    raise SystemExit(main(sys.argv))
+    try:
+        raise SystemExit(main(sys.argv))
+    except KeyboardInterrupt:
+        # SIGINT ends the process and closes its connection. The script sends no cancel: a backend that keeps no MCP session
+        # stops the call when the connection closes, and one that keeps a session lets it finish. 130 is the shell's code
+        # for a process ended by SIGINT.
+        print('mcp_call: interrupted.', file=sys.stderr)
+        raise SystemExit(130) from None

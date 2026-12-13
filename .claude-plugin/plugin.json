@@ -1,6 +1,6 @@
 {
   "name": "plurai-simulation",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Set up Plurai simulation for any AI agent. Analyzes agent code, stubs production dependencies, patches the agent's tool bindings with mock-aware interception, and generates simulate.py. Scenario, eval and mock-environment generation, runs and diagnosis happen on the hosted Plurai backend: the plugin uploads material derived from your agent (its generated description, config and tool descriptions), and in the flows you start, the production traces, knowledge-base content and records you choose, and run results. Installs hooks: at session start one adds a short note to the context and records the session's backend in a local file; the others act only inside Plurai commands and flows. Once a day it checks GitHub for a newer plugin release; set PLURAI_NO_UPDATE_NOTICE=1 to turn that off.",
   "author": {
     "name": "Plurai AI",
@@ -23,7 +23,7 @@
       "url": "${PLURAI_URL:-https://sandbox.plurai.ai/v1}/mcp",
       "headers": {
         "Authorization": "Bearer ${PLURAI_TOKEN:-}",
-        "X-Plurai-Client": "plurai-simulation/1.2.1"
+        "X-Plurai-Client": "plurai-simulation/1.2.2"
       },
       "headersHelper": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/credentials.py\" --headers"
     }

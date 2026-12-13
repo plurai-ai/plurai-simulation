@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.2.2]
+
+- `mcp_call.py` and the bridge work against a backend that keeps no MCP session: each sends `Mcp-Session-Id` only when the
+  backend issued one on `initialize`. A backend that keeps no sessions refuses plugins below 1.2.2, whose call helper stops when
+  `initialize` returns no session id.
+- A call aborted in Cursor, Codex or Copilot stops on the backend whether or not it keeps MCP sessions. The bridge closes the HTTP request of that call, only that call's, as soon as it reads the cancel and the connection exists, then forwards `notifications/cancelled` (to the request now live as well, when a cut reply was asked for again), and writes no reply for it.
+- A bridge call whose first tool list fails reports the backend's answer (for example `the backend answered HTTP 400`), not
+  `unknown tool: the backend did not list it`.
+
 ## [1.2.1]
 
 - A scan that no `/simulate` run carries on from ends on one question: "Build and run your tests now?" (Yes recommended,
