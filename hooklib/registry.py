@@ -211,9 +211,9 @@ ANCHORED_HARNESSES = ("cursor",)
 #: The backend tools the plugin's Codex MCP file approves, by exact name, for a run with nobody to ask.
 #: Every tool of the backend's MCP surface that the skills call, except the destructive ones
 #: (``cancel_job``, ``delete_artifact``, ``delete_trace_brief``, ``delete_upload``, ``delete_workspace_artifact``),
-#: which keep Codex's own approval. A tool no skill calls (``fetch_upload``, ``get_mock_event_log``,
-#: ``recover_trace_brief``) keeps it too. A tool the backend adds later is not here, so it asks until someone
-#: lists it. Sorted, because the generated file is compared with this list.
+#: which keep Codex's own approval. A tool no skill calls keeps it too: ``fetch_upload``, ``get_mock_event_log``,
+#: ``recover_trace_brief``, and ``exclude_eval_label_run`` (the model calls it only when the user asks). A tool the
+#: backend adds later is not here, so it asks until someone lists it. Sorted, because the generated file is compared with this list.
 BACKEND_APPROVED_TOOLS: tuple[str, ...] = (
     "attach_run_report",
     "backend_identity",

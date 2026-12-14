@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.4]
+
+- `evals.md` names, under the `## Evals to optimize` table when that section is shown, the runs whose labels the backend no
+  longer counts (`eval_labels.json`'s `excluded_runs`): `Labels from N excluded run(s) are not counted: <run> (<reason>), …`;
+  a run excluded with no reason reads `no reason given`. The backend's
+  new `exclude_eval_label_run` tool, which excludes or restores a run, is called only when you ask for it, so it keeps
+  your harness's own approval.
+
 ## [1.2.2]
 
 - `mcp_call.py` and the bridge work against a backend that keeps no MCP session: each sends `Mcp-Session-Id` only when the

@@ -767,20 +767,32 @@ _DECIDED_LABELS = ("true_red", "false_red", "confirmed_pass", "false_pass")
 
 
 def mark_eval_labels(spec: dict, art: Path) -> None:
-    """Carry ``art/eval_labels.json``'s ``policies`` block on the spec as ``eval_labels``.
+    """Carry ``art/eval_labels.json``'s ``policies`` block on the spec as ``eval_labels``, and its non-empty
+    ``excluded_runs`` (``{run_upload_id: {"reason", "excluded_at"}}``, the runs whose labels the summary leaves out;
+    an older backend's ``{run_upload_id: reason}`` too) as ``eval_labels_excluded_runs``.
 
     Read on every render, never authored: a marker already on the spec is dropped first."""
     spec.pop("eval_labels", None)
+    spec.pop("eval_labels_excluded_runs", None)
     path = art / _EVAL_LABELS
     if not path.is_file():
         return
     try:
-        policies = json.loads(path.read_text(encoding="utf-8")).get("policies")
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        policies = doc.get("policies")
     except (OSError, ValueError, AttributeError):
         _warn(f"render_suite: {path} unreadable — no eval recommended for optimization")
         return
     if isinstance(policies, dict):
         spec["eval_labels"] = policies
+    excluded = doc.get("excluded_runs")
+    if excluded is not None and not isinstance(excluded, dict):
+        _warn(f"render_suite: {path} excluded_runs is {type(excluded).__name__}, not a {{run_upload_id: entry}} map — "
+              "no excluded run is named")
+        return
+    runs = {run: entry for run, entry in (excluded or {}).items() if run.strip()}
+    if runs:
+        spec["eval_labels_excluded_runs"] = runs
 
 
 #: The evals the final run's corrections found at fault (``eval_rounds.py flagged``), saved under --artifacts-dir.
@@ -810,12 +822,13 @@ def mark_flagged_evals(spec: dict, art: Path) -> None:
                 summary["display_name"] = names[policy].strip()
 
 
-def render_optimize_md(labels: object, flagged: object = None) -> list[str]:
+def render_optimize_md(labels: object, flagged: object = None, excluded: object = None) -> list[str]:
     """``## Evals to optimize``: each eval whose judge still misapplies a correct rule on the final run
     (``needs_optimization``). ``/optimize-eval`` is named only when its stored labels are enough gold
     (``gold_ready``, the backend's own predicate). An eval only ``flagged`` (``eval_rounds.py flagged``: a final-run
-    correction with an eval-owned cause the labels do not carry) gets the eval-edit step. A recommendation — nothing is
-    started."""
+    correction with an eval-owned cause the labels do not carry) gets the eval-edit step. ``excluded``
+    (``{run_upload_id: {"reason", ...}}``, or a bare reason string from an older backend) names, under the table, the
+    runs whose labels are not counted. A recommendation — nothing is started."""
     labels = labels if isinstance(labels, dict) else {}
     flagged = flagged if isinstance(flagged, dict) else {}
     needs = {n for n, s in labels.items() if isinstance(s, dict) and s.get("needs_optimization")}
@@ -851,7 +864,20 @@ def render_optimize_md(labels: object, flagged: object = None) -> list[str]:
                     f'{count["true_red"] + count["confirmed_pass"]} confirmed)')
         step = f"`/optimize-eval {_cell(name)}`" if labels[name].get("gold_ready") else "collect more runs first"
         L.append(f"| {said(name)} | its judge misapplies a correct rule | {examples} | {step} |")
+    excluded = {run: _exclusion_reason(entry) for run, entry in (excluded.items() if isinstance(excluded, dict) else ())
+                if isinstance(run, str) and run.strip()}
+    if excluded:
+        runs = ", ".join(f"`{_cell(run)}` ({_cell(reason)})" for run, reason in sorted(excluded.items()))
+        L += ["", f"Labels from {len(excluded)} excluded run(s) are not counted: {runs}"]
     return L + [""]
+
+
+def _exclusion_reason(entry: object) -> str:
+    """An excluded run's reason on one line: off ``{"reason": ...}``, or the bare string an older backend sent;
+    "no reason given" when it is empty or missing."""
+    reason = entry.get("reason") if isinstance(entry, dict) else entry
+    text = " ".join(reason.split()) if isinstance(reason, str) else ""
+    return text or "no reason given"
 
 
 def render_goal_checks_md(scenarios: list) -> list[str]:
@@ -902,7 +928,7 @@ def render_evals_md(spec: dict) -> str:
     if unexercised:
         L += ["## Qualification", "", "No qualification scenario exercised these checks:", ""]
         L += [f"- `{i}`" for i in unexercised] + [""]
-    L += render_optimize_md(spec.get("eval_labels"), spec.get("flagged_evals"))
+    L += render_optimize_md(spec.get("eval_labels"), spec.get("flagged_evals"), spec.get("eval_labels_excluded_runs"))
     return "\n".join(L)
 
 

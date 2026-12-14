@@ -112,8 +112,8 @@ It runs `scripts/harness_setup.py`; run it from a shell the same way if you pref
 
 The backend tools need no approval setting: the plugin's own MCP file approves the backend's known tools
 by name, so a run with nobody to ask does not cancel their calls. The destructive tools (`cancel_job`,
-`delete_artifact`, `delete_trace_brief`, `delete_upload`), the three tools no skill calls
-(`fetch_upload`, `get_mock_event_log`, `recover_trace_brief`) and any tool the backend adds later keep Codex's
+`delete_artifact`, `delete_trace_brief`, `delete_upload`, `delete_workspace_artifact`), the four tools no skill calls
+(`exclude_eval_label_run`, `fetch_upload`, `get_mock_event_log`, `recover_trace_brief`) and any tool the backend adds later keep Codex's
 own approval; `codex exec` cancels them. To make one of the approved tools ask again,
 set `approval_mode = "prompt"` on that tool in your `config.toml`
 (`[plugins."plurai-simulation@plurai-plugins".mcp_servers.plurai.tools.<tool>]`). A server-wide
